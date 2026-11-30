@@ -71,6 +71,9 @@ fn on_key(sv: Sv, e: &KeyboardEvent, down: bool) {
         e.prevent_default();
         sv.with_value(|sh| sh.borrow_mut().controls.jump(down));
     }
+    if e.code() == "KeyE" {
+        sv.with_value(|sh| sh.borrow_mut().controls.eat(down));
+    }
 }
 
 /// Space on a focused button presses it; leave that alone.
@@ -145,6 +148,12 @@ fn on_touch(sv: Sv, e: &PointerEvent, finger: Finger) {
     if ui.stick.with_untracked(|k| *k != knob) {
         ui.stick.set(knob);
     }
+}
+
+/// The on-screen Eat button, pressed or let go.
+fn eat_button(sv: Sv, e: &PointerEvent, down: bool) {
+    e.prevent_default();
+    sv.with_value(|sh| sh.borrow_mut().controls.eat(down));
 }
 
 /// The on-screen Jump button, pressed or let go.
@@ -570,6 +579,35 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 }
                             })}
                         {h
+                            .snack
+                            .map(|k| {
+                                view! {
+                                    <div class="snack" data-testid="snack">
+                                        {if k.chew == 0 {
+                                            view! {
+                                                <p>
+                                                    <span class="mouse-only">"Hold E"</span>
+                                                    <span class="touch-only">"Hold Eat"</span>
+                                                    {format!(" to eat the {}", k.name)}
+                                                </p>
+                                            }
+                                                .into_any()
+                                        } else {
+                                            view! {
+                                                <p>{format!("Eating the {}", k.name)}</p>
+                                                <span class="track">
+                                                    <span
+                                                        class="fill"
+                                                        style=format!("width: {}%", k.chew)
+                                                    ></span>
+                                                </span>
+                                            }
+                                                .into_any()
+                                        }}
+                                    </div>
+                                }
+                            })}
+                        {h
                             .danger
                             .map(|secs| {
                                 view! {
@@ -600,10 +638,10 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 }
                             })}
                         <p class="hint mouse-only">
-                            "WASD or arrows to move · Space to jump · click to look with the mouse · Esc frees it"
+                            "WASD or arrows to move · Space to jump · hold E to eat · click to look with the mouse · Esc frees it"
                         </p>
                         <p class="hint touch-only">
-                            "Left thumb to move · drag on the right to look · Jump to jump"
+                            "Left thumb to move · drag on the right to look · Jump to jump · hold Eat to eat"
                         </p>
                         <TouchControls sv ui/>
                     }
@@ -648,6 +686,17 @@ fn TouchControls(sv: Sv, ui: Ui) -> impl IntoView {
             on:contextmenu=move |e: MouseEvent| e.prevent_default()
         >
             "Jump"
+        </button>
+        <button
+            class="eat touch-only"
+            data-testid="eat"
+            on:pointerdown=move |e: PointerEvent| eat_button(sv, &e, true)
+            on:pointerup=move |e: PointerEvent| eat_button(sv, &e, false)
+            on:pointercancel=move |e: PointerEvent| eat_button(sv, &e, false)
+            on:pointerleave=move |e: PointerEvent| eat_button(sv, &e, false)
+            on:contextmenu=move |e: MouseEvent| e.prevent_default()
+        >
+            "Eat"
         </button>
     }
 }

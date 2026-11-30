@@ -16,7 +16,7 @@ use crate::model::{
 use crate::rules::{Vitals, Zone};
 use crate::world::World;
 
-pub(crate) const VERSION: u8 = 3;
+pub(crate) const VERSION: u8 = 4;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,6 +147,7 @@ mod tests {
             mv,
             yaw,
             jump: true,
+            eat: false,
         })
     }
 
@@ -207,6 +208,7 @@ mod tests {
                 food: 0.25,
                 water,
                 danger: 3,
+                chew: 0.5,
             }),
         };
         let snapshot = |y: f32, vy: f32| snapshot_with(y, vy, 0.5);

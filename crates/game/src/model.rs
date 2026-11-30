@@ -83,6 +83,8 @@ pub struct Input {
     pub yaw: f32,
     /// Jump if standing. Holding it hops again on landing.
     pub jump: bool,
+    /// Eat the ripe food underfoot. Held, unlike `jump`: eating takes time.
+    pub eat: bool,
 }
 
 impl Input {

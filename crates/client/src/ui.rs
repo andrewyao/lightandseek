@@ -1,10 +1,10 @@
 //! What the chrome shows, as plain values derived from a `ViewState`: the
 //! screen, the camera mode, the HUD, and the lobby rules.
 
-use game::rules::{HUNGRY, MAX_BOTS, MAX_HUMANS};
+use game::rules::{HUNGRY, MAX_BOTS, MAX_HUMANS, within_reach};
 use game::{
-    AvatarView, Cause, Control, Link, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Status,
-    ViewState,
+    AvatarView, Cause, Control, Dish, Link, LobbyConfig, Member, Phase, PlayerId, Refusal, Role,
+    Status, ViewState,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -95,6 +95,30 @@ pub struct Hud {
     pub meters: Option<Meters>,
     /// Whole seconds before the danger zone kills you, while you stand in it.
     pub danger: Option<u32>,
+    /// Ripe food underfoot, while you are a living hider.
+    pub snack: Option<Snack>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Snack {
+    pub name: &'static str,
+    /// Whole percent eaten so far.
+    pub chew: u8,
+}
+
+pub fn dish_name(dish: Dish) -> &'static str {
+    match dish {
+        Dish::Berries => "berries",
+        Dish::Apple => "apple",
+        Dish::Mushroom => "mushroom",
+        Dish::Pretzel => "pretzel",
+        Dish::Sandwich => "sandwich",
+        Dish::Donut => "doughnut",
+        Dish::Crumb => "crumb",
+        Dish::Grape => "grape",
+        Dish::Cheese => "cheese",
+        Dish::Cookie => "cookie",
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -162,6 +186,13 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
         danger: view
             .danger
             .then(|| view.vitals.map_or(0.0, |v| v.danger_left()).ceil() as u32),
+        snack: view.vitals.zip(view.me).and_then(|(v, me)| {
+            let f = view.food.iter().find(|f| within_reach(me.body, f))?;
+            Some(Snack {
+                name: dish_name(f.dish),
+                chew: (v.chew.clamp(0.0, 1.0) * 100.0) as u8,
+            })
+        }),
     }
 }
 
@@ -418,6 +449,39 @@ mod tests {
     }
 
     #[test]
+    fn a_hider_on_ripe_food_is_told_what_it_is_and_how_far_eaten() {
+        let roster = [member(2, Control::Bot, Link::Online)];
+        let me = avatar(1, Role::Hider, Status::Active);
+        let mut v = view(&roster, SEEKING, Some(me), Vec::new());
+        v.vitals = Some(game::Vitals::FULL);
+        let apple = |x: f32| game::Food {
+            at: game::Vec3::new(x, 0.0, 0.0),
+            dish: Dish::Apple,
+        };
+        v.food = vec![apple(5.0)];
+        assert_eq!(hud(&v, Camera::Follow).snack, None, "too far");
+        v.food = vec![apple(5.0), apple(1.2)];
+        let snack = |chew| {
+            Some(Snack {
+                name: "apple",
+                chew,
+            })
+        };
+        assert_eq!(hud(&v, Camera::Follow).snack, snack(0));
+        v.vitals = Some(game::Vitals {
+            chew: 0.4,
+            ..game::Vitals::FULL
+        });
+        assert_eq!(hud(&v, Camera::Follow).snack, snack(40));
+        v.vitals = None;
+        assert_eq!(
+            hud(&v, Camera::Follow).snack,
+            None,
+            "the seeker eats nothing"
+        );
+    }
+
+    #[test]
     fn a_living_hider_sees_its_meters_and_a_danger_countdown() {
         let roster = [member(2, Control::Bot, Link::Online)];
         let me = avatar(1, Role::Hider, Status::Active);
@@ -426,6 +490,7 @@ mod tests {
             food: 0.2,
             water: 0.505,
             danger: 0,
+            chew: 0.0,
         });
         let h = hud(&v, Camera::Follow);
         assert_eq!(

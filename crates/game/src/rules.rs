@@ -2,9 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::geom::{Vec3, facing, finite};
+use crate::geom::{Vec2, Vec3, facing, finite};
 use crate::model::{Body, Phase, Role, Status, Tick};
-use crate::world::{HALF_EXTENT, World};
+use crate::world::{Dish, Food, HALF_EXTENT, World};
 
 pub const TICK_HZ: u32 = 20;
 /// Seconds per tick. Every step in the game is exactly this long.
@@ -62,8 +62,6 @@ pub const WATER_SECS: u32 = 75;
 pub const FOOD_SECS: u32 = 100;
 /// Seconds standing in a spring takes to fill an empty water meter.
 pub const DRINK_SECS: u32 = 2;
-/// What one food item adds to the food meter.
-pub const FOOD_BITE: f32 = 0.5;
 /// Below this food level a hider slows to `HUNGRY_PACE`, and at 0 to
 /// `STARVING_PACE`. Tiers rather than a slope, so prediction only drifts
 /// from the server on the tick a hider crosses one.
@@ -85,6 +83,40 @@ pub const FOOD_HEIGHT: f32 = 0.5;
 pub const ZONE_FINAL_HALF: f32 = 0.8;
 pub const ZONE_FINAL_CEILING: f32 = 0.625;
 
+impl Dish {
+    /// The share of the food meter one serving fills, and the seconds of
+    /// holding Eat it takes. Bigger meals keep a hider out in the open longer.
+    fn meal(self) -> (f32, f32) {
+        match self {
+            Dish::Crumb => (0.15, 0.5),
+            Dish::Berries => (0.25, 1.0),
+            Dish::Grape => (0.3, 1.2),
+            Dish::Mushroom => (0.35, 1.5),
+            Dish::Pretzel => (0.4, 2.0),
+            Dish::Apple => (0.5, 2.5),
+            Dish::Cheese => (0.5, 2.5),
+            Dish::Donut => (0.55, 3.0),
+            Dish::Sandwich => (0.75, 4.0),
+            Dish::Cookie => (0.8, 4.0),
+        }
+    }
+
+    pub fn fill(self) -> f32 {
+        self.meal().0
+    }
+
+    /// Ticks of eating it takes, at least one.
+    pub fn eat_ticks(self) -> u32 {
+        ((self.meal().1 * TICK_HZ as f32).round() as u32).max(1)
+    }
+}
+
+/// Whether feet at `body` can eat the food at `food`.
+pub fn within_reach(body: Body, food: &Food) -> bool {
+    let at = food.at;
+    Vec2::new(at.x, at.z).distance(body.pos) < FOOD_REACH && (body.y - at.y).abs() < FOOD_HEIGHT
+}
+
 /// Speed share at `food`.
 pub fn pace(food: f32) -> f32 {
     if food >= HUNGRY {
@@ -105,6 +137,9 @@ pub struct Vitals {
     #[serde(deserialize_with = "finite")]
     pub water: f32,
     pub danger: u16,
+    /// How far through the food it is eating, from 0 to 1. 0 when not.
+    #[serde(deserialize_with = "finite")]
+    pub chew: f32,
 }
 
 impl Vitals {
@@ -112,6 +147,7 @@ impl Vitals {
         food: 1.0,
         water: 1.0,
         danger: 0,
+        chew: 0.0,
     };
 
     /// Seconds left before the danger zone kills.

@@ -121,6 +121,40 @@ pub struct Pad {
     pub boost: f32,
 }
 
+/// A kind of food. Each world grows its own menu; `rules` says how much
+/// each fills and how long it takes to eat.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Dish {
+    Berries,
+    Apple,
+    Mushroom,
+    Pretzel,
+    Sandwich,
+    Donut,
+    Crumb,
+    Grape,
+    Cheese,
+    Cookie,
+}
+
+impl Dish {
+    /// What grows in a world of `kind`.
+    pub fn menu(kind: SceneKind) -> &'static [Dish] {
+        match kind {
+            SceneKind::Park => &[Dish::Berries, Dish::Apple, Dish::Mushroom],
+            SceneKind::City => &[Dish::Pretzel, Dish::Sandwich, Dish::Donut],
+            SceneKind::Kitchen => &[Dish::Crumb, Dish::Grape, Dish::Cheese, Dish::Cookie],
+        }
+    }
+}
+
+/// A spot where `dish` grows, lying on the ground at `at`.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Food {
+    pub at: Vec3,
+    pub dish: Dish,
+}
+
 /// A shallow pool on the ground. A hider standing in it drinks.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spring {
@@ -143,7 +177,7 @@ pub struct World {
     pub springs: Vec<Spring>,
     /// Where food grows, at most `MAX_FOOD`. The first `CENTRAL_FOOD` lie
     /// inside the final zone. Which are ripe is round state, not world.
-    pub food: Vec<Vec3>,
+    pub food: Vec<Food>,
     /// The safe zone's starting ceiling, above anywhere one can stand.
     #[serde(deserialize_with = "finite")]
     pub ceiling: f32,
@@ -315,7 +349,14 @@ fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
     let mut food = nav::spread(rng, &central, CENTRAL_FOOD, &[]);
     let rest = nav::spread(rng, &ground, FOOD_SPOTS.min(MAX_FOOD) - food.len(), &food);
     food.extend(rest);
-    world.food = food.into_iter().map(|p| Vec3::new(p.x, 0.0, p.y)).collect();
+    let menu = Dish::menu(world.kind);
+    world.food = food
+        .into_iter()
+        .map(|p| Food {
+            at: Vec3::new(p.x, 0.0, p.y),
+            dish: menu[rng.below(menu.len())],
+        })
+        .collect();
 }
 
 /// Accumulates matching props and solids, and keeps placements apart.
@@ -665,12 +706,16 @@ mod tests {
                 assert_eq!(w.food.len(), FOOD_SPOTS, "{kind:?} {seed}");
                 let central = w.food[..CENTRAL_FOOD]
                     .iter()
-                    .filter(|f| f.x.abs() < safe && f.z.abs() < safe)
+                    .filter(|f| f.at.x.abs() < safe && f.at.z.abs() < safe)
                     .count();
                 assert_eq!(central, CENTRAL_FOOD, "{kind:?} {seed}: central food");
                 for f in &w.food {
                     assert!(
-                        grid.in_largest(Vec2::new(f.x, f.z)),
+                        grid.in_largest(Vec2::new(f.at.x, f.at.z)),
+                        "{kind:?} {seed}: food {f:?} reachable"
+                    );
+                    assert!(
+                        Dish::menu(kind).contains(&f.dish),
                         "{kind:?} {seed}: food {f:?} reachable"
                     );
                 }

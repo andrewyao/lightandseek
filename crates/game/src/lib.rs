@@ -37,4 +37,4 @@ pub use model::{
 pub use replica::{AvatarView, Event, Replica, ViewState};
 pub use rules::{Vitals, Zone};
 pub use wire::{Frame, WireError};
-pub use world::{Material, Pad, Prop, Shape, Solid, Spring, World};
+pub use world::{Dish, Food, Material, Pad, Prop, Shape, Solid, Spring, World};

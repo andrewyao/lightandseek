@@ -40,13 +40,14 @@ pub fn install(sh: &Shared) {
     c.forget();
 
     let s = sh.clone();
-    let c = Closure::<dyn Fn(f64, f64, f64, JsValue)>::new(
-        move |fwd: f64, strafe: f64, yaw: f64, jump: JsValue| {
+    let c = Closure::<dyn Fn(f64, f64, f64, JsValue, JsValue)>::new(
+        move |fwd: f64, strafe: f64, yaw: f64, jump: JsValue, eat: JsValue| {
             let mv = Vec2::new(fwd as f32, strafe as f32);
             s.borrow_mut().controls.script(Some(Script {
                 mv,
                 yaw: yaw as f32,
                 jump: jump.is_truthy(),
+                eat: eat.is_truthy(),
             }));
         },
     );

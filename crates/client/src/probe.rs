@@ -29,13 +29,16 @@ pub struct Probe {
     /// Your meters, 0 to 1, while you are a living hider.
     pub food: Option<f32>,
     pub water: Option<f32>,
+    /// How far through eating the food underfoot, 0 to 1.
+    pub chew: Option<f32>,
     /// You stand in the danger zone, and the seconds you have left there.
     pub danger: bool,
     pub danger_left: Option<f32>,
     /// The safe zone's half width and ceiling.
     pub zone: Option<[f32; 2]>,
-    /// Ripe food as `[x, y]`.
+    /// Ripe food as `[x, y]`, with the dish's name alongside.
     pub ripe_food: Vec<[f32; 2]>,
+    pub ripe_dishes: Vec<&'static str>,
     pub gpu: String,
 }
 
@@ -101,10 +104,12 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
         blind: false,
         food: None,
         water: None,
+        chew: None,
         danger: false,
         danger_left: None,
         zone: None,
         ripe_food: Vec::new(),
+        ripe_dishes: Vec::new(),
         gpu: gpu.into(),
     };
     let Some(v) = view else { return p };
@@ -169,7 +174,13 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
     p.danger = v.danger;
     p.danger_left = v.vitals.filter(|_| v.danger).map(|v| v.danger_left());
     p.zone = v.zone.map(|z| [z.half, z.ceiling]);
-    p.ripe_food = v.food.iter().map(|f| [f.x, f.z]).collect();
+    p.chew = v.vitals.map(|v| v.chew);
+    p.ripe_food = v.food.iter().map(|f| [f.at.x, f.at.z]).collect();
+    p.ripe_dishes = v
+        .food
+        .iter()
+        .map(|f| crate::ui::dish_name(f.dish))
+        .collect();
     p.hiders_left = v.hiders_left;
     p.seconds_left = v.seconds_left;
     p.blind = v.blind();

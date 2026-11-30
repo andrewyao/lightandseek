@@ -185,7 +185,8 @@ impl Play {
                 self.align = false;
             }
             let (mv, yaw) = self.controls.intent();
-            if let Some(f) = r.input(mv, yaw, self.controls.take_jump()) {
+            let eat = self.controls.eating();
+            if let Some(f) = r.input(mv, yaw, self.controls.take_jump(), eat) {
                 self.session.send(&f);
             }
         }

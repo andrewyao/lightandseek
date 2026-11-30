@@ -7,16 +7,16 @@ use engine::{
     Environment, FollowCamera, Instance, Material, SceneDraw, Shape, View, Wedge, avatar_instances,
 };
 use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE};
-use game::{AvatarView, Body, PlayerId, Role, SceneKind, Status, Vec2, ViewState, World, Zone};
-use glam::Vec3;
+use game::{
+    AvatarView, Body, Dish, Food, PlayerId, Role, SceneKind, Status, Vec2, ViewState, World, Zone,
+};
+use glam::{Quat, Vec3};
 
 use crate::gait::Gaits;
 
 pub const SEEKER: [f32; 3] = [0.9, 0.16, 0.12];
 const WEDGE: [f32; 4] = [0.95, 0.05, 0.05, 0.8];
 const PAD: [f32; 3] = [0.25, 0.95, 1.0];
-const FOOD: [f32; 3] = [1.0, 0.62, 0.18];
-const FOOD_SIZE: f32 = 0.35;
 const DANGER: [f32; 3] = [1.0, 0.12, 0.1];
 /// The zone's edge is drawn as glowing strips this wide.
 const EDGE_WIDTH: f32 = 0.15;
@@ -36,6 +36,190 @@ const PALETTE: [[f32; 3]; 8] = [
     [0.95, 0.45, 0.75],
     [0.95, 0.95, 0.95],
 ];
+
+/// One shape of a dish, placed from the spot on the ground it lies on.
+struct Part {
+    shape: Shape,
+    at: Vec3,
+    size: Vec3,
+    color: [f32; 3],
+    material: Material,
+}
+
+fn part(shape: Shape, at: [f32; 3], size: [f32; 3], color: [f32; 3]) -> Part {
+    Part {
+        shape,
+        at: Vec3::from(at),
+        size: Vec3::from(size),
+        color,
+        material: Material::Plain,
+    }
+}
+
+const LEAF: [f32; 3] = [0.25, 0.55, 0.18];
+const STALK: [f32; 3] = [0.35, 0.22, 0.1];
+const BREAD: [f32; 3] = [0.86, 0.66, 0.38];
+const CHOCOLATE: [f32; 3] = [0.24, 0.13, 0.06];
+
+/// A dish built from a few shapes, at an avatar's scale: one is 0.98 tall.
+fn dish(d: Dish) -> Vec<Part> {
+    use Shape::{Box, Cylinder, Sphere};
+    match d {
+        Dish::Berries => {
+            let berry = [0.25, 0.2, 0.55];
+            vec![
+                Part {
+                    material: Material::Foliage,
+                    ..part(Cylinder, [0.0, 0.01, 0.0], [0.34, 0.02, 0.22], LEAF)
+                },
+                part(Sphere, [0.06, 0.07, 0.0], [0.12; 3], berry),
+                part(Sphere, [-0.06, 0.07, 0.03], [0.11; 3], berry),
+                part(Sphere, [0.0, 0.07, -0.06], [0.11; 3], [0.5, 0.1, 0.25]),
+            ]
+        }
+        Dish::Apple => vec![
+            part(
+                Sphere,
+                [0.0, 0.15, 0.0],
+                [0.32, 0.3, 0.32],
+                [0.78, 0.1, 0.08],
+            ),
+            part(Cylinder, [0.0, 0.32, 0.0], [0.025, 0.08, 0.025], STALK),
+            part(Box, [0.04, 0.33, 0.0], [0.09, 0.015, 0.05], LEAF),
+        ],
+        Dish::Mushroom => {
+            let spot = [0.96, 0.94, 0.88];
+            vec![
+                part(Cylinder, [0.0, 0.09, 0.0], [0.09, 0.18, 0.09], spot),
+                part(
+                    Sphere,
+                    [0.0, 0.2, 0.0],
+                    [0.32, 0.15, 0.32],
+                    [0.8, 0.12, 0.1],
+                ),
+                part(Sphere, [0.07, 0.26, 0.03], [0.05; 3], spot),
+                part(Sphere, [-0.05, 0.26, -0.06], [0.04; 3], spot),
+                part(Sphere, [-0.03, 0.27, 0.07], [0.04; 3], spot),
+            ]
+        }
+        Dish::Pretzel => {
+            let crust = [0.55, 0.3, 0.1];
+            vec![
+                part(Cylinder, [0.0, 0.03, 0.0], [0.34, 0.06, 0.28], crust),
+                part(
+                    Cylinder,
+                    [0.07, 0.061, 0.03],
+                    [0.09, 0.005, 0.08],
+                    CHOCOLATE,
+                ),
+                part(
+                    Cylinder,
+                    [-0.07, 0.061, 0.03],
+                    [0.09, 0.005, 0.08],
+                    CHOCOLATE,
+                ),
+                part(Box, [0.03, 0.065, -0.07], [0.02, 0.01, 0.02], [0.96; 3]),
+                part(Box, [-0.05, 0.065, -0.05], [0.02, 0.01, 0.02], [0.96; 3]),
+            ]
+        }
+        Dish::Sandwich => vec![
+            part(Box, [0.0, 0.03, 0.0], [0.36, 0.06, 0.28], BREAD),
+            part(Box, [0.0, 0.07, 0.0], [0.39, 0.02, 0.31], LEAF),
+            part(Box, [0.0, 0.09, 0.0], [0.34, 0.02, 0.29], [0.97, 0.78, 0.2]),
+            part(
+                Box,
+                [0.0, 0.11, 0.0],
+                [0.32, 0.025, 0.25],
+                [0.82, 0.18, 0.12],
+            ),
+            part(Box, [0.0, 0.155, 0.0], [0.36, 0.065, 0.28], BREAD),
+        ],
+        Dish::Donut => vec![
+            part(
+                Cylinder,
+                [0.0, 0.05, 0.0],
+                [0.34, 0.1, 0.34],
+                [0.78, 0.52, 0.26],
+            ),
+            part(
+                Cylinder,
+                [0.0, 0.1, 0.0],
+                [0.31, 0.02, 0.31],
+                [0.95, 0.5, 0.68],
+            ),
+            part(Cylinder, [0.0, 0.1, 0.0], [0.1, 0.03, 0.1], CHOCOLATE),
+            part(
+                Box,
+                [0.09, 0.115, 0.02],
+                [0.04, 0.01, 0.012],
+                [0.3, 0.6, 0.95],
+            ),
+            part(
+                Box,
+                [-0.06, 0.115, 0.07],
+                [0.012, 0.01, 0.04],
+                [0.98, 0.9, 0.3],
+            ),
+            part(
+                Box,
+                [-0.03, 0.115, -0.1],
+                [0.04, 0.01, 0.012],
+                [0.3, 0.85, 0.4],
+            ),
+        ],
+        Dish::Crumb => vec![
+            part(Box, [0.0, 0.05, 0.0], [0.16, 0.1, 0.12], BREAD),
+            part(
+                Box,
+                [0.11, 0.03, 0.06],
+                [0.08, 0.06, 0.07],
+                [0.72, 0.5, 0.26],
+            ),
+        ],
+        Dish::Grape => vec![
+            part(
+                Sphere,
+                [0.0, 0.24, 0.0],
+                [0.42, 0.48, 0.42],
+                [0.42, 0.16, 0.42],
+            ),
+            part(
+                Cylinder,
+                [0.0, 0.5, 0.0],
+                [0.03, 0.06, 0.03],
+                [0.45, 0.4, 0.2],
+            ),
+        ],
+        Dish::Cheese => {
+            let rind = [0.98, 0.8, 0.28];
+            let hole = [0.78, 0.6, 0.15];
+            vec![
+                part(Box, [0.0, 0.18, 0.0], [0.6, 0.36, 0.42], rind),
+                part(Sphere, [0.12, 0.25, 0.21], [0.09, 0.09, 0.02], hole),
+                part(Sphere, [-0.14, 0.12, 0.21], [0.07, 0.07, 0.02], hole),
+                part(Sphere, [0.3, 0.15, -0.05], [0.02, 0.08, 0.08], hole),
+            ]
+        }
+        Dish::Cookie => {
+            let mut parts = vec![part(
+                Cylinder,
+                [0.0, 0.06, 0.0],
+                [0.82, 0.12, 0.82],
+                [0.8, 0.56, 0.28],
+            )];
+            for (x, z) in [
+                (0.2, 0.1),
+                (-0.15, 0.2),
+                (-0.05, -0.22),
+                (0.12, -0.12),
+                (-0.22, -0.04),
+            ] {
+                parts.push(part(Box, [x, 0.125, z], [0.07, 0.03, 0.06], CHOCOLATE));
+            }
+            parts
+        }
+    }
+}
 
 /// A player's colour for this round: red when seeking, else fixed by id.
 pub fn color(id: PlayerId, role: Role) -> [f32; 3] {
@@ -112,13 +296,18 @@ pub struct Scene {
 impl Scene {
     /// Adds ripe `food` and the edge of `zone`: red strips on the ground
     /// along its sides and a red frame at its ceiling.
-    pub fn with_supplies(mut self, zone: Option<Zone>, food: &[game::Vec3]) -> Scene {
+    pub fn with_supplies(mut self, zone: Option<Zone>, food: &[Food]) -> Scene {
         for f in food {
-            let at = Vec3::new(f.x, f.y + FOOD_SIZE / 2.0, f.z);
-            self.instances.push(
-                Instance::new(Shape::Box, at, Vec3::splat(FOOD_SIZE), 0.6, FOOD)
-                    .with_material(Material::Glow),
-            );
+            let at = Vec3::new(f.at.x, f.at.y, f.at.z);
+            // Each spot turned its own way, fixed by where it lies.
+            let yaw = (at.x * 12.9898 + at.z * 78.233).sin() * std::f32::consts::PI;
+            let turn = Quat::from_rotation_y(yaw);
+            for p in dish(f.dish) {
+                self.instances.push(
+                    Instance::new(p.shape, at + turn * p.at, p.size, yaw, p.color)
+                        .with_material(p.material),
+                );
+            }
         }
         let Some(z) = zone.filter(|z| z.half < Zone::EVERYWHERE.half) else {
             return self;
@@ -422,24 +611,36 @@ mod tests {
     }
 
     #[test]
-    fn ripe_food_glows_and_the_zone_edge_is_drawn_on_the_ground_and_at_its_ceiling() {
+    fn ripe_food_sits_on_its_spot_and_the_zone_edge_is_drawn_on_the_ground_and_at_its_ceiling() {
         let world = World::open(SceneKind::Park);
         let base = scene(&world, &[], None, &Gaits::default());
-        let food = [game::Vec3::new(3.0, 0.0, -2.0)];
+        let food = [Food {
+            at: game::Vec3::new(3.0, 0.0, -2.0),
+            dish: Dish::Apple,
+        }];
         let zone = Zone {
             half: 15.0,
             ceiling: 6.0,
         };
         let s = base.clone().with_supplies(Some(zone), &food);
         let added = &s.instances[base.instances.len()..];
-        assert_eq!(added.len(), 1 + 8, "one food, four strips twice");
-        assert!((centre(&added[0]) - Vec3::new(3.0, FOOD_SIZE / 2.0, -2.0)).length() < 1e-4);
-        assert!(added.iter().all(|i| i.material == Material::Glow));
-        let heights: Vec<f32> = added[1..].iter().map(|i| centre(i).y).collect();
+        let parts = dish(Dish::Apple).len();
+        assert_eq!(added.len(), parts + 8, "an apple, four strips twice");
+        for p in &added[..parts] {
+            let c = centre(p);
+            assert!(
+                Vec2::new(c.x - 3.0, c.z + 2.0).length() < 0.3,
+                "{c:?} on the spot"
+            );
+            assert!((0.0..0.5).contains(&c.y), "{c:?} on the ground");
+            assert_ne!(p.material, Material::Glow, "food is not a light");
+        }
+        let edge = &added[parts..];
+        assert!(edge.iter().all(|i| i.material == Material::Glow));
+        let heights: Vec<f32> = edge.iter().map(|i| centre(i).y).collect();
         assert!(heights.contains(&6.0) && heights.contains(&0.03));
         assert!(
-            added[1..]
-                .iter()
+            edge.iter()
                 .all(|i| centre(i).x.abs().max(centre(i).z.abs()) == 15.0)
         );
 

@@ -14,7 +14,7 @@
 
 use std::collections::VecDeque;
 
-use crate::geom::{Vec2, Vec3};
+use crate::geom::Vec2;
 use crate::model::{
     AvatarState, Body, Cause, Control, Input, LobbyConfig, Member, Phase, PlayerId, Refusal, Role,
     Status, Tick,
@@ -22,7 +22,7 @@ use crate::model::{
 use crate::physics;
 use crate::rules::{MAX_FOOD, TICK_HZ, Vitals, Zone, mobility};
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
-use crate::world::World;
+use crate::world::{Food, World};
 
 const TICK_MS: f64 = 1000.0 / TICK_HZ as f64;
 /// Other avatars render this far behind the newest snapshot.
@@ -84,8 +84,8 @@ pub struct ViewState<'a> {
     pub seconds_left: f32,
     /// The safe zone. `None` in the lobby.
     pub zone: Option<Zone>,
-    /// Ripe food, where it lies.
-    pub food: Vec<Vec3>,
+    /// Ripe food.
+    pub food: Vec<Food>,
     /// Your meters, while you are a living hider.
     pub vitals: Option<Vitals>,
     /// Your predicted avatar stands in the danger zone during the seek.
@@ -250,9 +250,10 @@ impl Replica {
     }
 
     /// One client tick of intent: `mv.x` forward, `mv.y` strafe-right, both
-    /// clamped to unit length. Moves the prediction and returns the frame to
-    /// send, or `None` when you have no avatar.
-    pub fn input(&mut self, mv: Vec2, yaw: f32, jump: bool) -> Option<Frame> {
+    /// clamped to unit length, and whether Jump was pressed and Eat is held.
+    /// Moves the prediction and returns the frame to send, or `None` when you
+    /// have no avatar.
+    pub fn input(&mut self, mv: Vec2, yaw: f32, jump: bool, eat: bool) -> Option<Frame> {
         let me = self.predicted?;
         let world = &self.round.as_ref()?.world;
         let input = Input {
@@ -260,6 +261,7 @@ impl Replica {
             mv,
             yaw,
             jump,
+            eat,
         }
         .clamped();
         self.next_input += 1;

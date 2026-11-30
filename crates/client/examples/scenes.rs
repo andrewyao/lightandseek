@@ -1,5 +1,6 @@
 //! Renders park, city, and kitchen with a few avatars to PNGs, from above
-//! and through the seeker's follow camera.
+//! and through the seeker's follow camera, and every dish close up beside
+//! an avatar for scale.
 //!
 //! cargo run -p client --example scenes -- [out-dir]
 
@@ -9,7 +10,7 @@ use client::draw;
 use client::gait::Gaits;
 use engine::{Offscreen, OrbitCamera, Pose, write_png};
 use game::geom::yaw_toward;
-use game::{AvatarView, Body, Control, PlayerId, Role, SceneKind, Status, World};
+use game::{AvatarView, Body, Control, Dish, Food, PlayerId, Role, SceneKind, Status, World};
 use glam::Vec3;
 
 const SIZE: [u32; 2] = [960, 600];
@@ -60,7 +61,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("wrote {}", path.display());
         }
     }
+    let path = dir.join("scene-dishes.png");
+    write_png(&path, SIZE, &dishes(&mut off))?;
+    println!("wrote {}", path.display());
     Ok(())
+}
+
+/// Every dish in a row on open ground, a hider standing at one end.
+fn dishes(off: &mut Offscreen) -> Vec<u8> {
+    let all = [
+        Dish::Berries,
+        Dish::Apple,
+        Dish::Mushroom,
+        Dish::Pretzel,
+        Dish::Sandwich,
+        Dish::Donut,
+        Dish::Crumb,
+        Dish::Grape,
+        Dish::Cheese,
+        Dish::Cookie,
+    ];
+    let world = World::open(SceneKind::Park);
+    let x = |i: usize| (i as f32 - 4.5) * 0.9;
+    let food: Vec<Food> = all
+        .iter()
+        .enumerate()
+        .map(|(i, &dish)| Food {
+            at: game::Vec3::new(x(i), 0.0, 0.0),
+            dish,
+        })
+        .collect();
+    let hider = AvatarView {
+        id: PlayerId(2),
+        body: Body {
+            pos: game::Vec2::new(x(0) - 1.0, 0.4),
+            ..Body::default()
+        },
+        role: Role::Hider,
+        status: Status::Active,
+        control: Control::Human,
+    };
+    let scene = draw::scene(&world, &[hider], None, &Gaits::default()).with_supplies(None, &food);
+    let mut cam = OrbitCamera::new(Vec3::new(0.0, 0.2, 0.0));
+    cam.pitch = 0.45;
+    cam.distance = 7.5;
+    off.render(&cam.view(off.aspect()), &scene.draw())
 }
 
 /// The seeker on spawn 0 facing the nearest hider, hiders on the next

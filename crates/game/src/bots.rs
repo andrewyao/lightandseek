@@ -6,7 +6,9 @@ use crate::model::Body;
 use crate::model::{AvatarState, Input, Phase, PlayerId, Role, Status, Tick};
 use crate::physics::{GRAVITY, JUMP_APEX, RADIUS, STEP_UP};
 use crate::rng::Rng;
-use crate::rules::{CATCH_DIST, CATCH_HEIGHT, DT, MAX_FOOD, Vitals, Zone, in_sight, speed, zone};
+use crate::rules::{
+    CATCH_DIST, CATCH_HEIGHT, DT, FOOD_REACH, MAX_FOOD, Vitals, Zone, in_sight, speed, zone,
+};
 use crate::world::PAD_RADIUS;
 use crate::world::nav::NavGrid;
 use crate::world::{Solid, World};
@@ -280,6 +282,17 @@ impl Brain {
                 }
             }
         }
+        if let Mind::Hider(Hide::Errand(Need::Eat(i))) = self.mind
+            && s.world
+                .food
+                .get(i)
+                .is_some_and(|f| ground(f.at).distance(me.body.pos) < FOOD_REACH / 2.0)
+        {
+            return Input {
+                eat: true,
+                ..still(me.body.yaw)
+            };
+        }
         self.follow(me.body.pos, me.body.yaw)
     }
 
@@ -304,6 +317,7 @@ fn still(yaw: f32) -> Input {
         mv: Vec2::ZERO,
         yaw,
         jump: false,
+        eat: false,
     }
 }
 
@@ -313,6 +327,7 @@ fn toward(from: Vec2, to: Vec2) -> Input {
         mv: Vec2::new(1.0, 0.0),
         yaw: yaw_toward(to - from),
         jump: false,
+        eat: false,
     }
 }
 
@@ -445,7 +460,7 @@ fn need(s: &Senses, hide: Hide) -> Option<Need> {
     (0..s.world.food.len().min(MAX_FOOD))
         .filter(|&i| ripe(s, i))
         .min_by(|&a, &b| {
-            let d = |i: usize| ground(s.world.food[i]).distance(me);
+            let d = |i: usize| ground(s.world.food[i].at).distance(me);
             d(a).total_cmp(&d(b))
         })
         .map(Need::Eat)
@@ -469,7 +484,7 @@ fn errand(s: &Senses, need: Need) -> Option<Vec<Vec2>> {
             .iter()
             .map(|w| w.center)
             .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)))?,
-        Need::Eat(i) => ground(*s.world.food.get(i)?),
+        Need::Eat(i) => ground(s.world.food.get(i)?.at),
     };
     let mut path = s.nav.path(me, s.nav.nearest_walkable(goal)?)?;
     path.push(goal);

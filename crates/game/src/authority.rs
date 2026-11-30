@@ -21,9 +21,9 @@ use crate::model::{
 use crate::physics::{self, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
-    DANGER_SECS, DRINK_SECS, FOOD_BITE, FOOD_HEIGHT, FOOD_REACH, FOOD_REGROW_SECS, FOOD_SECS,
-    GRACE_TICKS, MAX_BOTS, MAX_FOOD, MAX_HUMANS, MAX_NAME, RESULTS_TICKS, Vitals, WATER_SECS, Zone,
-    can_catch, mobility, secs, zone_at,
+    DANGER_SECS, DRINK_SECS, FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS, MAX_BOTS, MAX_FOOD,
+    MAX_HUMANS, MAX_NAME, RESULTS_TICKS, Vitals, WATER_SECS, Zone, can_catch, mobility, secs,
+    within_reach, zone_at,
 };
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
@@ -108,6 +108,16 @@ struct Avatar {
     driver: Driver,
     /// Only a hider's change.
     vitals: Vitals,
+    /// Whether this tick's input holds Eat.
+    eating: bool,
+    meal: Option<Meal>,
+}
+
+/// Food being eaten: the spot, and ticks of eating so far.
+#[derive(Copy, Clone, Debug)]
+struct Meal {
+    spot: usize,
+    ticks: u32,
 }
 
 #[derive(Debug)]
@@ -520,6 +530,8 @@ impl Room {
                     state,
                     driver,
                     vitals: Vitals::FULL,
+                    eating: false,
+                    meal: None,
                 },
             );
         }
@@ -735,16 +747,32 @@ impl Round {
             if wet {
                 v.water = (v.water + per_tick(DRINK_SECS)).min(1.0);
             }
-            for (i, f) in world.food.iter().enumerate().take(MAX_FOOD) {
-                let bit = 1u64 << i;
-                if *food & bit != 0
-                    && Vec2::new(f.x, f.z).distance(body.pos) < FOOD_REACH
-                    && (body.y - f.y).abs() < FOOD_HEIGHT
-                {
-                    *food &= !bit;
-                    v.food = (v.food + FOOD_BITE).min(1.0);
+            let underfoot = world
+                .food
+                .iter()
+                .enumerate()
+                .take(MAX_FOOD)
+                .find(|(i, f)| *food & (1u64 << i) != 0 && within_reach(body, f));
+            a.meal = match (a.eating, underfoot) {
+                (true, Some((spot, f))) => {
+                    let ticks = match a.meal {
+                        Some(m) if m.spot == spot => m.ticks + 1,
+                        _ => 1,
+                    };
+                    if ticks >= f.dish.eat_ticks() {
+                        *food &= !(1u64 << spot);
+                        v.food = (v.food + f.dish.fill()).min(1.0);
+                        None
+                    } else {
+                        Some(Meal { spot, ticks })
+                    }
                 }
-            }
+                _ => None,
+            };
+            v.chew = match (a.meal, underfoot) {
+                (Some(m), Some((_, f))) => m.ticks as f32 / f.dish.eat_ticks() as f32,
+                _ => 0.0,
+            };
             v.danger = if zone.contains(body) {
                 0
             } else {
@@ -794,6 +822,7 @@ impl Round {
                     brain.think(&senses, rng).clamped()
                 }
             };
+            a.eating = input.eat;
             let s = &mut a.state;
             let food = (s.role == Role::Hider).then_some(a.vitals.food);
             s.body = match mobility(self.clock.phase(), s.role, s.status, food) {

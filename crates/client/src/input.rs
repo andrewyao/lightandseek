@@ -42,6 +42,7 @@ pub struct Script {
     pub mv: Vec2,
     pub yaw: f32,
     pub jump: bool,
+    pub eat: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -52,6 +53,7 @@ pub struct Controls {
     jump_held: bool,
     /// A press not yet sent, so a tap shorter than a tick still jumps.
     jump_queued: bool,
+    eat_held: bool,
     /// A touch joystick's `mv`, while a finger holds it.
     stick: Option<Vec2>,
     script: Option<Script>,
@@ -67,7 +69,18 @@ impl Controls {
         self.held = [false; 4];
         self.jump_held = false;
         self.jump_queued = false;
+        self.eat_held = false;
         self.stick = None;
+    }
+
+    /// The eat key or button went down or up.
+    pub fn eat(&mut self, down: bool) {
+        self.eat_held = down;
+    }
+
+    /// Whether this tick holds Eat.
+    pub fn eating(&self) -> bool {
+        self.script.map_or(self.eat_held, |s| s.eat)
     }
 
     /// The jump key or button went down or up.
@@ -268,6 +281,7 @@ mod tests {
             mv,
             yaw: 1.0,
             jump: false,
+            eat: false,
         }));
         assert_eq!(c.intent(), (mv, 1.0));
         c.script(None);
