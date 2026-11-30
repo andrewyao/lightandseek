@@ -19,6 +19,7 @@ png = "0.18"
 pollster = "0.4"
 
 [dev-dependencies]
+gltf = { version = "1.4.1", default-features = false, features = ["names", "utils"] }
 naga = { version = "30", features = ["wgsl-in", "glsl-out"] }
 
 [lints]
