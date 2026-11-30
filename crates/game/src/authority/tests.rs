@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
-use crate::rules::{HUNGRY_PACE, STARVING_PACE};
+use crate::rules::{FLASK_REFILL_SECS, HUNGRY_PACE, STARVING_PACE};
+use crate::world::Potion;
 
 /// A room plus the sockets the shell would hold. Decodes what the room
 /// actually sent, so filtering is observed on the wire.
@@ -1013,4 +1014,88 @@ fn going_to_the_lobby_from_the_results_stops_the_next_round() {
     net.ticks(20);
     assert_eq!(net.room.phase(), Phase::Lobby);
     assert_eq!(round_starts(&net.take(2)), 1, "only the first round");
+}
+
+/// Puts the hider on the flask of `potion` and steps once to drink it.
+/// Returns the flask's index.
+fn drink(net: &mut Net, hider: PlayerId, potion: Potion) -> usize {
+    let flasks = round(net).world.flasks.clone();
+    let (i, f) = flasks
+        .iter()
+        .enumerate()
+        .find(|(_, f)| f.potion == potion)
+        .expect("one of each potion");
+    put(net, hider, Vec2::new(f.at.x, f.at.z));
+    net.tick();
+    i
+}
+
+#[test]
+fn walking_onto_a_flask_drinks_it_and_the_potion_wears_off() {
+    let (mut net, hider) = survival(5);
+    let i = drink(&mut net, hider, Potion::Swift);
+    assert_eq!(round(&mut net).flasks & (1 << i), 0, "emptied");
+    let effect = hider_mut(&mut net, hider).vitals.effect.expect("at work");
+    assert_eq!(effect.potion, Potion::Swift);
+    let spring = round(&mut net).world.springs[0].center;
+    put(&mut net, hider, spring);
+    net.ticks(secs(Potion::Swift.secs()) - 2);
+    assert!(hider_mut(&mut net, hider).vitals.effect.is_some(), "still");
+    net.ticks(2);
+    assert_eq!(hider_mut(&mut net, hider).vitals.effect, None, "worn off");
+    net.ticks(secs(FLASK_REFILL_SECS) * 4);
+    assert_ne!(round(&mut net).flasks & (1 << i), 0, "filled again");
+}
+
+#[test]
+fn a_veiled_hider_is_left_out_of_the_seekers_snapshots_only() {
+    let mut net = Net::new(6);
+    let a = net.join(1, None);
+    let b = net.join(2, None);
+    net.join(3, None);
+    net.configure(
+        1,
+        LobbyConfig {
+            hide_secs: 1,
+            seek_secs: 600,
+            ..config(3, 0)
+        },
+    );
+    net.send(1, &ClientMsg::Start);
+    net.tick_until(100, |p| matches!(p, Phase::Seeking { .. }));
+    let seeker = net.seeker();
+    let conn_of = |id: PlayerId| {
+        if id == a {
+            1
+        } else if id == b {
+            2
+        } else {
+            3
+        }
+    };
+    let hiders: Vec<PlayerId> = net
+        .room
+        .avatars()
+        .iter()
+        .filter(|x| x.role == Role::Hider)
+        .map(|x| x.id)
+        .collect();
+    let (veiled, other) = (hiders[0], hiders[1]);
+    drink(&mut net, veiled, Potion::Veil);
+    for c in 1..=3 {
+        net.take(c);
+    }
+    net.tick();
+    let sees = |net: &mut Net, conn: u64, id: PlayerId| {
+        let (_, _, avatars) = last_snapshot(&net.take(conn));
+        avatars.iter().any(|x| x.id == id)
+    };
+    assert!(!sees(&mut net, conn_of(seeker), veiled), "the seeker can't");
+    assert!(sees(&mut net, conn_of(other), veiled), "another hider can");
+    assert!(sees(&mut net, conn_of(veiled), veiled), "and so can you");
+    net.ticks(secs(Potion::Veil.secs()));
+    assert!(
+        sees(&mut net, conn_of(seeker), veiled),
+        "until it wears off"
+    );
 }

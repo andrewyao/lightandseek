@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::geom::{Vec2, Vec3, facing, finite};
 use crate::model::{Body, Phase, Role, Status, Tick};
-use crate::world::{Dish, Food, HALF_EXTENT, World};
+use crate::physics::{JUMP_APEX, Stride};
+use crate::world::{Dish, Flask, Food, HALF_EXTENT, Potion, World};
 
 pub const TICK_HZ: u32 = 20;
 /// Seconds per tick. Every step in the game is exactly this long.
@@ -42,19 +43,73 @@ pub fn secs(s: u32) -> u32 {
     s * TICK_HZ
 }
 
-/// The speed an avatar may move at in `phase`, or `None` while it is frozen.
-/// `food` is a hider's food level, which slows it when low.
-pub fn mobility(phase: Phase, role: Role, status: Status, food: Option<f32>) -> Option<f32> {
+/// How an avatar may move in `phase`, or `None` while it is frozen. A
+/// hider's `vitals` slow it when its food is low and carry its potion.
+pub fn mobility(
+    phase: Phase,
+    role: Role,
+    status: Status,
+    vitals: Option<Vitals>,
+) -> Option<Stride> {
     if status != Status::Active {
         return None;
     }
-    let pace = food.map_or(1.0, pace);
-    match (phase, role) {
-        (Phase::Hiding { .. }, Role::Hider) | (Phase::Seeking { .. }, _) => {
-            Some(speed(role) * pace)
-        }
-        _ => None,
+    let moving = matches!(
+        (phase, role),
+        (Phase::Hiding { .. }, Role::Hider) | (Phase::Seeking { .. }, _)
+    );
+    if !moving {
+        return None;
     }
+    let pace = vitals.map_or(1.0, |v| pace(v.food));
+    let potion = vitals.and_then(|v| v.effect).map(|e| e.potion);
+    Some(Stride {
+        speed: speed(role)
+            * pace
+            * if potion == Some(Potion::Swift) {
+                SWIFT_PACE
+            } else {
+                1.0
+            },
+        jump: JUMP_APEX
+            * if potion == Some(Potion::Leap) {
+                LEAP_HEIGHT
+            } else {
+                1.0
+            },
+    })
+}
+
+/// Swift multiplies speed by this, and Leap a jump's height by this.
+pub const SWIFT_PACE: f32 = 1.6;
+pub const LEAP_HEIGHT: f32 = 3.5;
+/// Flask spots per world.
+pub const MAX_FLASKS: usize = 3;
+/// The mean time an emptied flask spot takes to fill again.
+pub const FLASK_REFILL_SECS: u32 = 45;
+
+impl Potion {
+    /// Seconds a draught lasts.
+    pub fn secs(self) -> u32 {
+        match self {
+            Potion::Swift => 6,
+            Potion::Veil => 5,
+            Potion::Leap => 8,
+        }
+    }
+}
+
+/// A potion working on a hider, and the ticks it has left.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Effect {
+    pub potion: Potion,
+    pub left: u16,
+}
+
+/// Whether feet at `body` pick up the flask at `flask`.
+pub fn picks_up(body: Body, flask: &Flask) -> bool {
+    let at = flask.at;
+    Vec2::new(at.x, at.z).distance(body.pos) < FOOD_REACH && (body.y - at.y).abs() < FOOD_HEIGHT
 }
 
 /// Seconds a full meter lasts.
@@ -140,6 +195,8 @@ pub struct Vitals {
     /// How far through the food it is eating, from 0 to 1. 0 when not.
     #[serde(deserialize_with = "finite")]
     pub chew: f32,
+    /// The potion at work, if any.
+    pub effect: Option<Effect>,
 }
 
 impl Vitals {
@@ -148,7 +205,13 @@ impl Vitals {
         water: 1.0,
         danger: 0,
         chew: 0.0,
+        effect: None,
     };
+
+    /// Whether the seeker cannot see this hider now.
+    pub fn veiled(self) -> bool {
+        self.effect.is_some_and(|e| e.potion == Potion::Veil)
+    }
 
     /// Seconds left before the danger zone kills.
     pub fn danger_left(self) -> f32 {
@@ -289,7 +352,13 @@ mod tests {
     #[test]
     fn only_a_living_hider_moves_and_hunger_slows_it_in_tiers() {
         let seek = Phase::Seeking { until: Tick(9) };
-        let hider = |status, food| mobility(seek, Role::Hider, status, Some(food));
+        let hider = |status, food| {
+            let v = Vitals {
+                food,
+                ..Vitals::FULL
+            };
+            mobility(seek, Role::Hider, status, Some(v)).map(|s| s.speed)
+        };
         assert_eq!(hider(Status::Active, 1.0), Some(HIDER_SPEED));
         assert_eq!(hider(Status::Active, HUNGRY), Some(HIDER_SPEED));
         assert_eq!(hider(Status::Active, 0.1), Some(HIDER_SPEED * HUNGRY_PACE));
@@ -301,7 +370,25 @@ mod tests {
         assert_eq!(hider(Status::Died(crate::model::Cause::Thirst), 1.0), None);
         assert_eq!(
             mobility(seek, Role::Seeker, Status::Active, None),
-            Some(SEEKER_SPEED)
+            Some(Stride::walk(SEEKER_SPEED))
         );
+    }
+
+    #[test]
+    fn swift_runs_faster_and_leap_jumps_higher_while_they_last() {
+        let seek = Phase::Seeking { until: Tick(9) };
+        let on = |potion| {
+            let v = Vitals {
+                effect: Some(Effect { potion, left: 10 }),
+                ..Vitals::FULL
+            };
+            mobility(seek, Role::Hider, Status::Active, Some(v)).expect("moves")
+        };
+        let plain = Stride::walk(HIDER_SPEED);
+        assert_eq!(on(Potion::Swift).speed, HIDER_SPEED * SWIFT_PACE);
+        assert_eq!(on(Potion::Swift).jump, plain.jump);
+        assert_eq!(on(Potion::Leap).jump, JUMP_APEX * LEAP_HEIGHT);
+        assert_eq!(on(Potion::Leap).speed, plain.speed);
+        assert_eq!(on(Potion::Veil), plain);
     }
 }

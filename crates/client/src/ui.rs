@@ -1,10 +1,10 @@
 //! What the chrome shows, as plain values derived from a `ViewState`: the
 //! screen, the camera mode, the HUD, and the lobby rules.
 
-use game::rules::{HUNGRY, MAX_BOTS, MAX_HUMANS, within_reach};
+use game::rules::{HUNGRY, MAX_BOTS, MAX_HUMANS, TICK_HZ, within_reach};
 use game::{
-    AvatarView, Cause, Control, Dish, Link, LobbyConfig, Member, Phase, PlayerId, Refusal, Role,
-    Status, ViewState,
+    AvatarView, Cause, Control, Dish, Link, LobbyConfig, Member, Phase, PlayerId, Potion, Refusal,
+    Role, Status, ViewState,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -97,6 +97,17 @@ pub struct Hud {
     pub danger: Option<u32>,
     /// Ripe food underfoot, while you are a living hider.
     pub snack: Option<Snack>,
+    /// The potion at work on you, while you are a living hider.
+    pub potion: Option<Draught>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Draught {
+    pub name: &'static str,
+    /// What it does for you.
+    pub note: &'static str,
+    /// Whole seconds left, rounded up.
+    pub seconds: u32,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -186,6 +197,18 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
         danger: view
             .danger
             .then(|| view.vitals.map_or(0.0, |v| v.danger_left()).ceil() as u32),
+        potion: view.vitals.and_then(|v| v.effect).map(|e| {
+            let (name, note) = match e.potion {
+                Potion::Swift => ("Swift", "You run faster."),
+                Potion::Veil => ("Veiled", "The seeker can't see you."),
+                Potion::Leap => ("Leap", "You jump far higher."),
+            };
+            Draught {
+                name,
+                note,
+                seconds: u32::from(e.left).div_ceil(TICK_HZ),
+            }
+        }),
         snack: view.vitals.zip(view.me).and_then(|(v, me)| {
             let f = view.food.iter().find(|f| within_reach(me.body, f))?;
             Some(Snack {
@@ -345,6 +368,7 @@ mod tests {
             seconds_left: 2.2,
             zone: None,
             food: Vec::new(),
+            flasks: Vec::new(),
             vitals: None,
             danger: false,
         }
@@ -482,6 +506,24 @@ mod tests {
     }
 
     #[test]
+    fn a_hider_sees_its_potion_and_the_seconds_it_has_left() {
+        let roster = [member(2, Control::Bot, Link::Online)];
+        let me = avatar(1, Role::Hider, Status::Active);
+        let mut v = view(&roster, SEEKING, Some(me), Vec::new());
+        v.vitals = Some(game::Vitals::FULL);
+        assert_eq!(hud(&v, Camera::Follow).potion, None);
+        v.vitals = Some(game::Vitals {
+            effect: Some(game::rules::Effect {
+                potion: Potion::Veil,
+                left: 41,
+            }),
+            ..game::Vitals::FULL
+        });
+        let p = hud(&v, Camera::Follow).potion.expect("shown");
+        assert_eq!((p.name, p.seconds), ("Veiled", 3), "2.05 s rounds up");
+    }
+
+    #[test]
     fn a_living_hider_sees_its_meters_and_a_danger_countdown() {
         let roster = [member(2, Control::Bot, Link::Online)];
         let me = avatar(1, Role::Hider, Status::Active);
@@ -491,6 +533,7 @@ mod tests {
             water: 0.505,
             danger: 0,
             chew: 0.0,
+            effect: None,
         });
         let h = hud(&v, Camera::Follow);
         assert_eq!(

@@ -20,9 +20,9 @@ use crate::model::{
     Status, Tick,
 };
 use crate::physics;
-use crate::rules::{MAX_FOOD, TICK_HZ, Vitals, Zone, mobility};
+use crate::rules::{MAX_FLASKS, MAX_FOOD, TICK_HZ, Vitals, Zone, mobility};
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
-use crate::world::{Food, World};
+use crate::world::{Flask, Food, World};
 
 const TICK_MS: f64 = 1000.0 / TICK_HZ as f64;
 /// Other avatars render this far behind the newest snapshot.
@@ -86,6 +86,8 @@ pub struct ViewState<'a> {
     pub zone: Option<Zone>,
     /// Ripe food.
     pub food: Vec<Food>,
+    /// Full flasks.
+    pub flasks: Vec<Flask>,
     /// Your meters, while you are a living hider.
     pub vitals: Option<Vitals>,
     /// Your predicted avatar stands in the danger zone during the seek.
@@ -131,6 +133,7 @@ pub struct Replica {
     clock: Option<f64>,
     zone: Zone,
     food: u64,
+    flasks: u8,
     vitals: Option<Vitals>,
 }
 
@@ -182,6 +185,7 @@ impl Replica {
             clock: None,
             zone: Zone::EVERYWHERE,
             food: 0,
+            flasks: 0,
             vitals: None,
         })
     }
@@ -225,11 +229,13 @@ impl Replica {
                 zone,
                 food,
                 vitals,
+                flasks,
             } => {
                 self.observe_clock(tick, now_ms);
                 self.phase = phase;
                 self.zone = zone;
                 self.food = food;
+                self.flasks = flasks;
                 self.vitals = vitals;
                 if phase == Phase::Lobby {
                     self.round = None;
@@ -265,7 +271,7 @@ impl Replica {
         }
         .clamped();
         self.next_input += 1;
-        let body = match mobility(self.phase, me.role, me.status, self.food_level()) {
+        let body = match mobility(self.phase, me.role, me.status, self.vitals) {
             Some(speed) => physics::step(me.body, &input, speed, world),
             None => physics::fall(me.body, world),
         };
@@ -289,7 +295,7 @@ impl Replica {
             return;
         };
         let mut body = server.body;
-        let speed = mobility(self.phase, server.role, server.status, self.food_level());
+        let speed = mobility(self.phase, server.role, server.status, self.vitals);
         for input in &self.pending {
             body = match speed {
                 Some(speed) => physics::step(body, input, speed, &round.world),
@@ -297,11 +303,6 @@ impl Replica {
             };
         }
         self.predicted = Some(AvatarState { body, ..server });
-    }
-
-    /// Your food level, which sets your pace while you are a hider.
-    fn food_level(&self) -> Option<f32> {
-        self.vitals.map(|v| v.food)
     }
 
     fn observe_clock(&mut self, tick: Tick, now_ms: f64) {
@@ -374,6 +375,16 @@ impl Replica {
                 .map(|(_, f)| *f)
                 .collect()
         });
+        let flasks = self.round.as_ref().map_or_else(Vec::new, |r| {
+            r.world
+                .flasks
+                .iter()
+                .take(MAX_FLASKS)
+                .enumerate()
+                .filter(|(i, _)| self.flasks & (1u8 << i) != 0)
+                .map(|(_, f)| *f)
+                .collect()
+        });
         let danger = matches!(self.phase, Phase::Seeking { .. })
             && self.vitals.is_some()
             && me.is_some_and(|m| !self.zone.contains(m.body));
@@ -391,6 +402,7 @@ impl Replica {
             seconds_left,
             zone,
             food,
+            flasks,
             vitals: self.vitals,
             danger,
         }

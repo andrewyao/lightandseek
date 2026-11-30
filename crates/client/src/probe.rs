@@ -39,6 +39,9 @@ pub struct Probe {
     /// Ripe food as `[x, y]`, with the dish's name alongside.
     pub ripe_food: Vec<[f32; 2]>,
     pub ripe_dishes: Vec<&'static str>,
+    /// Full flasks as `[x, y]`, and the potion at work on you.
+    pub flasks: Vec<[f32; 2]>,
+    pub potion: Option<String>,
     pub gpu: String,
 }
 
@@ -110,6 +113,8 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
         zone: None,
         ripe_food: Vec::new(),
         ripe_dishes: Vec::new(),
+        flasks: Vec::new(),
+        potion: None,
         gpu: gpu.into(),
     };
     let Some(v) = view else { return p };
@@ -181,6 +186,11 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
         .iter()
         .map(|f| crate::ui::dish_name(f.dish))
         .collect();
+    p.flasks = v.flasks.iter().map(|f| [f.at.x, f.at.z]).collect();
+    p.potion = v
+        .vitals
+        .and_then(|v| v.effect)
+        .map(|e| format!("{:?}", e.potion));
     p.hiders_left = v.hiders_left;
     p.seconds_left = v.seconds_left;
     p.blind = v.blind();

@@ -8,7 +8,8 @@ use engine::{
 };
 use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE};
 use game::{
-    AvatarView, Body, Dish, Food, PlayerId, Role, SceneKind, Status, Vec2, ViewState, World, Zone,
+    AvatarView, Body, Dish, Flask, Food, PlayerId, Potion, Role, SceneKind, Status, Vec2,
+    ViewState, World, Zone,
 };
 use glam::{Quat, Vec3};
 
@@ -60,6 +61,33 @@ const LEAF: [f32; 3] = [0.25, 0.55, 0.18];
 const STALK: [f32; 3] = [0.35, 0.22, 0.1];
 const BREAD: [f32; 3] = [0.86, 0.66, 0.38];
 const CHOCOLATE: [f32; 3] = [0.24, 0.13, 0.06];
+
+/// A round glass bottle with a cork, its draught glowing its colour.
+fn bottle(potion: Potion) -> Vec<Part> {
+    let draught = match potion {
+        Potion::Swift => [0.55, 1.0, 0.25],
+        Potion::Veil => [0.75, 0.45, 1.0],
+        Potion::Leap => [0.25, 0.85, 1.0],
+    };
+    vec![
+        Part {
+            material: Material::Glow,
+            ..part(Shape::Sphere, [0.0, 0.17, 0.0], [0.34; 3], draught)
+        },
+        part(
+            Shape::Cylinder,
+            [0.0, 0.38, 0.0],
+            [0.11, 0.14, 0.11],
+            [0.82, 0.9, 0.92],
+        ),
+        part(
+            Shape::Cylinder,
+            [0.0, 0.48, 0.0],
+            [0.09, 0.07, 0.09],
+            [0.6, 0.42, 0.24],
+        ),
+    ]
+}
 
 /// A dish built from a few shapes, at an avatar's scale: one is 0.98 tall.
 fn dish(d: Dish) -> Vec<Part> {
@@ -294,9 +322,18 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// Adds ripe `food` and the edge of `zone`: red strips on the ground
-    /// along its sides and a red frame at its ceiling.
-    pub fn with_supplies(mut self, zone: Option<Zone>, food: &[Food]) -> Scene {
+    /// Adds ripe `food`, full `flasks`, and the edge of `zone`: red strips
+    /// on the ground along its sides and a red frame at its ceiling.
+    pub fn with_supplies(mut self, zone: Option<Zone>, food: &[Food], flasks: &[Flask]) -> Scene {
+        for f in flasks {
+            let at = Vec3::new(f.at.x, f.at.y, f.at.z);
+            for p in bottle(f.potion) {
+                self.instances.push(
+                    Instance::new(p.shape, at + p.at, p.size, 0.0, p.color)
+                        .with_material(p.material),
+                );
+            }
+        }
         for f in food {
             let at = Vec3::new(f.at.x, f.at.y, f.at.z);
             // Each spot turned its own way, fixed by where it lies.
@@ -611,6 +648,30 @@ mod tests {
     }
 
     #[test]
+    fn a_full_flask_glows_where_it_stands() {
+        let world = World::open(SceneKind::Park);
+        let base = scene(&world, &[], None, &Gaits::default());
+        let flask = Flask {
+            at: game::Vec3::new(-4.0, 0.0, 1.0),
+            potion: Potion::Veil,
+        };
+        let s = base.clone().with_supplies(None, &[], &[flask]);
+        let added = &s.instances[base.instances.len()..];
+        assert_eq!(added.len(), bottle(Potion::Veil).len());
+        assert!(
+            added.iter().any(|i| i.material == Material::Glow),
+            "the draught glows"
+        );
+        for i in added {
+            let c = centre(i);
+            assert!(
+                Vec2::new(c.x + 4.0, c.z - 1.0).length() < 1e-4,
+                "{c:?} upright on the spot"
+            );
+        }
+    }
+
+    #[test]
     fn ripe_food_sits_on_its_spot_and_the_zone_edge_is_drawn_on_the_ground_and_at_its_ceiling() {
         let world = World::open(SceneKind::Park);
         let base = scene(&world, &[], None, &Gaits::default());
@@ -622,7 +683,7 @@ mod tests {
             half: 15.0,
             ceiling: 6.0,
         };
-        let s = base.clone().with_supplies(Some(zone), &food);
+        let s = base.clone().with_supplies(Some(zone), &food, &[]);
         let added = &s.instances[base.instances.len()..];
         let parts = dish(Dish::Apple).len();
         assert_eq!(added.len(), parts + 8, "an apple, four strips twice");
@@ -644,7 +705,7 @@ mod tests {
                 .all(|i| centre(i).x.abs().max(centre(i).z.abs()) == 15.0)
         );
 
-        let lobby = base.clone().with_supplies(Some(Zone::EVERYWHERE), &[]);
+        let lobby = base.clone().with_supplies(Some(Zone::EVERYWHERE), &[], &[]);
         assert_eq!(
             lobby.instances.len(),
             base.instances.len(),

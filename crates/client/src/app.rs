@@ -579,6 +579,16 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 }
                             })}
                         {h
+                            .potion
+                            .map(|p| {
+                                view! {
+                                    <div class="potion" data-testid="potion">
+                                        <strong>{format!("{} · {}", p.name, p.seconds)}</strong>
+                                        <span class="note">{p.note}</span>
+                                    </div>
+                                }
+                            })}
+                        {h
                             .snack
                             .map(|k| {
                                 view! {

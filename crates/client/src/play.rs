@@ -231,7 +231,7 @@ impl Play {
         self.zoom = Some(zoom);
         let own = view.me.filter(|_| mode == Camera::Follow).map(|me| me.id);
         let (camera, scene) = draw::shot(world, &avatars, &cam, zoom, own, aspect, &self.gaits);
-        let scene = scene.with_supplies(view.zone, &view.food);
+        let scene = scene.with_supplies(view.zone, &view.food, &view.flasks);
         gpu.draw(&camera, &scene.draw());
     }
 

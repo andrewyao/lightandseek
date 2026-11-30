@@ -720,7 +720,12 @@ mod tests {
                 pos: p,
                 ..Body::default()
             };
-            let after = step(body, &Input::default(), 0.0, &w);
+            let after = step(
+                body,
+                &Input::default(),
+                crate::physics::Stride::walk(0.0),
+                &w,
+            );
             assert_eq!((after.pos, after.y), (p, 0.0), "an avatar fits at {p:?}");
         }
     }

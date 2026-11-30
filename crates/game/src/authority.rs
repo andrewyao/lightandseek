@@ -21,9 +21,9 @@ use crate::model::{
 use crate::physics::{self, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
-    DANGER_SECS, DRINK_SECS, FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS, MAX_BOTS, MAX_FOOD,
-    MAX_HUMANS, MAX_NAME, RESULTS_TICKS, Vitals, WATER_SECS, Zone, can_catch, mobility, secs,
-    within_reach, zone_at,
+    DANGER_SECS, DRINK_SECS, Effect, FLASK_REFILL_SECS, FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS,
+    MAX_BOTS, MAX_FLASKS, MAX_FOOD, MAX_HUMANS, MAX_NAME, RESULTS_TICKS, Vitals, WATER_SECS, Zone,
+    can_catch, mobility, picks_up, secs, within_reach, zone_at,
 };
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
@@ -82,6 +82,8 @@ struct Round {
     seek: u32,
     /// Bit `i` is set while `world.food[i]` is ripe.
     food: u64,
+    /// Bit `i` is set while `world.flasks[i]` is full.
+    flasks: u8,
 }
 
 /// A round's phases. `Phase` adds `Lobby` for the wire.
@@ -537,6 +539,7 @@ impl Room {
         }
         let until = self.now.plus(secs(self.config.hide_secs.into()));
         let food = all_ripe(world.food.len());
+        let flasks = (1u8 << world.flasks.len().min(MAX_FLASKS)).wrapping_sub(1);
         let sent = world.clone();
         self.stage = Stage::Round(Box::new(Round {
             world,
@@ -546,6 +549,7 @@ impl Room {
             avatars,
             seek: secs(self.config.seek_secs.into()),
             food,
+            flasks,
         }));
         let msg = ServerMsg::RoundStart {
             world: sent,
@@ -666,21 +670,22 @@ impl Room {
     /// One snapshot per connection. While hiding, the seeker's has no hiders.
     fn push_snapshots(&self, step: &mut Step) {
         let phase = self.phase();
-        let (zone, food) = match &self.stage {
-            Stage::Lobby => (Zone::EVERYWHERE, 0),
-            Stage::Round(r) => (r.zone(self.now), r.food),
+        let (zone, food, flasks) = match &self.stage {
+            Stage::Lobby => (Zone::EVERYWHERE, 0, 0),
+            Stage::Round(r) => (r.zone(self.now), r.food, r.flasks),
         };
         for (id, conn) in self.connected() {
             let (avatars, ack, vitals) = match &self.stage {
                 Stage::Lobby => (Vec::new(), Tick(0), None),
                 Stage::Round(r) => {
                     let mine = r.avatars.get(&id);
-                    let blind = matches!(phase, Phase::Hiding { .. })
-                        && mine.is_some_and(|a| a.state.role == Role::Seeker);
+                    let seeking = mine.is_some_and(|a| a.state.role == Role::Seeker);
+                    let blind = matches!(phase, Phase::Hiding { .. }) && seeking;
                     let avatars = r
                         .avatars
                         .values()
                         .filter(|a| !blind || a.state.role == Role::Seeker)
+                        .filter(|a| !seeking || !a.vitals.veiled())
                         .map(|a| a.state)
                         .collect();
                     let ack = match mine.map(|a| &a.driver) {
@@ -701,6 +706,7 @@ impl Room {
                 zone,
                 food,
                 vitals,
+                flasks,
             };
             step.push(To::One(conn), &msg);
         }
@@ -727,6 +733,7 @@ impl Round {
         let Round {
             world,
             food,
+            flasks,
             avatars,
             ..
         } = self;
@@ -773,6 +780,21 @@ impl Round {
                 (Some(m), Some((_, f))) => m.ticks as f32 / f.dish.eat_ticks() as f32,
                 _ => 0.0,
             };
+            v.effect = v.effect.filter(|e| e.left > 1).map(|e| Effect {
+                left: e.left - 1,
+                ..e
+            });
+            for (i, f) in world.flasks.iter().enumerate().take(MAX_FLASKS) {
+                let bit = 1u8 << i;
+                if *flasks & bit != 0 && picks_up(body, f) {
+                    *flasks &= !bit;
+                    let left = u16::try_from(secs(f.potion.secs())).unwrap_or(u16::MAX);
+                    v.effect = Some(Effect {
+                        potion: f.potion,
+                        left,
+                    });
+                }
+            }
             v.danger = if zone.contains(body) {
                 0
             } else {
@@ -790,6 +812,13 @@ impl Round {
                 step.push(To::All, &ServerMsg::Died { hider: s.id, cause });
             }
         }
+        let refill = per_tick(FLASK_REFILL_SECS);
+        for i in 0..world.flasks.len().min(MAX_FLASKS) {
+            let bit = 1u8 << i;
+            if *flasks & bit == 0 && rng.chance(refill) {
+                *flasks |= bit;
+            }
+        }
         let regrow = per_tick(FOOD_REGROW_SECS);
         for i in 0..world.food.len().min(MAX_FOOD) {
             let bit = 1u64 << i;
@@ -803,6 +832,13 @@ impl Round {
     /// of the tick, so avatar order does not change what they see.
     fn simulate(&mut self, now: Tick, rng: &mut Rng) {
         let before: Vec<AvatarState> = self.avatars.values().map(|a| a.state).collect();
+        // What a seeker bot may see: no veiled hider.
+        let unveiled: Vec<AvatarState> = self
+            .avatars
+            .values()
+            .filter(|a| !a.vitals.veiled())
+            .map(|a| a.state)
+            .collect();
         let zone = self.zone(now);
         for a in self.avatars.values_mut() {
             let input = match &mut a.driver {
@@ -812,7 +848,11 @@ impl Round {
                         me: a.state,
                         now,
                         phase: self.clock.phase(),
-                        avatars: &before,
+                        avatars: if a.state.role == Role::Seeker {
+                            &unveiled
+                        } else {
+                            &before
+                        },
                         world: &self.world,
                         nav: &self.nav,
                         zone,
@@ -824,8 +864,8 @@ impl Round {
             };
             a.eating = input.eat;
             let s = &mut a.state;
-            let food = (s.role == Role::Hider).then_some(a.vitals.food);
-            s.body = match mobility(self.clock.phase(), s.role, s.status, food) {
+            let vitals = (s.role == Role::Hider).then_some(a.vitals);
+            s.body = match mobility(self.clock.phase(), s.role, s.status, vitals) {
                 Some(speed) => physics::step(s.body, &input, speed, &self.world),
                 None => physics::fall(s.body, &self.world),
             };

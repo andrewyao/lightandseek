@@ -593,7 +593,12 @@ mod tests {
                     food: 0,
                 };
                 let input = brain.think(&senses, &mut rng).clamped();
-                seeker.body = physics::step(seeker.body, &input, SEEKER_SPEED, &world);
+                seeker.body = physics::step(
+                    seeker.body,
+                    &input,
+                    physics::Stride::walk(SEEKER_SPEED),
+                    &world,
+                );
                 can_catch(seeker.body, hider.body, &world)
             });
             assert!(
@@ -640,7 +645,12 @@ mod tests {
                 food: 0,
             };
             let input = brain.think(&senses, &mut rng).clamped();
-            seeker.body = physics::step(seeker.body, &input, SEEKER_SPEED, &world);
+            seeker.body = physics::step(
+                seeker.body,
+                &input,
+                physics::Stride::walk(SEEKER_SPEED),
+                &world,
+            );
             can_catch(seeker.body, hider.body, &world)
         });
         assert!(
@@ -686,7 +696,12 @@ mod tests {
             };
             let input = brain.think(&senses, &mut rng).clamped();
             let before = seeker.body.vy;
-            seeker.body = physics::step(seeker.body, &input, SEEKER_SPEED, world);
+            seeker.body = physics::step(
+                seeker.body,
+                &input,
+                physics::Stride::walk(SEEKER_SPEED),
+                world,
+            );
             if before <= 0.0 && seeker.body.vy > physics::launch_speed(JUMP_APEX) + 1.0 {
                 throws += 1;
             }

@@ -1,6 +1,6 @@
 //! Renders park, city, and kitchen with a few avatars to PNGs, from above
-//! and through the seeker's follow camera, and every dish close up beside
-//! an avatar for scale.
+//! and through the seeker's follow camera, and every dish and potion close
+//! up beside an avatar for scale.
 //!
 //! cargo run -p client --example scenes -- [out-dir]
 
@@ -10,7 +10,9 @@ use client::draw;
 use client::gait::Gaits;
 use engine::{Offscreen, OrbitCamera, Pose, write_png};
 use game::geom::yaw_toward;
-use game::{AvatarView, Body, Control, Dish, Food, PlayerId, Role, SceneKind, Status, World};
+use game::{
+    AvatarView, Body, Control, Dish, Flask, Food, PlayerId, Potion, Role, SceneKind, Status, World,
+};
 use glam::Vec3;
 
 const SIZE: [u32; 2] = [960, 600];
@@ -42,8 +44,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .collect();
         let zone = game::rules::zone(&world, 0.7);
-        let scene =
-            draw::scene(&world, &avatars, None, &gaits).with_supplies(Some(zone), &world.food);
+        let scene = draw::scene(&world, &avatars, None, &gaits).with_supplies(
+            Some(zone),
+            &world.food,
+            &world.flasks,
+        );
 
         let mut top = OrbitCamera::new(Vec3::ZERO);
         top.pitch = 1.4;
@@ -91,6 +96,14 @@ fn dishes(off: &mut Offscreen) -> Vec<u8> {
             dish,
         })
         .collect();
+    let flasks: Vec<Flask> = Potion::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &potion)| Flask {
+            at: game::Vec3::new(x(i * 2 + 2), 0.0, 1.2),
+            potion,
+        })
+        .collect();
     let hider = AvatarView {
         id: PlayerId(2),
         body: Body {
@@ -101,7 +114,8 @@ fn dishes(off: &mut Offscreen) -> Vec<u8> {
         status: Status::Active,
         control: Control::Human,
     };
-    let scene = draw::scene(&world, &[hider], None, &Gaits::default()).with_supplies(None, &food);
+    let scene =
+        draw::scene(&world, &[hider], None, &Gaits::default()).with_supplies(None, &food, &flasks);
     let mut cam = OrbitCamera::new(Vec3::new(0.0, 0.2, 0.0));
     cam.pitch = 0.45;
     cam.distance = 7.5;

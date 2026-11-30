@@ -16,7 +16,7 @@ use crate::model::{
 use crate::rules::{Vitals, Zone};
 use crate::world::World;
 
-pub(crate) const VERSION: u8 = 4;
+pub(crate) const VERSION: u8 = 5;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +86,8 @@ pub(crate) enum ServerMsg {
         zone: Zone,
         food: u64,
         vitals: Option<Vitals>,
+        /// Bit `i` is set while `world.flasks[i]` is full.
+        flasks: u8,
     },
     Caught {
         hider: PlayerId,
@@ -209,7 +211,12 @@ mod tests {
                 water,
                 danger: 3,
                 chew: 0.5,
+                effect: Some(crate::rules::Effect {
+                    potion: crate::world::Potion::Leap,
+                    left: 7,
+                }),
             }),
+            flasks: 0b10,
         };
         let snapshot = |y: f32, vy: f32| snapshot_with(y, vy, 0.5);
         let Ok(ServerMsg::Snapshot {
@@ -267,8 +274,8 @@ mod tests {
         let mut bytes = encode(&world);
         assert_eq!(decode::<World>(&bytes), Ok(world));
         // The prop's material is the last byte before the empty spawn, pad,
-        // spring, and food lists and the 4-byte ceiling.
-        let at = bytes.len() - 9;
+        // spring, food, and flask lists and the 4-byte ceiling.
+        let at = bytes.len() - 10;
         assert_eq!(bytes[at], Material::Water as u8);
         bytes[at] = 200;
         assert_eq!(decode::<World>(&bytes).err(), Some(WireError::Malformed));

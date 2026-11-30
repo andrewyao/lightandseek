@@ -15,7 +15,7 @@ use crate::geom::{Aabb2, Footprint, Vec2, Vec3, clip, finite};
 use crate::model::SceneKind;
 use crate::physics::{GRAVITY, launch_speed};
 use crate::rng::Rng;
-use crate::rules::{MAX_FOOD, ZONE_FINAL_HALF};
+use crate::rules::{MAX_FLASKS, MAX_FOOD, ZONE_FINAL_HALF};
 use nav::NavGrid;
 
 /// Half the side of the square play area.
@@ -155,6 +155,29 @@ pub struct Food {
     pub dish: Dish,
 }
 
+/// A rare bottle a hider drinks by walking over it. `rules` says what each
+/// does and for how long.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Potion {
+    /// Run faster.
+    Swift,
+    /// The seeker cannot see you.
+    Veil,
+    /// Jump far higher.
+    Leap,
+}
+
+impl Potion {
+    pub const ALL: [Potion; 3] = [Potion::Swift, Potion::Veil, Potion::Leap];
+}
+
+/// A spot where a bottle of `potion` stands on the ground at `at`.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Flask {
+    pub at: Vec3,
+    pub potion: Potion,
+}
+
 /// A shallow pool on the ground. A hider standing in it drinks.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spring {
@@ -178,6 +201,9 @@ pub struct World {
     /// Where food grows, at most `MAX_FOOD`. The first `CENTRAL_FOOD` lie
     /// inside the final zone. Which are ripe is round state, not world.
     pub food: Vec<Food>,
+    /// Where potions stand, at most `MAX_FLASKS`, one of each kind. Which
+    /// are full is round state.
+    pub flasks: Vec<Flask>,
     /// The safe zone's starting ceiling, above anywhere one can stand.
     #[serde(deserialize_with = "finite")]
     pub ceiling: f32,
@@ -195,6 +221,7 @@ impl World {
             pads: Vec::new(),
             springs: Vec::new(),
             food: Vec::new(),
+            flasks: Vec::new(),
             ceiling: 10.0,
         }
     }
@@ -258,6 +285,7 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             pads,
             springs: Vec::new(),
             food: Vec::new(),
+            flasks: Vec::new(),
             ceiling: 0.0,
         };
         world.ceiling = ceiling(&world);
@@ -295,8 +323,8 @@ fn ceiling(world: &World) -> f32 {
     tops.chain(apexes).fold(0.0, f32::max) + HEADROOM
 }
 
-/// Places the springs, each drawn as a pool, and the food spots, on open
-/// reachable ground clear of spawns and pads.
+/// Places the springs, each drawn as a pool, the food spots, and a flask of
+/// each potion, on open reachable ground clear of spawns and pads.
 fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
     let final_half = HALF_EXTENT * ZONE_FINAL_HALF;
     let clear_of = |p: Vec2, r: f32| {
@@ -349,6 +377,15 @@ fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
     let mut food = nav::spread(rng, &central, CENTRAL_FOOD, &[]);
     let rest = nav::spread(rng, &ground, FOOD_SPOTS.min(MAX_FOOD) - food.len(), &food);
     food.extend(rest);
+    let flasks = nav::spread(rng, &ground, MAX_FLASKS, &food);
+    world.flasks = flasks
+        .into_iter()
+        .zip(Potion::ALL)
+        .map(|(p, potion)| Flask {
+            at: Vec3::new(p.x, 0.0, p.y),
+            potion,
+        })
+        .collect();
     let menu = Dish::menu(world.kind);
     world.food = food
         .into_iter()
