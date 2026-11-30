@@ -152,6 +152,11 @@ impl Replica {
         wire::frame(&ClientMsg::Start)
     }
 
+    /// Host only: end the round and go back to the lobby.
+    pub fn to_lobby() -> Frame {
+        wire::frame(&ClientMsg::ToLobby)
+    }
+
     /// Builds a replica from the room's first frame, which is `Welcome`.
     pub fn new(welcome: &[u8]) -> Result<Replica, WireError> {
         let ServerMsg::Welcome {

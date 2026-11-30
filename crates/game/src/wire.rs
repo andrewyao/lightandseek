@@ -48,6 +48,9 @@ pub(crate) enum ClientMsg {
     Configure(LobbyConfig),
     Start,
     Input(Input),
+    /// The host ends the round, or the results, and takes the room back to
+    /// the lobby.
+    ToLobby,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

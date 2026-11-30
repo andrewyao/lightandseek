@@ -926,3 +926,45 @@ fn hider_bots_drink_and_eat_and_outlive_their_water() {
         }
     }
 }
+
+#[test]
+fn only_the_host_takes_a_running_round_back_to_the_lobby() {
+    let (mut net, _, _) = two_humans();
+    net.take(2);
+    net.send(2, &ClientMsg::ToLobby);
+    assert_eq!(refusals(&net.take(2)), [Refusal::NotHost]);
+    assert!(matches!(net.room.phase(), Phase::Hiding { .. }));
+
+    net.send(1, &ClientMsg::ToLobby);
+    assert_eq!(net.room.phase(), Phase::Lobby);
+    net.tick();
+    let (phase, _, avatars) = last_snapshot(&net.take(2));
+    assert_eq!(phase, Phase::Lobby, "the guest is told");
+    assert!(avatars.is_empty());
+
+    net.configure(
+        1,
+        LobbyConfig {
+            seek_secs: 45,
+            ..net.room.config()
+        },
+    );
+    assert_eq!(net.room.config().seek_secs, 45, "settings open again");
+    net.send(1, &ClientMsg::ToLobby);
+    assert!(refusals(&net.take(1)).is_empty(), "a no-op in the lobby");
+    net.send(1, &ClientMsg::Start);
+    assert!(matches!(net.room.phase(), Phase::Hiding { .. }));
+}
+
+#[test]
+fn going_to_the_lobby_from_the_results_stops_the_next_round() {
+    let (mut net, _, _) = two_humans();
+    round(&mut net).clock = Clock::Results {
+        until: net.room.now().plus(5),
+        winner: Role::Hider,
+    };
+    net.send(1, &ClientMsg::ToLobby);
+    net.ticks(20);
+    assert_eq!(net.room.phase(), Phase::Lobby);
+    assert_eq!(round_starts(&net.take(2)), 1, "only the first round");
+}

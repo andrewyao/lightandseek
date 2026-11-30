@@ -264,6 +264,10 @@ impl Play {
     pub fn start(&self) {
         self.session.send(&game::Replica::start());
     }
+
+    pub fn to_lobby(&self) {
+        self.session.send(&game::Replica::to_lobby());
+    }
 }
 
 /// Copies app state into the chrome's signals. Call with no borrow held.

@@ -228,6 +228,16 @@ pub fn App() -> impl IntoView {
         }
     };
 
+    // Leaving play for the lobby or the results frees a locked mouse, so
+    // their buttons can be clicked.
+    Effect::new(move |_| {
+        if ui.screen.get() != Screen::Game
+            && let Some(d) = web_sys::window().and_then(|w| w.document())
+        {
+            d.exit_pointer_lock();
+        }
+    });
+
     let room_label = room.clone();
     view! {
         <main class="app">
@@ -254,7 +264,7 @@ pub fn App() -> impl IntoView {
                 }
                 Screen::Lobby => view! { <LobbyPanel sv ui room=room.clone()/> }.into_any(),
                 Screen::Game => view! { <HudPanel sv ui/> }.into_any(),
-                Screen::Results => view! { <ResultsPanel ui/> }.into_any(),
+                Screen::Results => view! { <ResultsPanel sv ui/> }.into_any(),
             }}
             <ul class="toasts" data-testid="toasts">
                 {move || {
@@ -494,10 +504,29 @@ fn clock(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+/// The host's way out of a round, back to the lobby's settings.
+#[component]
+fn ToLobby(sv: Sv, ui: Ui, label: &'static str) -> impl IntoView {
+    let is_host = move || ui.lobby.get().is_some_and(|l| l.is_host);
+    view! {
+        <Show when=is_host>
+            <button
+                class="to-lobby"
+                data-testid="to-lobby"
+                title="End the round for everyone and change settings"
+                on:click=move |_| sv.with_value(|sh| sh.borrow().to_lobby())
+            >
+                {label}
+            </button>
+        </Show>
+    }
+}
+
 #[component]
 fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
     let hud = move || ui.hud.get();
     view! {
+        <ToLobby sv ui label="Lobby"/>
         {move || {
             hud()
                 .map(|h| {
@@ -571,7 +600,7 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 }
                             })}
                         <p class="hint mouse-only">
-                            "WASD or arrows to move · Space to jump · click to look with the mouse"
+                            "WASD or arrows to move · Space to jump · click to look with the mouse · Esc frees it"
                         </p>
                         <p class="hint touch-only">
                             "Left thumb to move · drag on the right to look · Jump to jump"
@@ -624,7 +653,7 @@ fn TouchControls(sv: Sv, ui: Ui) -> impl IntoView {
 }
 
 #[component]
-fn ResultsPanel(ui: Ui) -> impl IntoView {
+fn ResultsPanel(sv: Sv, ui: Ui) -> impl IntoView {
     view! {
         <section class="card center results" data-testid="results">
             <h1 data-testid="winner">{move || ui.winner.get().unwrap_or_default()}</h1>
@@ -647,6 +676,7 @@ fn ResultsPanel(ui: Ui) -> impl IntoView {
                         .collect_view()
                 }}
             </ul>
+            <ToLobby sv ui label="Back to lobby"/>
         </section>
     }
 }

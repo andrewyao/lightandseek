@@ -288,6 +288,14 @@ impl Room {
                     self.start_round(&mut step);
                 }
             },
+            ClientMsg::ToLobby => {
+                if self.host != Some(from) {
+                    step.push(To::One(conn), &ServerMsg::Refused(Refusal::NotHost));
+                } else if matches!(self.stage, Stage::Round(_)) {
+                    self.stage = Stage::Lobby;
+                    self.push_roster(&mut step);
+                }
+            }
         }
         Ok(step)
     }
