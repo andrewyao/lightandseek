@@ -1,15 +1,17 @@
-//! Bakes the Quaternius Universal Animation Library mannequin into the
-//! compact `assets/mannequin.bin` that `engine::figure` reads.
+//! Bakes the player figures into the compact `assets/figures.bin` that
+//! `engine::figure` reads.
 //!
-//! cargo run -p engine --example bake_mannequin -- \
-//!     UAL1_Standard.glb UAL1_Standard_RM.glb crates/engine/assets/mannequin.bin
+//! cargo run -p engine --example bake_figures -- \
+//!     UAL1_Standard.glb UAL1_Standard_RM.glb man.glb woman.glb \
+//!     crates/engine/assets/figures.bin
 //!
-//! The first file supplies the mesh, skeleton, and in-place clips; the
-//! second, the same clips with root motion, supplies how far each loop
-//! travels. The output is scaled to `AVATAR_HEIGHT`, has joints ordered
-//! parent before child, and samples each clip at `RATE` with every
-//! locomotion loop starting where the left foot is furthest forward. See
-//! `figure.rs` for the byte layout.
+//! The Quaternius Universal Animation Library supplies the clips: the
+//! in-place file the poses, the root-motion (`_RM`) file how far each loop
+//! travels. Each character file after them supplies a textured mesh rigged
+//! to the same 65 joints. Everything is scaled to `AVATAR_HEIGHT`, joints
+//! are ordered parent before child, and each clip is sampled at `RATE` with
+//! every locomotion loop starting where the left foot is furthest forward.
+//! See `figure.rs` for the byte layout.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -28,26 +30,22 @@ const CLIPS: [&str; 5] = [
     "Sprint_Loop",
     "Jump_Loop",
 ];
-const BODY: &str = "M_Main";
-const JOINTS: &str = "M_Joints";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn main() -> Result<()> {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let [in_place, root_motion, out] = args.as_slice() else {
-        return Err(
-            "usage: bake_mannequin <UAL1_Standard.glb> <UAL1_Standard_RM.glb> <out.bin>".into(),
-        );
+    let [in_place, root_motion, characters @ .., out] = args.as_slice() else {
+        return Err(USAGE.into());
     };
+    if characters.is_empty() {
+        return Err(USAGE.into());
+    }
     let in_place = Gltf::from_slice(&std::fs::read(in_place)?)?;
     let root_motion = Gltf::from_slice(&std::fs::read(root_motion)?)?;
 
     let rig = Rig::read(&in_place)?;
-    let mesh = read_mesh(&in_place, &rig)?;
-    let height = mesh.0.iter().map(|v| v.pos.y).fold(f32::MIN, f32::max);
-    let scale = engine::AVATAR_HEIGHT / height;
-
+    let scale = engine::AVATAR_HEIGHT / height(&read_mesh(&in_place, &rig)?.0);
     let mut clips = Vec::new();
     for name in CLIPS {
         let mut clip = rig.sample(&in_place, name)?;
@@ -63,7 +61,7 @@ fn main() -> Result<()> {
             clip.align(&rig)?;
         }
         println!(
-            "{name}: {} frames over {:.3} s, {:.3} m per loop after scaling",
+            "{name}: {} frames over {:.3} s, {:.3} m per loop",
             clip.frames.len(),
             clip.duration,
             travel * scale
@@ -71,15 +69,73 @@ fn main() -> Result<()> {
         clips.push((name, clip, travel * scale));
     }
 
-    let bytes = write(&rig, &mesh, &clips, scale)?;
+    let pelvis = rig.joint("pelvis")?;
+    let mut bodies = Vec::new();
+    for path in characters {
+        let doc = Gltf::from_slice(&std::fs::read(path)?)?;
+        let own = Rig::read(&doc)?;
+        if own.names != rig.names || own.parents != rig.parents {
+            return Err(format!("{} is not rigged like the clips", path.display()).into());
+        }
+        let mesh = read_mesh(&doc, &own)?;
+        let own_scale = engine::AVATAR_HEIGHT / height(&mesh.0);
+        // Hips higher or lower than the clips' take longer or shorter strides.
+        let stride =
+            own.rest[pelvis].1.length() * own_scale / (rig.rest[pelvis].1.length() * scale);
+        let image = albedo(&doc)?;
+        println!(
+            "{}: {} vertices, {} triangles, {} byte texture, stride x{stride:.3}",
+            path.display(),
+            mesh.0.len(),
+            mesh.1.len() / 3,
+            image.len()
+        );
+        bodies.push(Body {
+            rig: own,
+            mesh,
+            scale: own_scale,
+            stride,
+            image,
+        });
+    }
+
+    let bytes = write(&rig, scale, &clips, &bodies)?;
     std::fs::write(out, &bytes)?;
-    println!(
-        "{} joints, {} vertices, {} bytes, scaled by {scale:.4} from {height:.3} m",
-        rig.names.len(),
-        mesh.0.len(),
-        bytes.len()
-    );
+    println!("{} joints, {} bytes", rig.names.len(), bytes.len());
     Ok(())
+}
+
+const USAGE: &str =
+    "usage: bake_figures <UAL1_Standard.glb> <UAL1_Standard_RM.glb> <character.glb>... <out.bin>";
+
+/// The top of the bind pose.
+fn height(verts: &[Vertex]) -> f32 {
+    verts.iter().map(|v| v.pos.y).fold(f32::MIN, f32::max)
+}
+
+/// The PNG bytes of a character's base colour texture, as stored.
+fn albedo(doc: &Gltf) -> Result<Vec<u8>> {
+    let image = doc.images().next().ok_or("no texture")?;
+    let gltf::image::Source::View { view, mime_type } = image.source() else {
+        return Err("the texture is not embedded".into());
+    };
+    if mime_type != "image/png" {
+        return Err(format!("a {mime_type} texture, not PNG").into());
+    }
+    let bin = doc.blob.as_deref().ok_or("no binary chunk")?;
+    let bytes = bin
+        .get(view.offset()..view.offset() + view.length())
+        .ok_or("texture out of range")?;
+    Ok(bytes.to_vec())
+}
+
+/// One character: its own rest pose and bind, mesh, and texture.
+struct Body {
+    rig: Rig,
+    mesh: (Vec<Vertex>, Vec<u16>),
+    scale: f32,
+    stride: f32,
+    image: Vec<u8>,
 }
 
 /// The skinned skeleton in parent-before-child order.
@@ -363,9 +419,9 @@ impl Clip {
 struct Vertex {
     pos: Vec3,
     normal: Vec3,
+    uv: [f32; 2],
     joints: [u8; 4],
     weights: [u8; 4],
-    is_joint: bool,
 }
 
 /// Every vertex of the skinned mesh, welded, and its triangles.
@@ -379,14 +435,16 @@ fn read_mesh(doc: &Gltf, rig: &Rig) -> Result<(Vec<Vertex>, Vec<u16>)> {
     let mut indices = Vec::new();
     let mut seen: BTreeMap<Vec<u8>, u16> = BTreeMap::new();
     for prim in mesh.primitives() {
-        let is_joint = match prim.material().name() {
-            Some(BODY) => false,
-            Some(JOINTS) => true,
-            other => return Err(format!("unknown material {other:?}").into()),
-        };
         let reader = prim.reader(|b| blob(doc, b));
         let pos: Vec<[f32; 3]> = reader.read_positions().ok_or("no positions")?.collect();
         let nrm: Vec<[f32; 3]> = reader.read_normals().ok_or("no normals")?.collect();
+        let uvs: Vec<[f32; 2]> = match reader.read_tex_coords(0) {
+            Some(t) => t.into_f32().collect(),
+            None => vec![[0.0; 2]; pos.len()],
+        };
+        if uvs.iter().flatten().any(|c| !(0.0..=1.0).contains(c)) {
+            return Err("texture coordinates outside [0, 1]".into());
+        }
         let jts: Vec<[u16; 4]> = reader
             .read_joints(0)
             .ok_or("no joints")?
@@ -411,8 +469,8 @@ fn read_mesh(doc: &Gltf, rig: &Rig) -> Result<(Vec<Vertex>, Vec<u16>)> {
                 pos: Vec3::from_array(pos[i]),
                 normal: Vec3::from_array(nrm[i]).normalize_or(Vec3::Y),
                 joints,
+                uv: uvs[i],
                 weights: quantise_weights(wts[i])?,
-                is_joint,
             };
             let key = vertex_bytes(&v, 1.0);
             let at = match seen.get(&key) {
@@ -446,14 +504,17 @@ fn quantise_weights(w: [f32; 4]) -> Result<[u8; 4]> {
 }
 
 fn vertex_bytes(v: &Vertex, scale: f32) -> Vec<u8> {
-    let mut b = Vec::with_capacity(24);
+    let mut b = Vec::with_capacity(28);
     for c in (v.pos * scale).to_array() {
         b.extend(c.to_le_bytes());
     }
     for c in v.normal.to_array() {
         b.push(((c * 127.0).round() as i8) as u8);
     }
-    b.push(if v.is_joint { 127 } else { 0 });
+    b.push(0);
+    for c in v.uv {
+        b.extend(((c * 65535.0).round() as u16).to_le_bytes());
+    }
     b.extend(v.joints);
     b.extend(v.weights);
     b
@@ -466,34 +527,15 @@ fn blob<'a>(doc: &'a Gltf, b: gltf::Buffer<'_>) -> Option<&'a [u8]> {
     }
 }
 
-fn write(
-    rig: &Rig,
-    (verts, indices): &(Vec<Vertex>, Vec<u16>),
-    clips: &[(&str, Clip, f32)],
-    scale: f32,
-) -> Result<Vec<u8>> {
+fn write(rig: &Rig, scale: f32, clips: &[(&str, Clip, f32)], bodies: &[Body]) -> Result<Vec<u8>> {
     let mut b = Vec::new();
-    b.extend(b"LSMQ");
+    b.extend(b"LSFG");
     b.extend(1u32.to_le_bytes());
     b.extend(u16::try_from(rig.names.len())?.to_le_bytes());
     for j in 0..rig.names.len() {
         name(&mut b, &rig.names[j])?;
         b.push(rig.parents[j].map_or(Ok(u8::MAX), u8::try_from)?);
-        let mut ibm = rig.inverse_bind[j];
-        ibm.w_axis = (ibm.w_axis.truncate() * scale).extend(1.0);
-        for row in 0..3 {
-            for c in ibm.row(row).to_array() {
-                b.extend(c.to_le_bytes());
-            }
-        }
-    }
-    b.extend(u32::try_from(verts.len())?.to_le_bytes());
-    for v in verts {
-        b.extend(vertex_bytes(v, scale));
-    }
-    b.extend(u32::try_from(indices.len())?.to_le_bytes());
-    for i in indices {
-        b.extend(i.to_le_bytes());
+        rest(&mut b, rig.rest[j], scale);
     }
     b.push(u8::try_from(clips.len())?);
     for (clip_name, clip, travel) in clips {
@@ -532,7 +574,42 @@ fn write(
             }
         }
     }
+    b.push(u8::try_from(bodies.len())?);
+    for body in bodies {
+        b.extend(body.stride.to_le_bytes());
+        for j in 0..rig.names.len() {
+            rest(&mut b, body.rig.rest[j], body.scale);
+            let mut ibm = body.rig.inverse_bind[j];
+            ibm.w_axis = (ibm.w_axis.truncate() * body.scale).extend(1.0);
+            for row in 0..3 {
+                for c in ibm.row(row).to_array() {
+                    b.extend(c.to_le_bytes());
+                }
+            }
+        }
+        let (verts, indices) = &body.mesh;
+        b.extend(u32::try_from(verts.len())?.to_le_bytes());
+        for v in verts {
+            b.extend(vertex_bytes(v, body.scale));
+        }
+        b.extend(u32::try_from(indices.len())?.to_le_bytes());
+        for i in indices {
+            b.extend(i.to_le_bytes());
+        }
+        b.extend(u32::try_from(body.image.len())?.to_le_bytes());
+        b.extend(&body.image);
+    }
     Ok(b)
+}
+
+/// A rest rotation and translation, the translation scaled.
+fn rest(b: &mut Vec<u8>, (r, t): (Quat, Vec3), scale: f32) {
+    for c in r.normalize().to_array() {
+        b.extend(c.to_le_bytes());
+    }
+    for c in (t * scale).to_array() {
+        b.extend(c.to_le_bytes());
+    }
 }
 
 fn name(b: &mut Vec<u8>, s: &str) -> Result<()> {

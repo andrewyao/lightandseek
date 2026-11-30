@@ -1,12 +1,13 @@
 //! Renders a hand-built sample scene to a PNG, and next to it a close-up
-//! of the figure standing, walking, sprinting, and in the air.
+//! of both characters standing, walking, sprinting, and in the air, in a
+//! hider's blue and a seeker's red.
 //!
 //! cargo run -p engine --example scene -- [out.png]
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_6, PI};
 use std::path::PathBuf;
 
-use engine::figure::{Figure, Pose};
+use engine::figure::{Character, Figure, Pose};
 use engine::{Environment, Instance, Offscreen, OrbitCamera, SceneDraw, Shape, Wedge, write_png};
 use glam::Vec3;
 
@@ -47,18 +48,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let seeker = (Vec3::new(0.0, 0.0, -1.0), 0.0);
     let figures = [
         Figure {
+            character: Character::Man,
             feet: seeker.0,
             yaw: seeker.1,
             color: [0.9, 0.2, 0.18],
             pose: Pose::default(),
         },
         Figure {
+            character: Character::Woman,
             feet: Vec3::new(2.4, 0.0, 0.2),
             yaw: FRAC_PI_2,
             color: [0.25, 0.45, 0.95],
             pose: moving(0.25, 4.0),
         },
         Figure {
+            character: Character::Man,
             feet: Vec3::new(-0.8, 0.0, 2.5),
             yaw: PI,
             color: [0.95, 0.8, 0.2],
@@ -101,20 +105,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Pose::default()
         },
     ];
-    let lineup: Vec<Figure> = poses
+    let rows = [
+        (Character::Man, [0.25, 0.45, 0.95], 0.0),
+        (Character::Woman, [0.9, 0.2, 0.18], -1.2),
+    ];
+    let lineup: Vec<Figure> = rows
         .iter()
-        .enumerate()
-        .map(|(i, &pose)| Figure {
-            feet: Vec3::new(1.5 - i as f32, 0.0, 0.0),
-            yaw: -FRAC_PI_2,
-            color: [0.25, 0.45, 0.95],
-            pose,
+        .flat_map(|&(character, color, z)| {
+            poses.iter().enumerate().map(move |(i, &pose)| Figure {
+                character,
+                feet: Vec3::new(1.5 - i as f32, 0.0, z),
+                yaw: -FRAC_PI_2 + 0.5,
+                color,
+                pose,
+            })
         })
         .collect();
-    let mut close = OrbitCamera::new(Vec3::new(0.0, 0.5, 0.0));
+    let mut close = OrbitCamera::new(Vec3::new(0.0, 0.45, -0.6));
     close.yaw = PI;
-    close.pitch = 0.15;
-    close.distance = 3.2;
+    close.pitch = 0.2;
+    close.distance = 3.6;
     let rgba = off.render(
         &close.view(off.aspect()),
         &SceneDraw {

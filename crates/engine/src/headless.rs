@@ -42,7 +42,7 @@ impl Offscreen {
                 .await
                 .map_err(InitError::Device)
         })?;
-        let renderer = Renderer::new(&device, TARGET_FORMAT);
+        let renderer = Renderer::new(&device, &queue, TARGET_FORMAT);
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen target"),
             size: wgpu::Extent3d {

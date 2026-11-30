@@ -19,16 +19,17 @@ struct Globals {
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
 
-// One figure: the body's and joints' linear colours, then each bone's
-// transform from the bind pose to the world, as the rows of an affine
-// matrix. 65 is `figure::JOINTS`.
+// One figure: its suit's linear colour, then each bone's transform from
+// the bind pose to the world, as the rows of an affine matrix. 65 is
+// `figure::JOINTS`.
 struct Skeleton {
-    body: vec4<f32>,
-    joints: vec4<f32>,
+    suit: vec4<f32>,
     bones: array<mat3x4<f32>, 65>,
 };
 
 @group(2) @binding(0) var<uniform> skeleton: Skeleton;
+@group(2) @binding(1) var albedo: texture_2d<f32>;
+@group(2) @binding(2) var albedo_sampler: sampler;
 
 const SUN_COLOR: vec3<f32> = vec3<f32>(1.0, 0.95, 0.86);
 const GROUND_HALF: f32 = 400.0;
@@ -50,6 +51,8 @@ struct Lit {
     @location(5) r1: vec3<f32>,
     @location(6) r2: vec3<f32>,
     @location(7) @interpolate(flat) material: u32,
+    // A figure's texture coordinate; unused elsewhere.
+    @location(8) uv: vec2<f32>,
 };
 
 @vertex
@@ -106,20 +109,22 @@ fn bone(joints: vec4<u32>, weights: vec4<f32>) -> mat3x4<f32> {
         + skeleton.bones[joints.z] * weights.z + skeleton.bones[joints.w] * weights.w;
 }
 
-// A skinned figure. `normal.w` is 1 on the joints and 0 on the body.
+// A skinned figure.
 @vertex
 fn vs_figure(
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec4<f32>,
-    @location(2) joints: vec4<u32>,
-    @location(3) weights: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
 ) -> Lit {
     let m = bone(joints, weights);
     let world = vec4<f32>(pos, 1.0) * m;
     var out: Lit;
     out.clip = g.view_proj * vec4<f32>(world, 1.0);
     out.world = world;
-    out.color = mix(skeleton.body.rgb, skeleton.joints.rgb, normal.w);
+    out.color = skeleton.suit.rgb;
+    out.uv = uv;
     // Plain, so no pattern needs a frame of its own: the world will do.
     out.local = world;
     out.local_n = vec4<f32>(normal.xyz, 0.0) * m;
@@ -134,8 +139,9 @@ fn vs_figure(
 fn vs_figure_shadow(
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec4<f32>,
-    @location(2) joints: vec4<u32>,
-    @location(3) weights: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
 ) -> @builtin(position) vec4<f32> {
     let world = vec4<f32>(pos, 1.0) * bone(joints, weights);
     return g.sun_view_proj * vec4<f32>(world, 1.0);
@@ -435,6 +441,24 @@ fn finish(c: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_lit(in: Lit) -> @location(0) vec4<f32> {
     return shade(in, in.color);
+}
+
+// The suit's typical linear luminance: suit texels this bright take the
+// player's colour as is, darker folds a darker shade of it.
+const SUIT_LUMA: f32 = 0.05;
+
+// The figure's texture, with its suit, the dark grey of low saturation,
+// dyed the player's colour. Skin keeps its own.
+@fragment
+fn fs_figure(in: Lit) -> @location(0) vec4<f32> {
+    let texel = textureSample(albedo, albedo_sampler, in.uv).rgb;
+    let hi = max(texel.r, max(texel.g, texel.b));
+    let lo = min(texel.r, min(texel.g, texel.b));
+    let saturation = (hi - lo) / max(hi, 1e-4);
+    let suit = (1.0 - smoothstep(0.25, 0.4, saturation)) * (1.0 - smoothstep(0.12, 0.2, hi));
+    let luma = dot(texel, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let dyed = in.color * clamp(luma / SUIT_LUMA, 0.0, 1.5);
+    return shade(in, mix(texel, dyed, suit));
 }
 
 // Plain ground gets faint 2 u checks, so motion over it reads.

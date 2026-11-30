@@ -96,7 +96,7 @@ impl Gpu {
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or(InitError::UnsupportedSurface)?;
         surface.configure(&device, &config);
-        let renderer = Renderer::new(&device, config.format);
+        let renderer = Renderer::new(&device, &queue, config.format);
         Ok(Gpu {
             surface,
             device,

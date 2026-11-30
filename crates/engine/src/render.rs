@@ -9,7 +9,7 @@ use glam::{Mat4, Vec3};
 
 use crate::camera::View;
 use crate::draw::{SceneDraw, Shape};
-use crate::figure::{self, JOINTS, SkinVertex};
+use crate::figure::{self, Character, Figure, JOINTS, SkinVertex};
 use crate::mesh;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -38,9 +38,8 @@ struct Globals {
 type GpuInstance = [f32; 20];
 /// Apex and yaw, half angle and radius, then linear colour with alpha.
 type GpuWedge = [f32; 12];
-/// `Skeleton` in the shader: body and joint colours, then three rows per
-/// bone.
-const SKELETON_BYTES: u64 = (16 * 2 + JOINTS * 48) as u64;
+/// `Skeleton` in the shader: the suit colour, then three rows per bone.
+const SKELETON_BYTES: u64 = (16 + JOINTS * 48) as u64;
 
 /// The view a frame lands in, and its size in pixels.
 #[derive(Copy, Clone, Debug)]
@@ -71,11 +70,14 @@ pub struct Renderer {
     figure: wgpu::RenderPipeline,
     figure_shadow: wgpu::RenderPipeline,
     meshes: [Mesh; 4],
-    mannequin: Mesh,
+    /// Each character's mesh and texture, in `Character::ALL` order.
+    characters: Vec<(Mesh, wgpu::TextureView)>,
+    albedo_sampler: wgpu::Sampler,
     /// Every figure's `Skeleton`, `skeleton_stride` apart.
     skeletons: wgpu::Buffer,
     skeleton_layout: wgpu::BindGroupLayout,
-    skeleton_group: wgpu::BindGroup,
+    /// The skeletons with each character's texture.
+    skeleton_groups: Vec<wgpu::BindGroup>,
     skeleton_stride: u64,
     /// Stands in for the shadow map while the shadow map is being drawn.
     no_shadow_group: wgpu::BindGroup,
@@ -88,7 +90,11 @@ pub struct Renderer {
 
 impl Renderer {
     /// `output` is the format of the views `render` will draw into.
-    pub fn new(device: &wgpu::Device, output: wgpu::TextureFormat) -> Renderer {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        output: wgpu::TextureFormat,
+    ) -> Renderer {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
@@ -193,16 +199,34 @@ impl Renderer {
         });
         let skeleton_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("skeleton"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: wgpu::BufferSize::new(SKELETON_BYTES),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(SKELETON_BYTES),
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
         });
         let empty_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("empty"),
@@ -305,7 +329,7 @@ impl Renderer {
             true,
         );
         let skin_attrs = wgpu::vertex_attr_array![
-            0 => Float32x3, 1 => Snorm8x4, 2 => Uint8x4, 3 => Unorm8x4
+            0 => Float32x3, 1 => Snorm8x4, 2 => Unorm16x2, 3 => Uint8x4, 4 => Unorm8x4
         ];
         let skin_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<SkinVertex>() as u64,
@@ -316,7 +340,7 @@ impl Renderer {
             &figure_layout,
             "figure",
             "vs_figure",
-            "fs_lit",
+            "fs_figure",
             &skin_buffers,
             Some(wgpu::Face::Back),
             true,
@@ -384,12 +408,31 @@ impl Renderer {
             let data = mesh::build(shape);
             Mesh::new(device, &data.vertices, &data.indices)
         });
-        let m = figure::mannequin();
-        let mannequin = Mesh::new(device, &m.vertices, &m.indices);
+        let characters: Vec<(Mesh, wgpu::TextureView)> = Character::ALL
+            .iter()
+            .map(|&c| {
+                let body = figure::figures().body(c);
+                let mesh = Mesh::new(device, &body.vertices, &body.indices);
+                (mesh, albedo_view(device, queue, &body.albedo))
+            })
+            .collect();
+        let albedo_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("albedo"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
         let align = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(1);
         let skeleton_stride = SKELETON_BYTES.div_ceil(align) * align;
         let skeletons = uniform_buffer(device, skeleton_stride * 8);
-        let skeleton_group = skeleton_group(device, &skeleton_layout, &skeletons);
+        let skeleton_groups = skeleton_groups(
+            device,
+            &skeleton_layout,
+            &skeletons,
+            &characters,
+            &albedo_sampler,
+        );
         let fan: Vec<[f32; 2]> = (0..FAN_SEGMENTS)
             .flat_map(|i| {
                 let (a, b) = (
@@ -418,10 +461,11 @@ impl Renderer {
             figure,
             figure_shadow,
             meshes,
-            mannequin,
+            characters,
+            albedo_sampler,
             skeletons,
             skeleton_layout,
-            skeleton_group,
+            skeleton_groups,
             skeleton_stride,
             no_shadow_group,
             fan,
@@ -536,7 +580,7 @@ impl Renderer {
         self.draw_instances(&mut casters, &runs);
         casters.set_pipeline(&self.figure_shadow);
         casters.set_bind_group(1, &self.no_shadow_group, &[]);
-        self.draw_figures(&mut casters, scene.figures.len());
+        self.draw_figures(&mut casters, scene.figures);
         drop(casters);
 
         let (depth, _) = self.depth.as_ref().expect("made above");
@@ -575,7 +619,7 @@ impl Renderer {
         pass.set_pipeline(&self.solid);
         self.draw_instances(&mut pass, &runs);
         pass.set_pipeline(&self.figure);
-        self.draw_figures(&mut pass, scene.figures.len());
+        self.draw_figures(&mut pass, scene.figures);
 
         if !wedges.is_empty() {
             pass.set_pipeline(&self.wedge);
@@ -609,14 +653,12 @@ impl Renderer {
         queue: &wgpu::Queue,
         scene: &SceneDraw<'_>,
     ) {
-        let m = figure::mannequin();
+        let m = figure::figures();
         let stride = self.skeleton_stride as usize;
         let mut bytes = vec![0u8; stride * scene.figures.len()];
         for (f, out) in scene.figures.iter().zip(bytes.chunks_exact_mut(stride)) {
             let mut words: Vec<f32> = Vec::with_capacity(SKELETON_BYTES as usize / 4);
-            for tint in figure::tints(f.color) {
-                words.extend(linear4(tint, 1.0));
-            }
+            words.extend(linear4(f.color, 1.0));
             for bone in m.palette(f) {
                 for row in figure::rows(&bone) {
                     words.extend(row.to_array());
@@ -628,26 +670,31 @@ impl Renderer {
         if bytes.len() as u64 > self.skeletons.size() {
             let size = (bytes.len() as u64).next_power_of_two();
             self.skeletons = uniform_buffer(device, size);
-            self.skeleton_group = skeleton_group(device, &self.skeleton_layout, &self.skeletons);
+            self.skeleton_groups = skeleton_groups(
+                device,
+                &self.skeleton_layout,
+                &self.skeletons,
+                &self.characters,
+                &self.albedo_sampler,
+            );
         }
         if !bytes.is_empty() {
             queue.write_buffer(&self.skeletons, 0, &bytes);
         }
     }
 
-    /// The first `n` uploaded figures, each with its own bones.
-    fn draw_figures(&self, pass: &mut wgpu::RenderPass<'_>, n: usize) {
-        if n == 0 {
-            return;
-        }
-        pass.set_vertex_buffer(0, self.mannequin.vertices.slice(..));
-        pass.set_index_buffer(self.mannequin.indices.slice(..), wgpu::IndexFormat::Uint16);
-        for i in 0..n as u64 {
-            let Ok(offset) = u32::try_from(i * self.skeleton_stride) else {
+    /// The uploaded `figures`, each with its own bones and character.
+    fn draw_figures(&self, pass: &mut wgpu::RenderPass<'_>, figures: &[Figure]) {
+        for (i, f) in figures.iter().enumerate() {
+            let Ok(offset) = u32::try_from(i as u64 * self.skeleton_stride) else {
                 return;
             };
-            pass.set_bind_group(2, &self.skeleton_group, &[offset]);
-            pass.draw_indexed(0..self.mannequin.count, 0, 0..1);
+            let c = f.character as usize;
+            let (mesh, _) = &self.characters[c];
+            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.set_bind_group(2, &self.skeleton_groups[c], &[offset]);
+            pass.draw_indexed(0..mesh.count, 0, 0..1);
         }
     }
 }
@@ -679,23 +726,86 @@ fn uniform_buffer(device: &wgpu::Device, bytes: u64) -> wgpu::Buffer {
     })
 }
 
-fn skeleton_group(
+/// One bind group per character: the shared skeletons and its texture.
+fn skeleton_groups(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     buffer: &wgpu::Buffer,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("skeletons"),
-        layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                buffer,
+    characters: &[(Mesh, wgpu::TextureView)],
+    sampler: &wgpu::Sampler,
+) -> Vec<wgpu::BindGroup> {
+    characters
+        .iter()
+        .map(|(_, albedo)| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("skeletons"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(SKELETON_BYTES),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(albedo),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            })
+        })
+        .collect()
+}
+
+/// `image` with its mips, as an sRGB texture.
+fn albedo_view(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    image: &figure::Image,
+) -> wgpu::TextureView {
+    let mips = image.mips();
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("albedo"),
+        size: wgpu::Extent3d {
+            width: image.size,
+            height: image.size,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: mips.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (level, mip) in mips.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &mip.pixels,
+            wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                size: wgpu::BufferSize::new(SKELETON_BYTES),
-            }),
-        }],
-    })
+                bytes_per_row: Some(mip.size * 4),
+                rows_per_image: Some(mip.size),
+            },
+            wgpu::Extent3d {
+                width: mip.size,
+                height: mip.size,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    texture.create_view(&Default::default())
 }
 
 /// Where the shadow map is centred: the ground the camera looks at, but no
@@ -915,7 +1025,7 @@ mod tests {
             version: glsl::Version::new_gles(300),
             ..Default::default()
         };
-        assert_eq!(module.entry_points.len(), 9);
+        assert_eq!(module.entry_points.len(), 10);
         for ep in &module.entry_points {
             let pipeline = glsl::PipelineOptions {
                 shader_stage: ep.stage,
