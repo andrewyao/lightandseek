@@ -226,6 +226,40 @@ impl Footprint {
         p.distance(self.closest(p))
     }
 
+    /// The point nearest `p` that is at least `by` from the footprint:
+    /// `p` itself when already that far.
+    pub(crate) fn clear(&self, p: Vec2, by: f32) -> Vec2 {
+        let q = self.closest(p);
+        let d = p - q;
+        let dist = d.length();
+        if dist >= by {
+            return p;
+        }
+        if dist > 0.0 {
+            return q + d * (by / dist);
+        }
+        match *self {
+            Footprint::Aabb(b) => [
+                (p.x - b.min.x, Vec2::new(b.min.x - by, p.y)),
+                (b.max.x - p.x, Vec2::new(b.max.x + by, p.y)),
+                (p.y - b.min.y, Vec2::new(p.x, b.min.y - by)),
+                (b.max.y - p.y, Vec2::new(p.x, b.max.y + by)),
+            ]
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(p, |(_, out)| out),
+            Footprint::Circle { center, radius } => {
+                let dir = (p - center).normalize_or_zero();
+                let dir = if dir == Vec2::ZERO {
+                    Vec2::new(1.0, 0.0)
+                } else {
+                    dir
+                };
+                center + dir * (radius + by)
+            }
+        }
+    }
+
     pub fn bounds(&self) -> Aabb2 {
         match *self {
             Footprint::Aabb(b) => b,

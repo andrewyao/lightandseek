@@ -4,12 +4,12 @@
 use crate::geom::{Vec2, facing, yaw_toward};
 use crate::model::Body;
 use crate::model::{AvatarState, Input, Phase, PlayerId, Role, Status, Tick};
-use crate::physics::{GRAVITY, JUMP_APEX, STEP_UP};
+use crate::physics::{GRAVITY, JUMP_APEX, RADIUS, STEP_UP};
 use crate::rng::Rng;
-use crate::rules::{CATCH_DIST, DT, MAX_FOOD, Vitals, Zone, in_sight, speed, zone};
+use crate::rules::{CATCH_DIST, CATCH_HEIGHT, DT, MAX_FOOD, Vitals, Zone, in_sight, speed, zone};
 use crate::world::PAD_RADIUS;
-use crate::world::World;
 use crate::world::nav::NavGrid;
+use crate::world::{Solid, World};
 
 /// Half of the seeker bot's 70 degree field of view.
 const FOV_HALF: f32 = 35.0 * std::f32::consts::PI / 180.0;
@@ -78,12 +78,22 @@ enum Mind {
 }
 
 /// A seeker on its way up to a hider out of jumping reach: walking to the
-/// pad, then in the air steering for where the hider was.
+/// pad, then in the air steering for `target`, just inside the near edge of
+/// what the hider stands on.
 #[derive(Copy, Clone, Debug, PartialEq)]
 struct Board {
     pad: Vec2,
     target: Vec2,
+    hider: Vec2,
 }
+
+/// How far inside the edge of the hider's surface a boarding seeker aims.
+const LAND_INSET: f32 = 1.0;
+/// The share of a throw's flat reach a boarding seeker counts on: it can't
+/// cross a counter's face until it has risen past the top.
+const LAND_REACH: f32 = 0.6;
+/// How far past the edge of its surface a seeker steps to drop to a hider.
+const STEP_OFF: f32 = RADIUS + 0.5;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Hide {
@@ -155,7 +165,13 @@ impl Brain {
                     }
                     let landed_high = me.body.y > STEP_UP;
                     let gave_up = self.path.is_empty() && me.body.pos.distance(b.pad) > PAD_RADIUS;
-                    if landed_high || gave_up {
+                    if landed_high {
+                        // The hider may be out of sight from up here; go to
+                        // where it was.
+                        *boarding = None;
+                        *chasing = None;
+                        self.path = vec![b.hider];
+                    } else if gave_up {
                         *boarding = None;
                     } else {
                         return self.follow(me.body.pos, me.body.yaw);
@@ -177,24 +193,49 @@ impl Brain {
                         da.total_cmp(&db)
                     });
                 if let Some(t) = target {
-                    *chasing = Some(t.id);
-                    self.path.clear();
-                    if t.body.y - me.body.y > JUMP_APEX + JUMP_FOR
-                        && let Some((pad, path)) = board(s, t.body)
-                    {
-                        *boarding = Some(Board {
-                            pad,
-                            target: t.body.pos,
-                        });
-                        self.path = path;
-                        return self.follow(me.body.pos, me.body.yaw);
-                    }
                     let above = t.body.y - me.body.y;
-                    let near = t.body.pos.distance(me.body.pos) < CATCH_DIST;
-                    return Input {
-                        jump: near && above > JUMP_FOR,
-                        ..toward(me.body.pos, t.body.pos)
-                    };
+                    if above > JUMP_APEX + JUMP_FOR {
+                        if let Some((pad, target, path)) = board(s, t.body) {
+                            *chasing = Some(t.id);
+                            *boarding = Some(Board {
+                                pad,
+                                target,
+                                hider: t.body.pos,
+                            });
+                            self.path = path;
+                            return self.follow(me.body.pos, me.body.yaw);
+                        }
+                        // No pad throws far enough: walking at it only bumps
+                        // its wall or bounces on pads, so keep searching.
+                    } else {
+                        *chasing = Some(t.id);
+                        self.path.clear();
+                        if -above >= CATCH_HEIGHT {
+                            // Walking at a hider at the foot of a counter
+                            // paces its lip forever; step off beside the
+                            // hider instead, and once off, drop straight down.
+                            return match standing_on(s.world, me.body) {
+                                Some(top) => {
+                                    toward(me.body.pos, top.shape.clear(t.body.pos, STEP_OFF))
+                                }
+                                None => still(yaw_toward(t.body.pos - me.body.pos)),
+                            };
+                        }
+                        if crosses_pad(s.world, me.body, t.body.pos)
+                            && let Some(c) = s.nav.nearest_walkable(t.body.pos)
+                            && let Some(mut path) = s.nav.path(me.body.pos, c)
+                        {
+                            // Straight at it would throw us over its head.
+                            path.push(t.body.pos);
+                            self.path = path;
+                            return self.follow(me.body.pos, me.body.yaw);
+                        }
+                        let near = t.body.pos.distance(me.body.pos) < CATCH_DIST;
+                        return Input {
+                            jump: near && above > JUMP_FOR,
+                            ..toward(me.body.pos, t.body.pos)
+                        };
+                    }
                 }
                 if chasing.take().is_some() {
                     self.path.clear();
@@ -275,24 +316,91 @@ fn toward(from: Vec2, to: Vec2) -> Input {
     }
 }
 
-/// The ground pad nearest `target` that throws high enough to reach it, and
-/// a path onto it.
-fn board(s: &Senses, target: Body) -> Option<(Vec2, Vec<Vec2>)> {
+/// A pad at our level whose throw lands on a surface at `target`'s height,
+/// the landing nearest the hider, where to steer in the air, and a path
+/// onto the pad.
+///
+/// Steering at the hider itself carries a seeker along a counter's face
+/// rather than over it when the hider is far down the counter, and a pad
+/// too far from any surface at that height lands it back on the floor.
+/// Either way it boarded again forever. Aiming just inside the nearest edge
+/// of a surface in reach lands it on top, and from there it walks.
+fn board(s: &Senses, target: Body) -> Option<(Vec2, Vec2, Vec<Vec2>)> {
     let me = s.me.body;
-    let pad = s
+    let pace = speed(s.me.role);
+    let tops: Vec<&Solid> = s
+        .world
+        .solids
+        .iter()
+        .filter(|o| (o.height - target.y).abs() <= STEP_UP && roomy(o))
+        .collect();
+    let (pad, landing) = s
         .world
         .pads
         .iter()
         .filter(|d| (d.y - me.y).abs() <= STEP_UP)
-        .filter(|d| d.y + d.boost * d.boost / (2.0 * GRAVITY) > target.y + JUMP_FOR)
+        .filter_map(|d| {
+            let reach = LAND_REACH * pace * airtime(d.boost, target.y + JUMP_FOR - d.y)?;
+            let landing = tops
+                .iter()
+                .map(|o| {
+                    let edge = o.shape.closest(d.center);
+                    edge + (edge - d.center).normalize_or_zero() * LAND_INSET
+                })
+                .filter(|l| l.distance(d.center) <= reach)
+                .min_by(|a, b| a.distance(target.pos).total_cmp(&b.distance(target.pos)))?;
+            Some((d, landing))
+        })
         .min_by(|a, b| {
-            let (da, db) = (a.center.distance(target.pos), b.center.distance(target.pos));
-            da.total_cmp(&db)
+            let cost = |(d, l): &(&crate::world::Pad, Vec2)| {
+                l.distance(target.pos) + d.center.distance(me.pos)
+            };
+            cost(a).total_cmp(&cost(b))
         })?;
     let near = s.nav.nearest_walkable(pad.center)?;
     let mut path = s.nav.path(me.pos, near)?;
     path.push(pad.center);
-    Some((pad.center, path))
+    Some((pad.center, landing, path))
+}
+
+/// Whether an avatar fits on top of `o`, unlike a door seam or a handle.
+fn roomy(o: &Solid) -> bool {
+    let b = o.shape.bounds();
+    (b.max.x - b.min.x).min(b.max.y - b.min.y) >= 2.0 * RADIUS
+}
+
+/// Seconds from leaving the ground at `vy` until falling back through
+/// `rise` above it, or `None` if the throw never gets that high.
+fn airtime(vy: f32, rise: f32) -> Option<f32> {
+    let disc = vy * vy - 2.0 * GRAVITY * rise;
+    (disc >= 0.0).then(|| (vy + disc.sqrt()) / GRAVITY)
+}
+
+/// Whether walking straight from `body` to `to` steps on a pad at its level.
+fn crosses_pad(world: &World, body: Body, to: Vec2) -> bool {
+    let d = to - body.pos;
+    let len2 = d.dot(d);
+    world
+        .pads
+        .iter()
+        .filter(|p| (p.y - body.y).abs() <= STEP_UP)
+        .any(|p| {
+            let t = if len2 > 0.0 {
+                ((p.center - body.pos).dot(d) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (body.pos + d * t).distance(p.center) < p.radius + RADIUS
+        })
+}
+
+/// The solid whose top `body` stands on, if not the ground.
+fn standing_on(world: &World, body: Body) -> Option<&Solid> {
+    world
+        .solids
+        .iter()
+        .filter(|o| o.shape.distance(body.pos) < RADIUS && (o.height - body.y).abs() <= STEP_UP)
+        .max_by(|a, b| a.height.total_cmp(&b.height))
 }
 
 fn region(p: Vec2) -> Option<usize> {
@@ -525,6 +633,117 @@ mod tests {
             "never caught; ended at {:?}",
             seeker.body
         );
+    }
+
+    fn facing_toward(mut a: AvatarState, b: AvatarState) -> AvatarState {
+        a.body.yaw = yaw_toward(b.body.pos - a.body.pos);
+        a
+    }
+
+    /// Runs a bot seeker after a still hider for up to `ticks`. Returns the
+    /// tick of the catch, if any, and how many times the seeker left the
+    /// ground going up fast enough to be a pad's throw.
+    fn chase(
+        world: &World,
+        mut seeker: AvatarState,
+        hider: AvatarState,
+        ticks: u32,
+    ) -> (Option<u32>, u32) {
+        let nav = NavGrid::new(world);
+        let mut rng = Rng::new(4);
+        let mut brain = Brain::new(Role::Seeker);
+        let phase = Phase::Seeking {
+            until: Tick(10_000),
+        };
+        let mut throws = 0;
+        let caught = (0..ticks).find(|&t| {
+            let avatars = [seeker, hider];
+            let senses = Senses {
+                me: seeker,
+                now: Tick(t),
+                phase,
+                avatars: &avatars,
+                world,
+                nav: &nav,
+                zone: Zone::EVERYWHERE,
+                vitals: None,
+                food: 0,
+            };
+            let input = brain.think(&senses, &mut rng).clamped();
+            let before = seeker.body.vy;
+            seeker.body = physics::step(seeker.body, &input, SEEKER_SPEED, world);
+            if before <= 0.0 && seeker.body.vy > physics::launch_speed(JUMP_APEX) + 1.0 {
+                throws += 1;
+            }
+            can_catch(seeker.body, hider.body, world)
+        });
+        (caught, throws)
+    }
+
+    #[test]
+    fn a_bot_seeker_boards_a_long_counter_once_for_a_hider_at_its_far_end() {
+        let mut world = World::open(SceneKind::Kitchen);
+        let counter = crate::geom::Aabb2::centered(Vec2::new(0.0, 12.0), Vec2::new(15.0, 3.0));
+        world.solids.push(crate::world::Solid::ground(
+            crate::geom::Footprint::Aabb(counter),
+            9.2,
+        ));
+        world.pads.push(crate::world::Pad {
+            center: Vec2::new(-6.0, counter.min.y - 1.6),
+            radius: PAD_RADIUS,
+            y: 0.0,
+            boost: physics::launch_speed(12.2),
+        });
+        // Near the edge, so the seeker sees it over the counter's lip.
+        let mut hider = avatar(2, Role::Hider, Vec2::new(14.0, counter.min.y + 0.5));
+        hider.body.y = 9.2;
+        let seeker = facing_toward(avatar(1, Role::Seeker, Vec2::new(8.0, -2.0)), hider);
+        let (caught, throws) = chase(&world, seeker, hider, 1200);
+        assert!(caught.is_some(), "never caught after {throws} throws");
+        assert!(throws <= 2, "{throws} throws");
+    }
+
+    #[test]
+    fn a_bot_seeker_runs_around_a_pad_between_it_and_a_hider() {
+        let mut world = World::open(SceneKind::Park);
+        world.pads.push(crate::world::Pad {
+            center: Vec2::new(0.0, 4.0),
+            radius: PAD_RADIUS,
+            y: 0.0,
+            boost: physics::launch_speed(6.0),
+        });
+        let hider = avatar(2, Role::Hider, Vec2::new(0.0, 8.0));
+        let seeker = facing_toward(avatar(1, Role::Seeker, Vec2::ZERO), hider);
+        let (caught, throws) = chase(&world, seeker, hider, 200);
+        assert!(caught.is_some(), "never caught");
+        assert_eq!(throws, 0);
+    }
+
+    #[test]
+    fn a_bot_seeker_on_a_counter_lip_climbs_down_to_a_hider_at_its_foot() {
+        let mut world = World::open(SceneKind::Kitchen);
+        let wide = world.bounds.max.x;
+        let body = crate::geom::Aabb2::centered(Vec2::new(0.0, 12.0), Vec2::new(wide, 3.0));
+        let kick = crate::geom::Aabb2 {
+            min: body.min + Vec2::new(0.0, 0.9),
+            max: body.max,
+        };
+        world.solids.push(crate::world::Solid::ground(
+            crate::geom::Footprint::Aabb(kick),
+            1.2,
+        ));
+        world.solids.push(crate::world::Solid {
+            shape: crate::geom::Footprint::Aabb(body),
+            base: 1.2,
+            height: 9.2,
+        });
+        // On the lip right above the hider, as a pad's throw can leave it.
+        let hider = avatar(2, Role::Hider, Vec2::new(-3.0, body.min.y - 0.1));
+        let mut seeker = avatar(1, Role::Seeker, Vec2::new(-3.0, body.min.y - 0.08));
+        seeker.body.y = 9.2;
+        let seeker = facing_toward(seeker, hider);
+        let (caught, _) = chase(&world, seeker, hider, 100);
+        assert!(caught.is_some(), "never caught");
     }
 
     #[test]

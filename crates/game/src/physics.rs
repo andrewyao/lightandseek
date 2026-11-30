@@ -132,40 +132,7 @@ fn settle(mut p: Vec2, y: f32, world: &World) -> Option<Vec2> {
 
 /// The shortest move that takes a circle at `p` out of `shape`.
 fn push_out(shape: &Footprint, p: Vec2) -> Option<Vec2> {
-    let q = shape.closest(p);
-    let d = p - q;
-    let dist = d.length();
-    if dist >= RADIUS {
-        return None;
-    }
-    if dist > 0.0 {
-        return Some(d * ((RADIUS - dist + SKIN) / dist));
-    }
-    let out = RADIUS + SKIN;
-    Some(match *shape {
-        Footprint::Aabb(b) => {
-            let faces = [
-                (p.x - b.min.x, Vec2::new(-(p.x - b.min.x) - out, 0.0)),
-                (b.max.x - p.x, Vec2::new(b.max.x - p.x + out, 0.0)),
-                (p.y - b.min.y, Vec2::new(0.0, -(p.y - b.min.y) - out)),
-                (b.max.y - p.y, Vec2::new(0.0, b.max.y - p.y + out)),
-            ];
-            faces
-                .into_iter()
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(_, v)| v)
-                .unwrap_or_default()
-        }
-        Footprint::Circle { center, radius } => {
-            let dir = (p - center).normalize_or_zero();
-            let dir = if dir == Vec2::ZERO {
-                Vec2::new(1.0, 0.0)
-            } else {
-                dir
-            };
-            center + dir * (radius + out) - p
-        }
-    })
+    (shape.distance(p) < RADIUS).then(|| shape.clear(p, RADIUS + SKIN) - p)
 }
 
 #[cfg(test)]
