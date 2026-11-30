@@ -279,7 +279,9 @@ fn a_hider_sees_its_meters_the_food_and_the_danger_zone_closing_in() {
             link.tick();
             let now = at(&link);
             let view = link.client().view(now);
-            if view.seconds_left < 1.0 && matches!(view.phase, Phase::Seeking { .. }) {
+            // The zone has closed by 60% of the seek, and the hider has not
+            // yet been outside it for the 10 s that kills.
+            if view.seconds_left < 8.0 && matches!(view.phase, Phase::Seeking { .. }) {
                 if view.me.is_none_or(|m| m.status != game::Status::Active) {
                     break;
                 }
@@ -290,5 +292,5 @@ fn a_hider_sees_its_meters_the_food_and_the_danger_zone_closing_in() {
             }
         }
     }
-    panic!("no seed put a live human hider on the edge at the end");
+    panic!("no seed put a live human hider on the edge once the zone closed");
 }

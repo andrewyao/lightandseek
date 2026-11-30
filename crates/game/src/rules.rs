@@ -258,13 +258,18 @@ pub fn zone(world: &World, progress: f32) -> Zone {
     }
 }
 
+/// The share of the seek the zone takes to close; it holds at its final
+/// size for the rest.
+pub const ZONE_CLOSES_AT: f32 = 0.6;
+
 /// The zone at `now` in `phase` of a seek `seek_ticks` long. Whole outside
 /// the seek.
 pub fn zone_at(world: &World, phase: Phase, seek_ticks: u32, now: Tick) -> Zone {
     match phase {
         Phase::Seeking { until } if seek_ticks > 0 => {
             let left = now.until(until).min(seek_ticks);
-            zone(world, 1.0 - left as f32 / seek_ticks as f32)
+            let gone = 1.0 - left as f32 / seek_ticks as f32;
+            zone(world, gone / ZONE_CLOSES_AT)
         }
         _ => zone(world, 0.0),
     }
@@ -326,10 +331,18 @@ mod tests {
         assert_eq!(at(Phase::Hiding { until }, 0), zone(&world, 0.0));
         assert_eq!(at(Phase::Seeking { until }, 1000), zone(&world, 0.0));
         assert_eq!(
-            at(Phase::Seeking { until }, 1000 + seek / 2),
-            zone(&world, 0.5)
+            at(Phase::Seeking { until }, 1000 + seek * 3 / 10),
+            zone(&world, 0.5),
+            "half closed at 30% of the seek"
         );
-        assert_eq!(at(Phase::Seeking { until }, 1000 + seek), zone(&world, 1.0));
+        let closed = zone(&world, 1.0);
+        assert_eq!(at(Phase::Seeking { until }, 1000 + seek * 6 / 10), closed);
+        assert_eq!(
+            at(Phase::Seeking { until }, 1000 + seek * 8 / 10),
+            closed,
+            "then holds"
+        );
+        assert_eq!(at(Phase::Seeking { until }, 1000 + seek), closed);
     }
 
     #[test]
