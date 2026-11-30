@@ -1,5 +1,6 @@
-// WebGL2-safe: one uniform block, per-instance data in vertex attributes,
-// no storage buffers. Colours arrive linear.
+// WebGL2-safe: uniform blocks only (the frame's globals, and one figure's
+// bones at a time, bound at an offset), per-instance data in vertex
+// attributes, no storage buffers. Colours arrive linear.
 
 struct Globals {
     view_proj: mat4x4<f32>,
@@ -17,6 +18,17 @@ struct Globals {
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
+
+// One figure: the body's and joints' linear colours, then each bone's
+// transform from the bind pose to the world, as the rows of an affine
+// matrix. 65 is `figure::JOINTS`.
+struct Skeleton {
+    body: vec4<f32>,
+    joints: vec4<f32>,
+    bones: array<mat3x4<f32>, 65>,
+};
+
+@group(2) @binding(0) var<uniform> skeleton: Skeleton;
 
 const SUN_COLOR: vec3<f32> = vec3<f32>(1.0, 0.95, 0.86);
 const GROUND_HALF: f32 = 400.0;
@@ -86,6 +98,47 @@ fn vs_shadow(
         return vec4<f32>(0.0, 0.0, -2.0, 1.0);
     }
     return g.sun_view_proj * m * vec4<f32>(pos, 1.0);
+}
+
+// The four bones a vertex follows, mixed by their weights.
+fn bone(joints: vec4<u32>, weights: vec4<f32>) -> mat3x4<f32> {
+    return skeleton.bones[joints.x] * weights.x + skeleton.bones[joints.y] * weights.y
+        + skeleton.bones[joints.z] * weights.z + skeleton.bones[joints.w] * weights.w;
+}
+
+// A skinned figure. `normal.w` is 1 on the joints and 0 on the body.
+@vertex
+fn vs_figure(
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec4<f32>,
+    @location(2) joints: vec4<u32>,
+    @location(3) weights: vec4<f32>,
+) -> Lit {
+    let m = bone(joints, weights);
+    let world = vec4<f32>(pos, 1.0) * m;
+    var out: Lit;
+    out.clip = g.view_proj * vec4<f32>(world, 1.0);
+    out.world = world;
+    out.color = mix(skeleton.body.rgb, skeleton.joints.rgb, normal.w);
+    // Plain, so no pattern needs a frame of its own: the world will do.
+    out.local = world;
+    out.local_n = vec4<f32>(normal.xyz, 0.0) * m;
+    out.r0 = vec3<f32>(1.0, 0.0, 0.0);
+    out.r1 = vec3<f32>(0.0, 1.0, 0.0);
+    out.r2 = vec3<f32>(0.0, 0.0, 1.0);
+    out.material = PLAIN;
+    return out;
+}
+
+@vertex
+fn vs_figure_shadow(
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec4<f32>,
+    @location(2) joints: vec4<u32>,
+    @location(3) weights: vec4<f32>,
+) -> @builtin(position) vec4<f32> {
+    let world = vec4<f32>(pos, 1.0) * bone(joints, weights);
+    return g.sun_view_proj * vec4<f32>(world, 1.0);
 }
 
 // A square under the eye, big enough that fog hides its edge.

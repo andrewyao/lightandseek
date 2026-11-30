@@ -1,14 +1,13 @@
-//! Renders a hand-built sample scene to a PNG.
+//! Renders a hand-built sample scene to a PNG, and next to it a close-up
+//! of the figure standing, walking, sprinting, and in the air.
 //!
 //! cargo run -p engine --example scene -- [out.png]
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_6, PI};
 use std::path::PathBuf;
 
-use engine::{
-    Environment, Instance, Offscreen, OrbitCamera, Pose, SceneDraw, Shape, Wedge, avatar_instances,
-    write_png,
-};
+use engine::figure::{Figure, Pose};
+use engine::{Environment, Instance, Offscreen, OrbitCamera, SceneDraw, Shape, Wedge, write_png};
 use glam::Vec3;
 
 const SIZE: [u32; 2] = [960, 600];
@@ -46,27 +45,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The seeker stands facing the camera, one hider runs side-on, and one
     // walks away with the counter hiding its lower half.
     let seeker = (Vec3::new(0.0, 0.0, -1.0), 0.0);
-    let running = Pose {
-        phase: FRAC_PI_2,
-        stride: 1.0,
-        ..Pose::default()
-    };
-    let walking = Pose {
-        phase: 2.0,
-        stride: 0.5,
-        ..Pose::default()
-    };
-    for ((feet, yaw), color, pose) in [
-        (seeker, [0.9, 0.2, 0.18], Pose::default()),
-        (
-            (Vec3::new(2.4, 0.0, 0.2), FRAC_PI_2),
-            [0.25, 0.45, 0.95],
-            running,
-        ),
-        ((Vec3::new(-0.8, 0.0, 2.5), PI), [0.95, 0.8, 0.2], walking),
-    ] {
-        instances.extend(avatar_instances(feet, yaw, color, pose));
-    }
+    let figures = [
+        Figure {
+            feet: seeker.0,
+            yaw: seeker.1,
+            color: [0.9, 0.2, 0.18],
+            pose: Pose::default(),
+        },
+        Figure {
+            feet: Vec3::new(2.4, 0.0, 0.2),
+            yaw: FRAC_PI_2,
+            color: [0.25, 0.45, 0.95],
+            pose: moving(0.25, 4.0),
+        },
+        Figure {
+            feet: Vec3::new(-0.8, 0.0, 2.5),
+            yaw: PI,
+            color: [0.95, 0.8, 0.2],
+            pose: moving(0.6, 0.6),
+        },
+    ];
     let wedges = [Wedge {
         center: seeker.0,
         yaw: seeker.1,
@@ -84,11 +82,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &cam.view(off.aspect()),
         &SceneDraw {
             instances: &instances,
+            figures: &figures,
             wedges: &wedges,
             env: Environment::default(),
         },
     );
     write_png(&out, SIZE, &rgba)?;
     println!("wrote {}", out.display());
+
+    // Side-on, so the stride shows: standing, walking, sprinting, airborne.
+    let poses = [
+        Pose::default(),
+        moving(0.25, 0.6),
+        moving(0.25, 4.4),
+        Pose {
+            air: 1.0,
+            clock: 0.5,
+            ..Pose::default()
+        },
+    ];
+    let lineup: Vec<Figure> = poses
+        .iter()
+        .enumerate()
+        .map(|(i, &pose)| Figure {
+            feet: Vec3::new(1.5 - i as f32, 0.0, 0.0),
+            yaw: -FRAC_PI_2,
+            color: [0.25, 0.45, 0.95],
+            pose,
+        })
+        .collect();
+    let mut close = OrbitCamera::new(Vec3::new(0.0, 0.5, 0.0));
+    close.yaw = PI;
+    close.pitch = 0.15;
+    close.distance = 3.2;
+    let rgba = off.render(
+        &close.view(off.aspect()),
+        &SceneDraw {
+            instances: &[],
+            figures: &lineup,
+            wedges: &[],
+            env: Environment::default(),
+        },
+    );
+    let poses_out = out.with_file_name(format!(
+        "{}-poses.png",
+        out.file_stem().and_then(|s| s.to_str()).unwrap_or("scene")
+    ));
+    write_png(&poses_out, SIZE, &rgba)?;
+    println!("wrote {}", poses_out.display());
     Ok(())
+}
+
+fn moving(phase: f32, speed: f32) -> Pose {
+    Pose {
+        phase,
+        speed,
+        ..Pose::default()
+    }
 }

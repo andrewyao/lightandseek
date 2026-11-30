@@ -1,6 +1,6 @@
-//! The GPU passes: every opaque instance into the sun's shadow map, then the
-//! ground and those instances, lit, shadowed, and fogged, then the wedges
-//! blended over them. Draws into any texture view.
+//! The GPU passes: every opaque instance and figure into the sun's shadow
+//! map, then the ground and those, lit, shadowed, and fogged, then the
+//! wedges blended over them. Draws into any texture view.
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -9,6 +9,7 @@ use glam::{Mat4, Vec3};
 
 use crate::camera::View;
 use crate::draw::{SceneDraw, Shape};
+use crate::figure::{self, JOINTS, SkinVertex};
 use crate::mesh;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -37,6 +38,9 @@ struct Globals {
 type GpuInstance = [f32; 20];
 /// Apex and yaw, half angle and radius, then linear colour with alpha.
 type GpuWedge = [f32; 12];
+/// `Skeleton` in the shader: body and joint colours, then three rows per
+/// bone.
+const SKELETON_BYTES: u64 = (16 * 2 + JOINTS * 48) as u64;
 
 /// The view a frame lands in, and its size in pixels.
 #[derive(Copy, Clone, Debug)]
@@ -64,7 +68,17 @@ pub struct Renderer {
     ground: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
     wedge: wgpu::RenderPipeline,
+    figure: wgpu::RenderPipeline,
+    figure_shadow: wgpu::RenderPipeline,
     meshes: [Mesh; 4],
+    mannequin: Mesh,
+    /// Every figure's `Skeleton`, `skeleton_stride` apart.
+    skeletons: wgpu::Buffer,
+    skeleton_layout: wgpu::BindGroupLayout,
+    skeleton_group: wgpu::BindGroup,
+    skeleton_stride: u64,
+    /// Stands in for the shadow map while the shadow map is being drawn.
+    no_shadow_group: wgpu::BindGroup,
     fan: wgpu::Buffer,
     instances: wgpu::Buffer,
     wedges: wgpu::Buffer,
@@ -177,16 +191,57 @@ impl Renderer {
             bind_group_layouts: &[Some(&globals_layout)],
             immediate_size: 0,
         });
+        let skeleton_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("skeleton"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(SKELETON_BYTES),
+                },
+                count: None,
+            }],
+        });
+        let empty_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("empty"),
+            entries: &[],
+        });
+        let no_shadow_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("empty"),
+            layout: &empty_layout,
+            entries: &[],
+        });
+        let figure_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("figure"),
+            bind_group_layouts: &[
+                Some(&globals_layout),
+                Some(&shadow_layout),
+                Some(&skeleton_layout),
+            ],
+            immediate_size: 0,
+        });
+        let figure_caster_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("figure shadow"),
+            bind_group_layouts: &[
+                Some(&globals_layout),
+                Some(&empty_layout),
+                Some(&skeleton_layout),
+            ],
+            immediate_size: 0,
+        });
 
-        let pipeline = |label,
-                        vs,
-                        fs,
-                        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                        cull,
-                        opaque: bool| {
+        let lit = |layout: &wgpu::PipelineLayout,
+                   label,
+                   vs,
+                   fs,
+                   buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+                   cull,
+                   opaque: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(vs),
@@ -220,6 +275,10 @@ impl Renderer {
                 cache: None,
             })
         };
+        let pipeline =
+            |label, vs, fs, buffers: &[Option<wgpu::VertexBufferLayout<'_>>], cull, opaque| {
+                lit(&layout, label, vs, fs, buffers, cull, opaque)
+            };
 
         let solid_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
         let instance_attrs = wgpu::vertex_attr_array![
@@ -245,33 +304,59 @@ impl Renderer {
             Some(wgpu::Face::Back),
             true,
         );
+        let skin_attrs = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Snorm8x4, 2 => Uint8x4, 3 => Unorm8x4
+        ];
+        let skin_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<SkinVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &skin_attrs,
+        })];
+        let figure = lit(
+            &figure_layout,
+            "figure",
+            "vs_figure",
+            "fs_lit",
+            &skin_buffers,
+            Some(wgpu::Face::Back),
+            true,
+        );
         // Depth only, both faces, so thin slabs and open shapes still cast.
-        let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shadow"),
-            layout: Some(&caster_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_shadow"),
-                compilation_options: Default::default(),
-                buffers: &solid_buffers,
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 0,
-                    slope_scale: 1.5,
-                    clamp: 0.0,
+        let caster = |label, layout: &wgpu::PipelineLayout, vs, buffers| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers,
                 },
-            }),
-            multisample: Default::default(),
-            fragment: None,
-            multiview_mask: None,
-            cache: None,
-        });
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: 0,
+                        slope_scale: 1.5,
+                        clamp: 0.0,
+                    },
+                }),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let shadow = caster("shadow", &caster_layout, "vs_shadow", &solid_buffers);
+        let figure_shadow = caster(
+            "figure shadow",
+            &figure_caster_layout,
+            "vs_figure_shadow",
+            &skin_buffers,
+        );
         let ground = pipeline("ground", "vs_ground", "fs_ground", &[], None, true);
         let fan_attrs = wgpu::vertex_attr_array![0 => Float32x2];
         let wedge_attrs = wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
@@ -297,20 +382,14 @@ impl Renderer {
 
         let meshes = Shape::ALL.map(|shape| {
             let data = mesh::build(shape);
-            Mesh {
-                vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("mesh vertices"),
-                    contents: bytemuck::cast_slice(&data.vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                }),
-                indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("mesh indices"),
-                    contents: bytemuck::cast_slice(&data.indices),
-                    usage: wgpu::BufferUsages::INDEX,
-                }),
-                count: data.indices.len() as u32,
-            }
+            Mesh::new(device, &data.vertices, &data.indices)
         });
+        let m = figure::mannequin();
+        let mannequin = Mesh::new(device, &m.vertices, &m.indices);
+        let align = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(1);
+        let skeleton_stride = SKELETON_BYTES.div_ceil(align) * align;
+        let skeletons = uniform_buffer(device, skeleton_stride * 8);
+        let skeleton_group = skeleton_group(device, &skeleton_layout, &skeletons);
         let fan: Vec<[f32; 2]> = (0..FAN_SEGMENTS)
             .flat_map(|i| {
                 let (a, b) = (
@@ -336,7 +415,15 @@ impl Renderer {
             ground,
             solid,
             wedge,
+            figure,
+            figure_shadow,
             meshes,
+            mannequin,
+            skeletons,
+            skeleton_layout,
+            skeleton_group,
+            skeleton_stride,
+            no_shadow_group,
             fan,
             instances: vertex_buffer(device, "instances", 256),
             wedges: vertex_buffer(device, "wedges", 256),
@@ -422,6 +509,7 @@ impl Renderer {
             })
             .collect();
         upload(device, queue, &mut self.wedges, "wedges", &wedges);
+        self.upload_skeletons(device, queue, scene);
 
         if self
             .depth
@@ -446,6 +534,9 @@ impl Renderer {
         casters.set_bind_group(0, &self.globals_group, &[]);
         casters.set_pipeline(&self.shadow);
         self.draw_instances(&mut casters, &runs);
+        casters.set_pipeline(&self.figure_shadow);
+        casters.set_bind_group(1, &self.no_shadow_group, &[]);
+        self.draw_figures(&mut casters, scene.figures.len());
         drop(casters);
 
         let (depth, _) = self.depth.as_ref().expect("made above");
@@ -483,6 +574,8 @@ impl Renderer {
 
         pass.set_pipeline(&self.solid);
         self.draw_instances(&mut pass, &runs);
+        pass.set_pipeline(&self.figure);
+        self.draw_figures(&mut pass, scene.figures.len());
 
         if !wedges.is_empty() {
             pass.set_pipeline(&self.wedge);
@@ -508,6 +601,101 @@ impl Renderer {
             start += u64::from(n);
         }
     }
+
+    /// Each figure's bones, one `skeleton_stride` apart.
+    fn upload_skeletons(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &SceneDraw<'_>,
+    ) {
+        let m = figure::mannequin();
+        let stride = self.skeleton_stride as usize;
+        let mut bytes = vec![0u8; stride * scene.figures.len()];
+        for (f, out) in scene.figures.iter().zip(bytes.chunks_exact_mut(stride)) {
+            let mut words: Vec<f32> = Vec::with_capacity(SKELETON_BYTES as usize / 4);
+            for tint in figure::tints(f.color) {
+                words.extend(linear4(tint, 1.0));
+            }
+            for bone in m.palette(f) {
+                for row in figure::rows(&bone) {
+                    words.extend(row.to_array());
+                }
+            }
+            let words: &[u8] = bytemuck::cast_slice(&words);
+            out[..words.len()].copy_from_slice(words);
+        }
+        if bytes.len() as u64 > self.skeletons.size() {
+            let size = (bytes.len() as u64).next_power_of_two();
+            self.skeletons = uniform_buffer(device, size);
+            self.skeleton_group = skeleton_group(device, &self.skeleton_layout, &self.skeletons);
+        }
+        if !bytes.is_empty() {
+            queue.write_buffer(&self.skeletons, 0, &bytes);
+        }
+    }
+
+    /// The first `n` uploaded figures, each with its own bones.
+    fn draw_figures(&self, pass: &mut wgpu::RenderPass<'_>, n: usize) {
+        if n == 0 {
+            return;
+        }
+        pass.set_vertex_buffer(0, self.mannequin.vertices.slice(..));
+        pass.set_index_buffer(self.mannequin.indices.slice(..), wgpu::IndexFormat::Uint16);
+        for i in 0..n as u64 {
+            let Ok(offset) = u32::try_from(i * self.skeleton_stride) else {
+                return;
+            };
+            pass.set_bind_group(2, &self.skeleton_group, &[offset]);
+            pass.draw_indexed(0..self.mannequin.count, 0, 0..1);
+        }
+    }
+}
+
+impl Mesh {
+    fn new<V: Pod>(device: &wgpu::Device, vertices: &[V], indices: &[u16]) -> Mesh {
+        Mesh {
+            vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("mesh vertices"),
+                contents: bytemuck::cast_slice(vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("mesh indices"),
+                contents: bytemuck::cast_slice(indices),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+            count: indices.len() as u32,
+        }
+    }
+}
+
+fn uniform_buffer(device: &wgpu::Device, bytes: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("skeletons"),
+        size: bytes,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn skeleton_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    buffer: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("skeletons"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer,
+                offset: 0,
+                size: wgpu::BufferSize::new(SKELETON_BYTES),
+            }),
+        }],
+    })
 }
 
 /// Where the shadow map is centred: the ground the camera looks at, but no
@@ -727,7 +915,7 @@ mod tests {
             version: glsl::Version::new_gles(300),
             ..Default::default()
         };
-        assert_eq!(module.entry_points.len(), 7);
+        assert_eq!(module.entry_points.len(), 9);
         for ep in &module.entry_points {
             let pipeline = glsl::PipelineOptions {
                 shader_stage: ep.stage,

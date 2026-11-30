@@ -369,6 +369,7 @@ impl Scene {
     pub fn draw(&self) -> SceneDraw<'_> {
         SceneDraw {
             instances: &self.instances,
+            figures: &[],
             wedges: &self.wedges,
             env: self.env,
         }

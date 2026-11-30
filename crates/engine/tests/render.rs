@@ -26,6 +26,7 @@ fn render(off: &mut Offscreen, view: &View, instances: &[Instance], wedges: &[We
         view,
         &SceneDraw {
             instances,
+            figures: &[],
             wedges,
             env: Environment::default(),
         },
@@ -201,4 +202,47 @@ fn a_brick_wall_varies_across_its_face_where_a_plain_one_does_not() {
     ));
     assert!(plain < 2.0, "a plain face is flat: {plain}");
     assert!(brick > 10.0, "bricks and mortar vary: {brick}");
+}
+
+#[test]
+fn a_figure_is_drawn_in_its_colour_and_shades_the_ground_behind_it() {
+    use engine::figure::{Figure, Pose};
+    let mut off = Offscreen::new(SIZE).unwrap();
+    let mut cam = OrbitCamera::new(Vec3::new(0.0, 0.4, 0.0));
+    cam.pitch = 0.9;
+    cam.distance = 3.0;
+    let view = cam.view(off.aspect());
+    let figure = Figure {
+        feet: Vec3::ZERO,
+        yaw: 0.0,
+        color: BLUE,
+        pose: Pose::default(),
+    };
+    let draw = |off: &mut Offscreen, figures: &[Figure]| {
+        off.render(
+            &view,
+            &SceneDraw {
+                instances: &[],
+                figures,
+                wedges: &[],
+                env: Environment::default(),
+            },
+        )
+    };
+    let with = draw(&mut off, &[figure]);
+    let without = draw(&mut off, &[]);
+    let [r, g, b] = pixel(&with, &view, Vec3::new(0.0, 0.6, 0.0));
+    assert!(
+        b > 100 && b > r + 40 && b > g + 30,
+        "a blue chest: {:?}",
+        [r, g, b]
+    );
+    // The default sun is (0.45, 1, 0.3): the chest's shadow falls toward -x, -z.
+    let shaded = Vec3::new(-0.27, 0.0, -0.18);
+    let sum = |c: [u8; 3]| c.iter().map(|&v| u32::from(v)).sum::<u32>();
+    let (dark, bare) = (pixel(&with, &view, shaded), pixel(&without, &view, shaded));
+    assert!(
+        sum(dark) * 10 < sum(bare) * 9,
+        "shadowed: {dark:?} vs {bare:?}"
+    );
 }

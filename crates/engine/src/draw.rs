@@ -8,6 +8,8 @@ use std::f32::consts::PI;
 
 use glam::{Mat4, Quat, Vec3};
 
+use crate::figure::Figure;
+
 /// A unit mesh centred on the origin. Every shape but the capsule fits the
 /// cube [-0.5, 0.5]^3, so a model matrix scaling by `size` makes a shape
 /// `size` across.
@@ -127,6 +129,7 @@ impl Default for Environment {
 #[derive(Copy, Clone, Debug)]
 pub struct SceneDraw<'a> {
     pub instances: &'a [Instance],
+    pub figures: &'a [Figure],
     pub wedges: &'a [Wedge],
     pub env: Environment,
 }

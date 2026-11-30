@@ -204,6 +204,7 @@ impl Play {
             cam.yaw = (now / 9000.0) as f32;
             let empty = engine::SceneDraw {
                 instances: &[],
+                figures: &[],
                 wedges: &[],
                 env: engine::Environment::default(),
             };

@@ -11,6 +11,7 @@ use std::fmt;
 
 pub mod camera;
 pub mod draw;
+pub mod figure;
 mod mesh;
 mod render;
 
