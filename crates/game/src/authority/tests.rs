@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
-use crate::rules::{FLASK_REFILL_SECS, HUNGRY_PACE, STARVING_PACE};
+use crate::rules::{FLASK_REFILL_SECS, HUNGRY_PACE, STARVING_PACE, TURN_SECS};
 use crate::world::Potion;
 
 /// A room plus the sockets the shell would hold. Decodes what the room
@@ -118,6 +118,7 @@ fn config(humans: u8, bots: u8) -> LobbyConfig {
         seed: Some(7),
         hide_secs: 3,
         seek_secs: 30,
+        mode: Mode::Classic,
     }
 }
 
@@ -1098,4 +1099,217 @@ fn a_veiled_hider_is_left_out_of_the_seekers_snapshots_only() {
         sees(&mut net, conn_of(seeker), veiled),
         "until it wears off"
     );
+}
+
+/// Three humans on a park in `mode`, the seek begun. Returns the net, the
+/// seeker, and the two hiders. Everyone stands still unless moved.
+fn three(mode: Mode) -> (Net, PlayerId, [PlayerId; 2]) {
+    let mut net = Net::new(5);
+    let ids = [net.join(1, None), net.join(2, None), net.join(3, None)];
+    net.configure(
+        1,
+        LobbyConfig {
+            hide_secs: 1,
+            seek_secs: 600,
+            mode,
+            ..config(3, 0)
+        },
+    );
+    net.send(1, &ClientMsg::Start);
+    net.tick_until(100, |p| matches!(p, Phase::Seeking { .. }));
+    let seeker = net.seeker();
+    let mut hiders = ids.into_iter().filter(|&id| id != seeker);
+    let hiders = [
+        hiders.next().expect("two hiders"),
+        hiders.next().expect("two hiders"),
+    ];
+    (net, seeker, hiders)
+}
+
+/// An open spot where a seeker facing +Z (yaw 0) can catch a hider one
+/// metre ahead.
+fn open_spot(net: &mut Net) -> Vec2 {
+    let r = round(net);
+    let at = |pos: Vec2| Body {
+        pos,
+        ..Body::default()
+    };
+    r.nav
+        .reachable()
+        .map(|i| r.nav.center(i))
+        .find(|&p| can_catch(at(p), at(p + Vec2::new(0.0, 1.0)), &r.world))
+        .expect("an open spot")
+}
+
+/// A reachable spot more than 12 m from each of `from`.
+fn far_from(net: &mut Net, from: &[Vec2]) -> Vec2 {
+    let r = round(net);
+    r.nav
+        .reachable()
+        .map(|i| r.nav.center(i))
+        .find(|p| from.iter().all(|f| p.distance(*f) > 12.0))
+        .expect("a far spot")
+}
+
+fn place(net: &mut Net, id: PlayerId, pos: Vec2) {
+    hider_mut(net, id).state.body = Body {
+        pos,
+        ..Body::default()
+    };
+}
+
+fn role(net: &Net, id: PlayerId) -> Role {
+    net.room
+        .avatars()
+        .iter()
+        .find(|a| a.id == id)
+        .expect("plays")
+        .role
+}
+
+fn thaws(msgs: &[ServerMsg]) -> Vec<(PlayerId, PlayerId)> {
+    msgs.iter()
+        .filter_map(|m| match m {
+            ServerMsg::Thawed { hider, by } => Some((*hider, *by)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn in_classic_a_caught_hider_is_out_for_the_round() {
+    let (mut net, seeker, [a, b]) = three(Mode::Classic);
+    let spot = open_spot(&mut net);
+    let far = far_from(&mut net, &[spot]);
+    place(&mut net, seeker, spot);
+    place(&mut net, a, spot + Vec2::new(0.0, 1.0));
+    place(&mut net, b, far);
+    net.tick();
+    assert_eq!(status(&net, a), Status::Caught);
+    assert_eq!(role(&net, a), Role::Hider);
+    place(&mut net, b, spot + Vec2::new(0.0, 1.5));
+    net.ticks(2);
+    assert!(round_ends(&net.take(1)).contains(&Role::Seeker));
+}
+
+#[test]
+fn in_freeze_a_caught_hider_freezes_until_a_teammate_reaches_it() {
+    let (mut net, seeker, [a, b]) = three(Mode::Freeze);
+    let spot = open_spot(&mut net);
+    let far = far_from(&mut net, &[spot]);
+    place(&mut net, seeker, spot);
+    place(&mut net, a, spot + Vec2::new(0.0, 1.0));
+    place(&mut net, b, far);
+    net.tick();
+    assert_eq!(status(&net, a), Status::Frozen);
+    assert!(
+        matches!(net.room.phase(), Phase::Seeking { .. }),
+        "b is free"
+    );
+    // Frozen hiders don't move, whatever they send.
+    let before = net
+        .room
+        .avatars()
+        .iter()
+        .find(|s| s.id == a)
+        .map(|s| s.body);
+    let conn = u64::from(a.0);
+    for tick in 1..=3 {
+        let input = Input {
+            tick: Tick(tick),
+            mv: Vec2::new(1.0, 0.0),
+            ..Input::default()
+        };
+        net.send(conn, &ClientMsg::Input(input));
+        net.tick();
+    }
+    assert_eq!(
+        net.room
+            .avatars()
+            .iter()
+            .find(|s| s.id == a)
+            .map(|s| s.body),
+        before
+    );
+
+    place(&mut net, seeker, far);
+    net.take(1);
+    let frozen_at = round(&mut net).avatars[&a].state.body.pos;
+    place(&mut net, b, frozen_at + Vec2::new(0.8, 0.0));
+    net.tick();
+    assert_eq!(status(&net, a), Status::Active);
+    assert_eq!(thaws(&net.take(1)), [(a, b)]);
+}
+
+#[test]
+fn in_freeze_the_seeker_wins_once_every_hider_is_frozen() {
+    let (mut net, seeker, [a, b]) = three(Mode::Freeze);
+    let spot = open_spot(&mut net);
+    place(&mut net, seeker, spot);
+    // Both in reach at once: a hider frozen this tick thaws no one.
+    place(&mut net, a, spot + Vec2::new(-0.2, 1.0));
+    place(&mut net, b, spot + Vec2::new(0.2, 1.0));
+    net.tick();
+    assert_eq!(status(&net, a), Status::Frozen);
+    assert_eq!(status(&net, b), Status::Frozen);
+    assert!(round_ends(&net.take(1)).contains(&Role::Seeker));
+}
+
+#[test]
+fn in_zombie_a_caught_hider_turns_then_seeks_and_the_seekers_win_together() {
+    let (mut net, seeker, [a, b]) = three(Mode::Zombie);
+    let spot = open_spot(&mut net);
+    let far = far_from(&mut net, &[spot]);
+    let elsewhere = far_from(&mut net, &[spot, far]);
+    place(&mut net, seeker, spot);
+    place(&mut net, a, spot + Vec2::new(0.0, 1.0));
+    place(&mut net, b, far);
+    net.tick();
+    assert_eq!(role(&net, a), Role::Seeker);
+    assert!(matches!(status(&net, a), Status::Turning { .. }));
+    assert!(matches!(net.room.phase(), Phase::Seeking { .. }));
+
+    // While turning it catches no one.
+    place(&mut net, seeker, far);
+    place(&mut net, a, spot);
+    place(&mut net, b, spot + Vec2::new(0.0, 1.0));
+    net.tick();
+    assert_eq!(status(&net, b), Status::Active);
+    place(&mut net, b, elsewhere);
+    net.ticks(secs(TURN_SECS));
+    assert_eq!(status(&net, a), Status::Active);
+
+    net.take(1);
+    place(&mut net, a, spot);
+    place(&mut net, b, spot + Vec2::new(0.0, 1.0));
+    net.tick();
+    assert_eq!(role(&net, b), Role::Seeker);
+    assert!(round_ends(&net.take(1)).contains(&Role::Seeker));
+}
+
+#[test]
+fn bot_rounds_finish_in_every_mode_and_freeze_bots_thaw_each_other() {
+    for mode in [Mode::Freeze, Mode::Zombie] {
+        let mut thawed = 0;
+        for seed in 0..3 {
+            let mut net = Net::new(99);
+            net.join(1, None);
+            net.configure(
+                1,
+                LobbyConfig {
+                    scene: Some(SceneKind::ALL[seed as usize % 3]),
+                    seed: Some(seed),
+                    seek_secs: 90,
+                    mode,
+                    ..config(1, 4)
+                },
+            );
+            net.send(1, &ClientMsg::Start);
+            net.tick_until(20 * 100, |p| matches!(p, Phase::Results { .. }));
+            thawed += thaws(&net.take(1)).len();
+        }
+        if mode == Mode::Freeze {
+            assert!(thawed > 0, "no bot ever thawed a teammate");
+        }
+    }
 }

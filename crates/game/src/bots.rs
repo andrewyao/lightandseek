@@ -18,6 +18,8 @@ const FOV_HALF: f32 = 35.0 * std::f32::consts::PI / 180.0;
 const VIEW_DIST: f32 = 15.0;
 /// A hider bot bolts when it sees the seeker this close.
 const FLEE_DIST: f32 = 8.0;
+/// How far a hider goes to thaw a frozen teammate.
+const RESCUE_DIST: f32 = 30.0;
 /// Exploration memory is a grid of squares this wide.
 const REGION: f32 = 5.0;
 const WAYPOINT_REACHED: f32 = 0.3;
@@ -107,6 +109,8 @@ enum Hide {
     Fleeing { until: Tick },
     /// Off to fill a meter.
     Errand(Need),
+    /// Off to thaw a frozen teammate.
+    Rescue(PlayerId),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -247,11 +251,26 @@ impl Brain {
                 }
             }
             Mind::Hider(hide) => {
-                let seeker = s.avatars.iter().find(|a| a.role == Role::Seeker);
+                let nearest = |a: &&AvatarState, b: &&AvatarState| {
+                    let (da, db) = (
+                        a.body.pos.distance(me.body.pos),
+                        b.body.pos.distance(me.body.pos),
+                    );
+                    da.total_cmp(&db)
+                };
+                let seekers = s.avatars.iter().filter(|a| a.role == Role::Seeker);
+                let seeker = seekers.clone().min_by(nearest);
                 let parched = s.vitals.is_some_and(|v| v.water < PARCHED);
-                let threat = seeker
+                let threat = seekers
                     .filter(|_| matches!(s.phase, Phase::Seeking { .. }) && !parched)
-                    .filter(|k| s.sees(k.body, FLEE_DIST, None));
+                    .filter(|k| k.status == Status::Active && s.sees(k.body, FLEE_DIST, None))
+                    .min_by(nearest);
+                let frozen = s
+                    .avatars
+                    .iter()
+                    .filter(|a| a.status == Status::Frozen)
+                    .filter(|a| a.body.pos.distance(me.body.pos) < RESCUE_DIST)
+                    .min_by(nearest);
                 match (*hide, threat) {
                     (Hide::Fleeing { until }, _) if s.now < until && !self.path.is_empty() => {}
                     (_, Some(k)) => {
@@ -266,6 +285,12 @@ impl Brain {
                             self.path = errand(s, now).unwrap_or_default();
                             *hide = Hide::Errand(now);
                         }
+                        (Hide::Rescue(was), None) if frozen.is_some_and(|f| f.id == was) => {}
+                        (_, None) if let Some(f) = frozen => {
+                            self.path = rescue(s, f.body.pos).unwrap_or_default();
+                            *hide = Hide::Rescue(f.id);
+                        }
+                        (Hide::Rescue(_), None) => *hide = Hide::Choosing,
                         (Hide::Choosing | Hide::Errand(_), None) => {
                             let from = seeker.map_or(me.body.pos, |k| k.body.pos);
                             self.path = cover(s, from, rng).unwrap_or_default();
@@ -488,6 +513,13 @@ fn errand(s: &Senses, need: Need) -> Option<Vec<Vec2>> {
     };
     let mut path = s.nav.path(me, s.nav.nearest_walkable(goal)?)?;
     path.push(goal);
+    Some(path)
+}
+
+/// A path to a frozen teammate at `at`, ending on it.
+fn rescue(s: &Senses, at: Vec2) -> Option<Vec<Vec2>> {
+    let mut path = s.nav.path(s.me.body.pos, s.nav.nearest_walkable(at)?)?;
+    path.push(at);
     Some(path)
 }
 

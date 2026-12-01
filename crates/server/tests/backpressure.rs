@@ -19,6 +19,7 @@ async fn a_socket_that_never_reads_is_dropped_while_the_room_plays_on() {
         seed: Some(7),
         hide_secs: 60,
         seek_secs: 60,
+        ..LobbyConfig::default()
     };
     a.send(&Replica::configure(config)).await;
     a.send(&Replica::start()).await;

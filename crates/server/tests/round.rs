@@ -16,6 +16,7 @@ fn config(humans: u8, bots: u8, hide_secs: u8, seek_secs: u16) -> LobbyConfig {
         seed: Some(7),
         hide_secs,
         seek_secs,
+        ..LobbyConfig::default()
     }
 }
 

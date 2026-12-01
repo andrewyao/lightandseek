@@ -52,6 +52,10 @@ pub enum Event {
         hider: PlayerId,
         cause: Cause,
     },
+    Thawed {
+        hider: PlayerId,
+        by: PlayerId,
+    },
 }
 
 /// One avatar as the engine should draw it.
@@ -252,6 +256,7 @@ impl Replica {
             ServerMsg::Refused(why) => Some(Event::Refused(why)),
             ServerMsg::Replaced => Some(Event::Replaced),
             ServerMsg::Died { hider, cause } => Some(Event::Died { hider, cause }),
+            ServerMsg::Thawed { hider, by } => Some(Event::Thawed { hider, by }),
         })
     }
 

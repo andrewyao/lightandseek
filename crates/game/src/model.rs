@@ -42,6 +42,37 @@ pub enum Status {
     Active,
     Caught,
     Died(Cause),
+    /// Caught in `Mode::Freeze`: stuck where it stands until another hider
+    /// reaches it.
+    Frozen,
+    /// Caught in `Mode::Zombie`: already a seeker, standing still until
+    /// `until`.
+    Turning {
+        until: Tick,
+    },
+}
+
+impl Status {
+    /// Caught or dead for good: the player watches the rest of the round.
+    pub fn is_out(self) -> bool {
+        matches!(self, Status::Caught | Status::Died(_))
+    }
+}
+
+/// What a catch does to a hider.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Mode {
+    /// The hider is out.
+    #[default]
+    Classic,
+    /// The hider freezes until a teammate thaws it.
+    Freeze,
+    /// The hider turns into a seeker.
+    Zombie,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Classic, Mode::Freeze, Mode::Zombie];
 }
 
 /// What killed a hider who was not caught.
@@ -141,6 +172,7 @@ pub struct LobbyConfig {
     pub seed: Option<u64>,
     pub hide_secs: u8,
     pub seek_secs: u16,
+    pub mode: Mode,
 }
 
 impl Default for LobbyConfig {
@@ -152,6 +184,7 @@ impl Default for LobbyConfig {
             seed: None,
             hide_secs: 15,
             seek_secs: 180,
+            mode: Mode::Classic,
         }
     }
 }

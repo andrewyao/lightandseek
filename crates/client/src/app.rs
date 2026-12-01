@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use client::input::Dir;
 use client::ui::{self, Camera, Count, Screen};
-use game::{LobbyConfig, SceneKind};
+use game::{LobbyConfig, Mode, SceneKind};
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
@@ -398,6 +398,29 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         })
                         .collect_view()}
                 </div>
+                <div class="row">
+                    <span class="label">"Mode"</span>
+                    {Mode::ALL
+                        .into_iter()
+                        .map(|m| {
+                            view! {
+                                <button
+                                    class:on=move || config.get().mode == m
+                                    data-testid=format!("mode-{}", ui::mode_name(m).to_lowercase())
+                                    title=ui::mode_note(m)
+                                    on:click=move |_| {
+                                        send.run(LobbyConfig { mode: m, ..config.get() })
+                                    }
+                                >
+                                    {ui::mode_name(m)}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+                <p class="note" data-testid="mode-note">
+                    {move || ui::mode_note(config.get().mode)}
+                </p>
                 <label class="row">
                     <span class="label">"Seed"</span>
                     <input
@@ -458,7 +481,8 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
         view! {
             <p class="readonly" data-testid="config">
                 {format!(
-                    "{} humans, {} bots · {} · hide {} s, seek {} s · seed {seed}",
+                    "{} · {} humans, {} bots · {} · hide {} s, seek {} s · seed {seed}",
+                    ui::mode_name(c.mode),
                     c.humans,
                     c.bots,
                     scene_name(c.scene),

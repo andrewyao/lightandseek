@@ -15,6 +15,8 @@ use glam::{Quat, Vec3};
 use crate::gait::Gaits;
 
 pub const SEEKER: [f32; 3] = [0.9, 0.16, 0.12];
+/// A frozen hider's colour, whoever it is.
+pub const ICE: [f32; 3] = [0.55, 0.85, 1.0];
 const WEDGE: [f32; 4] = [0.95, 0.05, 0.05, 0.8];
 const PAD: [f32; 3] = [0.25, 0.95, 1.0];
 const DANGER: [f32; 3] = [1.0, 0.12, 0.1];
@@ -388,8 +390,9 @@ pub fn avatars(view: &ViewState<'_>) -> Vec<AvatarView> {
 }
 
 /// `world` with `avatars` standing in it, each mid-stride as `gaits` has
-/// it. Caught players are not drawn, and neither is `hidden`'s figure,
-/// though a seeker's wedge still is.
+/// it. Caught and dead players are not drawn, and neither is `hidden`'s
+/// figure, though a seeker's wedge still is. Frozen hiders stand in ice,
+/// and only seekers on the hunt carry a wedge.
 pub fn scene(
     world: &World,
     avatars: &[AvatarView],
@@ -421,18 +424,22 @@ pub fn scene(
         wedges.extend(pad_rings(at, d.radius, gaits.at_ms()));
     }
     let mut figures = Vec::new();
-    for a in avatars.iter().filter(|a| a.status == Status::Active) {
+    for a in avatars.iter().filter(|a| !a.status.is_out()) {
         let feet = feet(a.body);
         if hidden != Some(a.id) {
             figures.push(Figure {
                 character: character(a.id),
                 feet,
                 yaw: a.body.yaw,
-                color: color(a.id, a.role),
+                color: if a.status == Status::Frozen {
+                    ICE
+                } else {
+                    color(a.id, a.role)
+                },
                 pose: gaits.pose(a.id),
             });
         }
-        if a.role == Role::Seeker {
+        if a.role == Role::Seeker && a.status == Status::Active {
             wedges.push(Wedge {
                 center: feet + Vec3::Y * 0.02,
                 yaw: a.body.yaw,
@@ -642,6 +649,25 @@ mod tests {
         );
         assert!(w.center.x == 2.0 && w.center.z == -1.0);
         assert!(w.color[0] > 0.9 && w.color[1] < 0.1);
+    }
+
+    #[test]
+    fn frozen_hiders_stand_in_ice_and_turning_seekers_carry_no_wedge_yet() {
+        let world = World::open(SceneKind::City);
+        let frozen = avatar(2, Role::Hider, Status::Frozen, Vec2::new(5.0, 5.0));
+        let turning = avatar(
+            3,
+            Role::Seeker,
+            Status::Turning {
+                until: game::Tick(9),
+            },
+            Vec2::ZERO,
+        );
+        let s = scene(&world, &[frozen, turning], None, &Gaits::default());
+        assert_eq!(s.figures.len(), 2);
+        assert_eq!(s.figures[0].color, ICE);
+        assert_eq!(s.figures[1].color, SEEKER);
+        assert!(s.wedges.is_empty());
     }
 
     #[test]

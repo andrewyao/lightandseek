@@ -105,6 +105,7 @@ fn seeking(latency: u32) -> (Link, PlayerId) {
             seed: Some(seed),
             hide_secs: 1,
             seek_secs: 120,
+            ..LobbyConfig::default()
         };
         link.send(Replica::configure(config).as_bytes().to_vec());
         link.send(Replica::start().as_bytes().to_vec());
@@ -244,6 +245,7 @@ fn a_hider_sees_its_meters_the_food_and_the_danger_zone_closing_in() {
             seed: Some(seed),
             hide_secs: 1,
             seek_secs: 20,
+            ..LobbyConfig::default()
         };
         link.send(Replica::configure(config).as_bytes().to_vec());
         link.send(Replica::start().as_bytes().to_vec());

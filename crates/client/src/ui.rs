@@ -3,8 +3,8 @@
 
 use game::rules::{HUNGRY, MAX_BOTS, MAX_HUMANS, TICK_HZ, within_reach};
 use game::{
-    AvatarView, Cause, Control, Dish, Link, LobbyConfig, Member, Phase, PlayerId, Potion, Refusal,
-    Role, Status, ViewState,
+    AvatarView, Cause, Control, Dish, Link, LobbyConfig, Member, Mode, Phase, PlayerId, Potion,
+    Refusal, Role, Status, ViewState,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -40,7 +40,7 @@ fn watchable(view: &ViewState<'_>) -> Vec<PlayerId> {
     let mut ids: Vec<PlayerId> = view
         .others
         .iter()
-        .filter(|a| a.status == Status::Active)
+        .filter(|a| !a.status.is_out())
         .map(|a| a.id)
         .collect();
     ids.sort();
@@ -48,10 +48,11 @@ fn watchable(view: &ViewState<'_>) -> Vec<PlayerId> {
 }
 
 impl Camera {
-    /// Follow while you are active. Otherwise keep watching the current
-    /// target while it is still active, else the first active player.
+    /// Follow while you are in the round, frozen or turning included.
+    /// Otherwise keep watching the current target while it is still in, else
+    /// the first player who is.
     pub fn resolve(self, view: &ViewState<'_>) -> Camera {
-        if view.me.is_some_and(|m| m.status == Status::Active) {
+        if view.me.is_some_and(|m| !m.status.is_out()) {
             return Camera::Follow;
         }
         let ids = watchable(view);
@@ -159,6 +160,11 @@ pub fn death(name: &str, cause: Cause) -> String {
 pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
     let role = match view.me {
         Some(m) if m.status == Status::Caught => "Caught, spectating".into(),
+        Some(m) if m.status == Status::Frozen => "Frozen · a teammate can thaw you".into(),
+        Some(AvatarView {
+            status: Status::Turning { .. },
+            ..
+        }) => "Turning into a seeker".into(),
         Some(AvatarView {
             status: Status::Died(Cause::Thirst),
             ..
@@ -219,11 +225,45 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
     }
 }
 
-pub fn winner(role: Role) -> &'static str {
-    match role {
-        Role::Seeker => "The seeker wins",
-        Role::Hider => "The hiders win",
+/// The results' headline. In `Mode::Zombie` the caught join the seeker,
+/// so a seeker win is theirs too.
+pub fn winner(role: Role, mode: Mode) -> &'static str {
+    match (role, mode) {
+        (Role::Seeker, Mode::Zombie) => "The seekers win",
+        (Role::Seeker, _) => "The seeker wins",
+        (Role::Hider, _) => "The hiders win",
     }
+}
+
+pub fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Classic => "Classic",
+        Mode::Freeze => "Freeze",
+        Mode::Zombie => "Zombie",
+    }
+}
+
+/// What a catch does in `mode`, for the lobby.
+pub fn mode_note(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Classic => "Caught hiders are out.",
+        Mode::Freeze => "Caught hiders freeze until a teammate touches them.",
+        Mode::Zombie => "Caught hiders turn into seekers.",
+    }
+}
+
+/// The toast when `name` is caught in `mode`.
+pub fn caught(name: &str, mode: Mode) -> String {
+    match mode {
+        Mode::Classic => format!("{name} was caught"),
+        Mode::Freeze => format!("{name} was frozen"),
+        Mode::Zombie => format!("{name} is turning into a seeker"),
+    }
+}
+
+/// The toast when `by` thaws `name`.
+pub fn thawed(name: &str, by: &str) -> String {
+    format!("{by} thawed {name}")
 }
 
 pub fn refusal(why: Refusal) -> String {
@@ -389,6 +429,40 @@ mod tests {
             winner: Role::Hider,
         };
         assert_eq!(at(results), Screen::Results);
+    }
+
+    #[test]
+    fn a_frozen_or_turning_player_keeps_its_own_camera_and_reads_why() {
+        let roster = [];
+        for (status, text) in [
+            (Status::Frozen, "Frozen · a teammate can thaw you"),
+            (Status::Turning { until: Tick(90) }, "Turning into a seeker"),
+        ] {
+            let me = avatar(1, Role::Hider, status);
+            let v = view(&roster, SEEKING, Some(me), Vec::new());
+            assert_eq!(Camera::Spectate(PlayerId(2)).resolve(&v), Camera::Follow);
+            assert_eq!(hud(&v, Camera::Follow).role, text);
+        }
+        let others = vec![avatar(3, Role::Hider, Status::Frozen)];
+        let caught = avatar(1, Role::Hider, Status::Caught);
+        let v = view(&roster, SEEKING, Some(caught), others);
+        assert_eq!(
+            Camera::Follow.resolve(&v),
+            Camera::Spectate(PlayerId(3)),
+            "a frozen teammate is still worth watching"
+        );
+    }
+
+    #[test]
+    fn the_mode_names_what_a_catch_does_and_who_wins() {
+        assert_eq!(caught("Ann", Mode::Classic), "Ann was caught");
+        assert_eq!(caught("Ann", Mode::Freeze), "Ann was frozen");
+        assert_eq!(caught("Ann", Mode::Zombie), "Ann is turning into a seeker");
+        assert_eq!(thawed("Ann", "Bo"), "Bo thawed Ann");
+        assert_eq!(winner(Role::Seeker, Mode::Classic), "The seeker wins");
+        assert_eq!(winner(Role::Seeker, Mode::Freeze), "The seeker wins");
+        assert_eq!(winner(Role::Seeker, Mode::Zombie), "The seekers win");
+        assert_eq!(winner(Role::Hider, Mode::Zombie), "The hiders win");
     }
 
     #[test]

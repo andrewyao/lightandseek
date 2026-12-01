@@ -16,7 +16,7 @@ use crate::model::{
 use crate::rules::{Vitals, Zone};
 use crate::world::World;
 
-pub(crate) const VERSION: u8 = 5;
+pub(crate) const VERSION: u8 = 6;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,6 +104,11 @@ pub(crate) enum ServerMsg {
     Died {
         hider: PlayerId,
         cause: Cause,
+    },
+    /// In `Mode::Freeze`, `by` reached the frozen `hider` and freed it.
+    Thawed {
+        hider: PlayerId,
+        by: PlayerId,
     },
 }
 

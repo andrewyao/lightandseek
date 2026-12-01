@@ -149,10 +149,20 @@ impl Play {
                 self.zoom = None;
             }
             Some(Event::Caught { hider, .. }) => {
-                let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
-                let name = ui::name_of(&roster.unwrap_or_default(), hider);
+                let (roster, mode) = self.session.replica().map_or_else(Default::default, |r| {
+                    let v = r.view(now);
+                    (v.roster.to_vec(), v.config.mode)
+                });
                 self.toasts.push(Toast {
-                    text: format!("{name} was caught"),
+                    text: ui::caught(&ui::name_of(&roster, hider), mode),
+                    until_ms: now + TOAST_MS,
+                });
+            }
+            Some(Event::Thawed { hider, by }) => {
+                let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
+                let roster = roster.unwrap_or_default();
+                self.toasts.push(Toast {
+                    text: ui::thawed(&ui::name_of(&roster, hider), &ui::name_of(&roster, by)),
                     until_ms: now + TOAST_MS,
                 });
             }
@@ -297,7 +307,7 @@ pub fn sync(sh: &Shared) {
                 blocked: ui::start_blocked(view.config, view.roster).map(ui::refusal),
             };
             let winner = match view.phase {
-                Phase::Results { winner, .. } => Some(ui::winner(winner)),
+                Phase::Results { winner, .. } => Some(ui::winner(winner, view.config.mode)),
                 _ => None,
             };
             (

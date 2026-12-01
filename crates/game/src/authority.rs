@@ -15,15 +15,15 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::bots::{Brain, Senses};
 use crate::geom::Vec2;
 use crate::model::{
-    AvatarState, Body, Cause, ConnId, Control, Input, Link, LobbyConfig, Member, Phase, PlayerId,
-    Refusal, Role, SceneKind, Seat, Status, Tick,
+    AvatarState, Body, Cause, ConnId, Control, Input, Link, LobbyConfig, Member, Mode, Phase,
+    PlayerId, Refusal, Role, SceneKind, Seat, Status, Tick,
 };
 use crate::physics::{self, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
     DANGER_SECS, DRINK_SECS, Effect, FLASK_REFILL_SECS, FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS,
-    MAX_BOTS, MAX_FLASKS, MAX_FOOD, MAX_HUMANS, MAX_NAME, RESULTS_TICKS, Vitals, WATER_SECS, Zone,
-    can_catch, mobility, picks_up, secs, within_reach, zone_at,
+    MAX_BOTS, MAX_FLASKS, MAX_FOOD, MAX_HUMANS, MAX_NAME, RESULTS_TICKS, TURN_SECS, Vitals,
+    WATER_SECS, Zone, can_catch, can_thaw, mobility, picks_up, secs, within_reach, zone_at,
 };
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
@@ -76,6 +76,8 @@ struct Round {
     world: World,
     nav: NavGrid,
     clock: Clock,
+    mode: Mode,
+    /// The seeker the round began with. In `Mode::Zombie` more join it.
     seeker: PlayerId,
     avatars: BTreeMap<PlayerId, Avatar>,
     /// Ticks the seek phase lasts, for the zone's schedule.
@@ -545,6 +547,7 @@ impl Room {
             world,
             nav,
             clock: Clock::Hiding { until },
+            mode: self.config.mode,
             seeker,
             avatars,
             seek: secs(self.config.seek_secs.into()),
@@ -589,7 +592,8 @@ impl Room {
         self.push_roster(step);
     }
 
-    /// Ends a live round whose seeker is gone or whose hiders are all out.
+    /// Ends a live round whose seekers are all gone or whose hiders are all
+    /// caught, frozen, turned, or dead.
     fn settle(&mut self, step: &mut Step) {
         let Stage::Round(r) = &mut self.stage else {
             return;
@@ -597,7 +601,7 @@ impl Room {
         if let Clock::Results { .. } = r.clock {
             return;
         }
-        let winner = if !r.avatars.contains_key(&r.seeker) {
+        let winner = if !r.avatars.values().any(|a| a.state.role == Role::Seeker) {
             Role::Hider
         } else if !r
             .avatars
@@ -625,21 +629,9 @@ impl Room {
         r.simulate(now, &mut self.rng);
         r.sustain(now, &mut self.rng, step);
         if let Clock::Seeking { .. } = r.clock {
-            let seeker = r.avatars[&r.seeker].state;
-            for a in r.avatars.values_mut() {
-                let s = &mut a.state;
-                if s.role == Role::Hider
-                    && s.status == Status::Active
-                    && can_catch(seeker.body, s.body, &r.world)
-                {
-                    s.status = Status::Caught;
-                    let msg = ServerMsg::Caught {
-                        hider: s.id,
-                        by: seeker.id,
-                    };
-                    step.push(To::All, &msg);
-                }
-            }
+            r.turn(now);
+            r.thaw(step);
+            r.catch(now, step);
         }
         // A catch on the deadline tick wins for the seeker, so settle first.
         self.settle(step);
@@ -714,6 +706,85 @@ impl Room {
 }
 
 impl Round {
+    /// Zombies whose turn is over start seeking.
+    fn turn(&mut self, now: Tick) {
+        for a in self.avatars.values_mut() {
+            if let Status::Turning { until } = a.state.status
+                && now >= until
+            {
+                a.state.status = Status::Active;
+            }
+        }
+    }
+
+    /// Each frozen hider that an active hider has reached, in id order,
+    /// stands free again.
+    fn thaw(&mut self, step: &mut Step) {
+        let rescuers: Vec<AvatarState> = self
+            .avatars
+            .values()
+            .map(|a| a.state)
+            .filter(|s| s.role == Role::Hider && s.status == Status::Active)
+            .collect();
+        for a in self.avatars.values_mut() {
+            let s = &mut a.state;
+            if s.status != Status::Frozen {
+                continue;
+            }
+            if let Some(by) = rescuers.iter().find(|r| can_thaw(r.body, s.body)) {
+                s.status = Status::Active;
+                step.push(
+                    To::All,
+                    &ServerMsg::Thawed {
+                        hider: s.id,
+                        by: by.id,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Every active seeker catches the active hiders in its reach, and the
+    /// mode says what that does to them.
+    fn catch(&mut self, now: Tick, step: &mut Step) {
+        let seekers: Vec<AvatarState> = self
+            .avatars
+            .values()
+            .map(|a| a.state)
+            .filter(|s| s.role == Role::Seeker && s.status == Status::Active)
+            .collect();
+        for a in self.avatars.values_mut() {
+            if a.state.role != Role::Hider || a.state.status != Status::Active {
+                continue;
+            }
+            let Some(by) = seekers
+                .iter()
+                .find(|k| can_catch(k.body, a.state.body, &self.world))
+            else {
+                continue;
+            };
+            match self.mode {
+                Mode::Classic => a.state.status = Status::Caught,
+                Mode::Freeze => a.state.status = Status::Frozen,
+                Mode::Zombie => {
+                    a.state.role = Role::Seeker;
+                    a.state.status = Status::Turning {
+                        until: now.plus(secs(TURN_SECS)),
+                    };
+                    a.meal = None;
+                    if let Driver::Bot(brain) = &mut a.driver {
+                        **brain = Brain::new(Role::Seeker);
+                    }
+                }
+            }
+            let msg = ServerMsg::Caught {
+                hider: a.state.id,
+                by: by.id,
+            };
+            step.push(To::All, &msg);
+        }
+    }
+
     fn finish(&mut self, now: Tick, winner: Role, step: &mut Step) {
         self.clock = Clock::Results {
             until: now.plus(RESULTS_TICKS),

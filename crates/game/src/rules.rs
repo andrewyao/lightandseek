@@ -285,6 +285,16 @@ pub fn in_sight(a: Body, b: Body, world: &World) -> bool {
     world.ray_hit(eye(a), eye(b)).is_none()
 }
 
+/// How close a hider must come to a frozen one to thaw it.
+pub const THAW_DIST: f32 = 1.2;
+/// How long a caught hider stands still in `Mode::Zombie` before it seeks.
+pub const TURN_SECS: u32 = 3;
+
+/// Whether `rescuer` stands close enough, across and up, to thaw `frozen`.
+pub fn can_thaw(rescuer: Body, frozen: Body) -> bool {
+    rescuer.pos.distance(frozen.pos) < THAW_DIST && (rescuer.y - frozen.y).abs() < CATCH_HEIGHT
+}
+
 /// Close enough across and up, facing the hider, and in sight.
 pub fn can_catch(seeker: Body, hider: Body, world: &World) -> bool {
     let to = hider.pos - seeker.pos;
