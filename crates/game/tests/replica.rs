@@ -92,6 +92,11 @@ impl Link {
 /// A room where the one human is the seeker against one bot, already in
 /// the seek phase as the client sees it, so nothing can freeze the human.
 fn seeking(latency: u32) -> (Link, PlayerId) {
+    seeking_at(latency, 0)
+}
+
+/// `seeking`, with the lobby's balance at `balance`.
+fn seeking_at(latency: u32, balance: i8) -> (Link, PlayerId) {
     for seed in 0..50 {
         let mut link = Link::new(1, latency);
         link.connect();
@@ -105,6 +110,7 @@ fn seeking(latency: u32) -> (Link, PlayerId) {
             seed: Some(seed),
             hide_secs: 1,
             seek_secs: 120,
+            balance,
             ..LobbyConfig::default()
         };
         link.send(Replica::configure(config).as_bytes().to_vec());
@@ -136,8 +142,14 @@ fn steer(k: u32) -> (Vec2, f32, bool) {
 
 #[test]
 fn prediction_matches_the_server_exactly_under_100_ms_latency() {
+    for balance in [0, 100, -100] {
+        predicts_exactly(balance);
+    }
+}
+
+fn predicts_exactly(balance: i8) {
     let latency = 2;
-    let (mut link, me) = seeking(latency);
+    let (mut link, me) = seeking_at(latency, balance);
     let mut predicted_after: Vec<(u32, Body)> = Vec::new();
     let mut server_at: Vec<(u32, Body)> = Vec::new();
     for k in 0..120 {
@@ -168,7 +180,7 @@ fn prediction_matches_the_server_exactly_under_100_ms_latency() {
     for &(sent, predicted) in &predicted_after {
         let consumed = sent + latency;
         if let Some(&(_, server)) = server_at.iter().find(|(t, _)| *t == consumed) {
-            assert_eq!(predicted, server, "input sent at tick {sent}");
+            assert_eq!(predicted, server, "balance {balance}: input sent at {sent}");
             compared += 1;
         }
     }

@@ -20,7 +20,7 @@ use crate::model::{
     Status, Tick,
 };
 use crate::physics;
-use crate::rules::{MAX_FLASKS, MAX_FOOD, TICK_HZ, Vitals, Zone, mobility};
+use crate::rules::{MAX_FLASKS, MAX_FOOD, TICK_HZ, Tuning, Vitals, Zone, mobility};
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::{Flask, Food, World};
 
@@ -96,6 +96,8 @@ pub struct ViewState<'a> {
     pub vitals: Option<Vitals>,
     /// Your predicted avatar stands in the danger zone during the seek.
     pub danger: bool,
+    /// The numbers the lobby's balance sets, as prediction runs them.
+    pub tuning: Tuning,
 }
 
 impl ViewState<'_> {
@@ -276,7 +278,8 @@ impl Replica {
         }
         .clamped();
         self.next_input += 1;
-        let body = match mobility(self.phase, me.role, me.status, self.vitals) {
+        let tuning = Tuning::new(self.config.balance);
+        let body = match mobility(self.phase, me.role, me.status, self.vitals, tuning) {
             Some(speed) => physics::step(me.body, &input, speed, world),
             None => physics::fall(me.body, world),
         };
@@ -300,7 +303,8 @@ impl Replica {
             return;
         };
         let mut body = server.body;
-        let speed = mobility(self.phase, server.role, server.status, self.vitals);
+        let tuning = Tuning::new(self.config.balance);
+        let speed = mobility(self.phase, server.role, server.status, self.vitals, tuning);
         for input in &self.pending {
             body = match speed {
                 Some(speed) => physics::step(body, input, speed, &round.world),
@@ -410,6 +414,7 @@ impl Replica {
             flasks,
             vitals: self.vitals,
             danger,
+            tuning: Tuning::new(self.config.balance),
         }
     }
 

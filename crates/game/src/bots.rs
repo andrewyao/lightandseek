@@ -6,9 +6,7 @@ use crate::model::Body;
 use crate::model::{AvatarState, Input, Phase, PlayerId, Role, Status, Tick};
 use crate::physics::{GRAVITY, JUMP_APEX, RADIUS, STEP_UP};
 use crate::rng::Rng;
-use crate::rules::{
-    CATCH_DIST, CATCH_HEIGHT, DT, FOOD_REACH, MAX_FOOD, Vitals, Zone, in_sight, speed, zone,
-};
+use crate::rules::{CATCH_HEIGHT, DT, FOOD_REACH, MAX_FOOD, Tuning, Vitals, Zone, in_sight, zone};
 use crate::world::PAD_RADIUS;
 use crate::world::nav::NavGrid;
 use crate::world::{Solid, World};
@@ -50,6 +48,7 @@ pub(crate) struct Senses<'a> {
     pub vitals: Option<Vitals>,
     /// Bit `i` set while `world.food[i]` is ripe.
     pub food: u64,
+    pub tuning: Tuning,
 }
 
 impl Senses<'_> {
@@ -236,7 +235,7 @@ impl Brain {
                             self.path = path;
                             return self.follow(me.body.pos, me.body.yaw);
                         }
-                        let near = t.body.pos.distance(me.body.pos) < CATCH_DIST;
+                        let near = t.body.pos.distance(me.body.pos) < s.tuning.catch_dist;
                         return Input {
                             jump: near && above > JUMP_FOR,
                             ..toward(me.body.pos, t.body.pos)
@@ -367,7 +366,7 @@ fn toward(from: Vec2, to: Vec2) -> Input {
 /// of a surface in reach lands it on top, and from there it walks.
 fn board(s: &Senses, target: Body) -> Option<(Vec2, Vec2, Vec<Vec2>)> {
     let me = s.me.body;
-    let pace = speed(s.me.role);
+    let pace = s.tuning.speed(s.me.role);
     let tops: Vec<&Solid> = s
         .world
         .solids
@@ -530,7 +529,7 @@ fn cover(s: &Senses, seeker: Vec2, rng: &mut Rng) -> Option<Vec<Vec2>> {
         Phase::Hiding { until } => s.now.until(until),
         _ => 0,
     };
-    let reach = (left as f32 * speed(Role::Hider) * DT * 0.6).max(3.0);
+    let reach = (left as f32 * s.tuning.hider_speed * DT * 0.6).max(3.0);
     let safe = zone(s.world, 1.0);
     let mut best: Option<(f32, usize)> = None;
     for _ in 0..40 {
@@ -623,6 +622,7 @@ mod tests {
                     zone: Zone::EVERYWHERE,
                     vitals: None,
                     food: 0,
+                    tuning: Tuning::default(),
                 };
                 let input = brain.think(&senses, &mut rng).clamped();
                 seeker.body = physics::step(
@@ -631,7 +631,7 @@ mod tests {
                     physics::Stride::walk(SEEKER_SPEED),
                     &world,
                 );
-                can_catch(seeker.body, hider.body, &world)
+                can_catch(seeker.body, hider.body, &world, Tuning::default())
             });
             assert!(
                 caught_at.is_some(),
@@ -675,6 +675,7 @@ mod tests {
                 zone: Zone::EVERYWHERE,
                 vitals: None,
                 food: 0,
+                tuning: Tuning::default(),
             };
             let input = brain.think(&senses, &mut rng).clamped();
             seeker.body = physics::step(
@@ -683,7 +684,7 @@ mod tests {
                 physics::Stride::walk(SEEKER_SPEED),
                 &world,
             );
-            can_catch(seeker.body, hider.body, &world)
+            can_catch(seeker.body, hider.body, &world, Tuning::default())
         });
         assert!(
             caught_at.is_some(),
@@ -725,6 +726,7 @@ mod tests {
                 zone: Zone::EVERYWHERE,
                 vitals: None,
                 food: 0,
+                tuning: Tuning::default(),
             };
             let input = brain.think(&senses, &mut rng).clamped();
             let before = seeker.body.vy;
@@ -737,7 +739,7 @@ mod tests {
             if before <= 0.0 && seeker.body.vy > physics::launch_speed(JUMP_APEX) + 1.0 {
                 throws += 1;
             }
-            can_catch(seeker.body, hider.body, world)
+            can_catch(seeker.body, hider.body, world, Tuning::default())
         });
         (caught, throws)
     }
@@ -825,6 +827,7 @@ mod tests {
             zone: Zone::EVERYWHERE,
             vitals: None,
             food: 0,
+            tuning: Tuning::default(),
         };
         assert_eq!(brain.think(&senses, &mut Rng::new(1)).mv, Vec2::ZERO);
     }

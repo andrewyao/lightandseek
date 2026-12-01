@@ -119,6 +119,7 @@ fn config(humans: u8, bots: u8) -> LobbyConfig {
         hide_secs: 3,
         seek_secs: 30,
         mode: Mode::Classic,
+        ..LobbyConfig::default()
     }
 }
 
@@ -220,6 +221,34 @@ fn start_is_refused_under_two_players_or_missing_humans() {
     assert_eq!(refusals(&net.take(1)), [Refusal::BadConfig]);
     net.tick();
     assert_eq!(net.room.phase(), Phase::Lobby);
+}
+
+#[test]
+fn the_room_takes_a_balance_in_range_and_refuses_one_off_its_steps() {
+    let mut net = Net::new(1);
+    net.join(1, None);
+    for bad in [7, 105, -128] {
+        net.configure(
+            1,
+            LobbyConfig {
+                balance: bad,
+                ..config(1, 1)
+            },
+        );
+        assert_eq!(refusals(&net.take(1)), [Refusal::BadConfig], "{bad}");
+    }
+    let tilted = LobbyConfig {
+        balance: -35,
+        ..config(1, 1)
+    };
+    net.configure(1, tilted);
+    assert!(refusals(&net.take(1)).is_empty());
+    net.send(1, &ClientMsg::Start);
+    assert_eq!(
+        round(&mut net).tuning,
+        Tuning::new(-35),
+        "the round runs it"
+    );
 }
 
 /// Runs one human (standing still) against three bots until the first
@@ -1137,7 +1166,7 @@ fn open_spot(net: &mut Net) -> Vec2 {
     r.nav
         .reachable()
         .map(|i| r.nav.center(i))
-        .find(|&p| can_catch(at(p), at(p + Vec2::new(0.0, 1.0)), &r.world))
+        .find(|&p| can_catch(at(p), at(p + Vec2::new(0.0, 1.0)), &r.world, r.tuning))
         .expect("an open spot")
 }
 

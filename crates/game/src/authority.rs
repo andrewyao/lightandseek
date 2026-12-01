@@ -22,8 +22,9 @@ use crate::physics::{self, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
     DANGER_SECS, DRINK_SECS, Effect, FLASK_REFILL_SECS, FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS,
-    MAX_BOTS, MAX_FLASKS, MAX_FOOD, MAX_HUMANS, MAX_NAME, RESULTS_TICKS, TURN_SECS, Vitals,
-    WATER_SECS, Zone, can_catch, can_thaw, mobility, picks_up, secs, within_reach, zone_at,
+    MAX_BOTS, MAX_FLASKS, MAX_FOOD, MAX_HUMANS, MAX_NAME, RESULTS_TICKS, TURN_SECS, Tuning, Vitals,
+    WATER_SECS, Zone, can_catch, can_thaw, mobility, picks_up, secs, valid_balance, within_reach,
+    zone_at,
 };
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
@@ -82,6 +83,7 @@ struct Round {
     avatars: BTreeMap<PlayerId, Avatar>,
     /// Ticks the seek phase lasts, for the zone's schedule.
     seek: u32,
+    tuning: Tuning,
     /// Bit `i` is set while `world.food[i]` is ripe.
     food: u64,
     /// Bit `i` is set while `world.flasks[i]` is full.
@@ -551,6 +553,7 @@ impl Room {
             seeker,
             avatars,
             seek: secs(self.config.seek_secs.into()),
+            tuning: Tuning::new(self.config.balance),
             food,
             flasks,
         }));
@@ -759,7 +762,7 @@ impl Round {
             }
             let Some(by) = seekers
                 .iter()
-                .find(|k| can_catch(k.body, a.state.body, &self.world))
+                .find(|k| can_catch(k.body, a.state.body, &self.world, self.tuning))
             else {
                 continue;
             };
@@ -929,6 +932,7 @@ impl Round {
                         zone,
                         vitals: (a.state.role == Role::Hider).then_some(a.vitals),
                         food: self.food,
+                        tuning: self.tuning,
                     };
                     brain.think(&senses, rng).clamped()
                 }
@@ -936,7 +940,7 @@ impl Round {
             a.eating = input.eat;
             let s = &mut a.state;
             let vitals = (s.role == Role::Hider).then_some(a.vitals);
-            s.body = match mobility(self.clock.phase(), s.role, s.status, vitals) {
+            s.body = match mobility(self.clock.phase(), s.role, s.status, vitals, self.tuning) {
                 Some(speed) => physics::step(s.body, &input, speed, &self.world),
                 None => physics::fall(s.body, &self.world),
             };
@@ -958,6 +962,7 @@ fn valid(c: &LobbyConfig) -> bool {
         && c.bots <= MAX_BOTS
         && c.hide_secs >= 1
         && c.seek_secs >= 1
+        && valid_balance(c.balance)
 }
 
 fn clean_name(raw: &str, id: PlayerId) -> String {

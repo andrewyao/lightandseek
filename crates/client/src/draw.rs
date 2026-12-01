@@ -374,6 +374,15 @@ impl Scene {
         self
     }
 
+    /// Stretches every seeker's catch wedge to `catch_dist`, the round's
+    /// real reach under the lobby's balance.
+    pub fn with_reach(mut self, catch_dist: f32) -> Scene {
+        for w in self.wedges.iter_mut().filter(|w| w.color == WEDGE) {
+            w.radius = catch_dist;
+        }
+        self
+    }
+
     pub fn draw(&self) -> SceneDraw<'_> {
         SceneDraw {
             instances: &self.instances,
@@ -668,6 +677,17 @@ mod tests {
         assert_eq!(s.figures[0].color, ICE);
         assert_eq!(s.figures[1].color, SEEKER);
         assert!(s.wedges.is_empty());
+    }
+
+    #[test]
+    fn the_catch_wedge_reaches_as_far_as_the_balance_lets_seekers_catch() {
+        let world = World::open(SceneKind::Park);
+        let seeker = avatar(1, Role::Seeker, Status::Active, Vec2::ZERO);
+        let s = scene(&world, &[seeker], None, &Gaits::default()).with_reach(2.4);
+        let radii: Vec<f32> = s.wedges.iter().map(|w| w.radius).collect();
+        let rings = s.wedges.iter().filter(|w| w.color != WEDGE).count();
+        assert_eq!(radii.iter().filter(|&&r| r == 2.4).count(), 1, "{radii:?}");
+        assert_eq!(rings + 1, s.wedges.len(), "pad rings keep their size");
     }
 
     #[test]

@@ -173,6 +173,9 @@ pub struct LobbyConfig {
     pub hide_secs: u8,
     pub seek_secs: u16,
     pub mode: Mode,
+    /// Who the round's numbers favour, -100 (hiders) to 100 (seekers) in
+    /// steps of 5. `rules::Tuning::new` turns it into speeds and reach.
+    pub balance: i8,
 }
 
 impl Default for LobbyConfig {
@@ -185,6 +188,7 @@ impl Default for LobbyConfig {
             hide_secs: 15,
             seek_secs: 180,
             mode: Mode::Classic,
+            balance: 0,
         }
     }
 }

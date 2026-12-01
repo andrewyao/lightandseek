@@ -379,6 +379,25 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
             <div class="controls" data-testid="host-controls">
                 <Stepper label="Humans" testid="humans" count=Count::Humans config send/>
                 <Stepper label="Bots" testid="bots" count=Count::Bots config send/>
+                <label class="row balance">
+                    <span class="label">"Hiders ← Balance → Seekers"</span>
+                    <input
+                        type="range"
+                        min="-100"
+                        max="100"
+                        step="5"
+                        data-testid="balance"
+                        prop:value=move || config.get().balance.to_string()
+                        on:input=move |e| {
+                            if let Ok(v) = event_target_value(&e).parse::<f64>() {
+                                send.run(ui::balanced(config.get(), v));
+                            }
+                        }
+                    />
+                    <output data-testid="balance-value">
+                        {move || ui::balance_label(config.get().balance)}
+                    </output>
+                </label>
                 <div class="row">
                     <span class="label">"Scene"</span>
                     {SCENES
@@ -481,13 +500,14 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
         view! {
             <p class="readonly" data-testid="config">
                 {format!(
-                    "{} · {} humans, {} bots · {} · hide {} s, seek {} s · seed {seed}",
+                    "{} · {} humans, {} bots · {} · hide {} s, seek {} s · balance {} · seed {seed}",
                     ui::mode_name(c.mode),
                     c.humans,
                     c.bots,
                     scene_name(c.scene),
                     c.hide_secs,
                     c.seek_secs,
+                    ui::balance_label(c.balance),
                 )}
             </p>
             <p class="note">"Waiting for the host to start."</p>

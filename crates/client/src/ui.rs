@@ -1,7 +1,7 @@
 //! What the chrome shows, as plain values derived from a `ViewState`: the
 //! screen, the camera mode, the HUD, and the lobby rules.
 
-use game::rules::{HUNGRY, MAX_BOTS, MAX_HUMANS, TICK_HZ, within_reach};
+use game::rules::{BALANCE_STEP, HUNGRY, MAX_BALANCE, MAX_BOTS, MAX_HUMANS, TICK_HZ, within_reach};
 use game::{
     AvatarView, Cause, Control, Dish, Link, LobbyConfig, Member, Mode, Phase, PlayerId, Potion,
     Refusal, Role, Status, ViewState,
@@ -310,6 +310,27 @@ pub fn stepped(config: LobbyConfig, count: Count, up: bool) -> Option<LobbyConfi
     (next.humans >= 1 && next.humans + next.bots >= 2).then_some(next)
 }
 
+/// `config` with the balance slider at `value`, snapped to its steps and
+/// clamped to its range.
+pub fn balanced(config: LobbyConfig, value: f64) -> LobbyConfig {
+    let step = f64::from(BALANCE_STEP);
+    let max = f64::from(MAX_BALANCE);
+    let snapped = ((value / step).round() * step).clamp(-max, max);
+    LobbyConfig {
+        balance: snapped as i8,
+        ..config
+    }
+}
+
+/// Which side the balance favours, and by how much of its full swing.
+pub fn balance_label(balance: i8) -> String {
+    match balance {
+        0 => "Even".into(),
+        b if b > 0 => format!("Seekers +{b}%"),
+        b => format!("Hiders +{}%", b.unsigned_abs()),
+    }
+}
+
 /// Humans connected now.
 pub fn humans_here(roster: &[Member]) -> u8 {
     let n = roster
@@ -411,6 +432,7 @@ mod tests {
             flasks: Vec::new(),
             vitals: None,
             danger: false,
+            tuning: game::rules::Tuning::default(),
         }
     }
 
@@ -651,6 +673,19 @@ mod tests {
         assert_eq!(stepped(c(MAX_HUMANS, 0), Count::Humans, true), None);
         assert_eq!(stepped(c(1, MAX_BOTS), Count::Bots, true), None);
         assert_eq!(stepped(c(2, 0), Count::Bots, false), None);
+    }
+
+    #[test]
+    fn the_balance_slider_snaps_to_fives_and_names_the_favoured_side() {
+        let c = LobbyConfig::default();
+        assert_eq!(balanced(c, 32.0).balance, 30);
+        assert_eq!(balanced(c, -33.0).balance, -35);
+        assert_eq!(balanced(c, 400.0).balance, 100);
+        assert_eq!(balanced(c, -1e9).balance, -100);
+        assert_eq!(balanced(c, f64::NAN).balance, 0, "a junk value is even");
+        assert_eq!(balance_label(0), "Even");
+        assert_eq!(balance_label(30), "Seekers +30%");
+        assert_eq!(balance_label(-100), "Hiders +100%");
     }
 
     #[test]

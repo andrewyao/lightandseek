@@ -1,5 +1,5 @@
 use game::geom::{facing, yaw_toward};
-use game::rules::can_catch;
+use game::rules::{Tuning, can_catch};
 use game::{Aabb2, Body, Footprint, SceneKind, Solid, Vec2, Vec3, World};
 
 #[test]
@@ -88,7 +88,7 @@ fn at(pos: Vec2, y: f32) -> Body {
 /// it and `up` above.
 fn case(dist: f32, deg: f32, up: f32, world: &World) -> bool {
     let hider = at(facing(deg.to_radians()) * dist, up);
-    can_catch(Body::default(), hider, world)
+    can_catch(Body::default(), hider, world, Tuning::default())
 }
 
 #[test]
@@ -152,6 +152,9 @@ fn facing_survives_unwrapped_yaw() {
             yaw,
             ..Body::default()
         };
-        assert!(can_catch(seeker, at(hider, 0.0), &open), "{turns} turns");
+        assert!(
+            can_catch(seeker, at(hider, 0.0), &open, Tuning::default()),
+            "{turns} turns"
+        );
     }
 }

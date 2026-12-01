@@ -11,10 +11,12 @@ pub const TICK_HZ: u32 = 20;
 /// Seconds per tick. Every step in the game is exactly this long.
 pub const DT: f32 = 1.0 / TICK_HZ as f32;
 
+/// Speeds at even balance. Rules read `Tuning`.
 pub const HIDER_SPEED: f32 = 4.0;
 pub const SEEKER_SPEED: f32 = HIDER_SPEED * 1.1;
 
-/// Horizontal centre-to-centre distance, strictly less than.
+/// Horizontal centre-to-centre distance, strictly less than, at even
+/// balance. Rules read `Tuning::catch_dist`.
 pub const CATCH_DIST: f32 = 2.0;
 /// The hider must be within this many radians of the seeker's yaw.
 pub const CATCH_HALF_ANGLE: f32 = std::f32::consts::PI / 6.0;
@@ -32,24 +34,71 @@ pub const MAX_HUMANS: u8 = 8;
 pub const MAX_BOTS: u8 = 8;
 pub const MAX_NAME: usize = 24;
 
-pub fn speed(role: Role) -> f32 {
-    match role {
-        Role::Seeker => SEEKER_SPEED,
-        Role::Hider => HIDER_SPEED,
+/// The lobby's balance runs from -`MAX_BALANCE` (favour the hiders) to
+/// `MAX_BALANCE` (favour the seekers) in steps of `BALANCE_STEP`.
+pub const MAX_BALANCE: i8 = 100;
+pub const BALANCE_STEP: i8 = 5;
+
+/// What full balance does to each seeker number, as a share of it: at
+/// balance `b` the number is multiplied by `1 + swing * b / MAX_BALANCE`.
+/// Hider numbers do not move. Retune the game here.
+pub const SEEKER_SPEED_SWING: f32 = 0.15;
+pub const CATCH_DIST_SWING: f32 = 0.25;
+
+/// The speeds and catch reach of one round, from the lobby's balance. The
+/// room, the bots, and prediction all read these, never the constants.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Tuning {
+    pub seeker_speed: f32,
+    pub hider_speed: f32,
+    /// Horizontal centre-to-centre distance a seeker catches at, strictly
+    /// less than.
+    pub catch_dist: f32,
+}
+
+impl Tuning {
+    pub fn new(balance: i8) -> Tuning {
+        let b = f32::from(balance.clamp(-MAX_BALANCE, MAX_BALANCE)) / f32::from(MAX_BALANCE);
+        let swung = |base: f32, swing: f32| base * (1.0 + swing * b);
+        Tuning {
+            seeker_speed: swung(SEEKER_SPEED, SEEKER_SPEED_SWING),
+            hider_speed: HIDER_SPEED,
+            catch_dist: swung(CATCH_DIST, CATCH_DIST_SWING),
+        }
     }
+
+    pub fn speed(self, role: Role) -> f32 {
+        match role {
+            Role::Seeker => self.seeker_speed,
+            Role::Hider => self.hider_speed,
+        }
+    }
+}
+
+impl Default for Tuning {
+    fn default() -> Tuning {
+        Tuning::new(0)
+    }
+}
+
+/// Whether the lobby may set `balance`.
+pub fn valid_balance(balance: i8) -> bool {
+    (-MAX_BALANCE..=MAX_BALANCE).contains(&balance) && balance % BALANCE_STEP == 0
 }
 
 pub fn secs(s: u32) -> u32 {
     s * TICK_HZ
 }
 
-/// How an avatar may move in `phase`, or `None` while it is frozen. A
-/// hider's `vitals` slow it when its food is low and carry its potion.
+/// How an avatar may move in `phase` under `tuning`, or `None` while it is
+/// held still. A hider's `vitals` slow it when its food is low and carry its
+/// potion.
 pub fn mobility(
     phase: Phase,
     role: Role,
     status: Status,
     vitals: Option<Vitals>,
+    tuning: Tuning,
 ) -> Option<Stride> {
     if status != Status::Active {
         return None;
@@ -64,7 +113,7 @@ pub fn mobility(
     let pace = vitals.map_or(1.0, |v| pace(v.food));
     let potion = vitals.and_then(|v| v.effect).map(|e| e.potion);
     Some(Stride {
-        speed: speed(role)
+        speed: tuning.speed(role)
             * pace
             * if potion == Some(Potion::Swift) {
                 SWIFT_PACE
@@ -295,11 +344,12 @@ pub fn can_thaw(rescuer: Body, frozen: Body) -> bool {
     rescuer.pos.distance(frozen.pos) < THAW_DIST && (rescuer.y - frozen.y).abs() < CATCH_HEIGHT
 }
 
-/// Close enough across and up, facing the hider, and in sight.
-pub fn can_catch(seeker: Body, hider: Body, world: &World) -> bool {
+/// Within `tuning`'s reach across, close enough up, facing the hider, and
+/// in sight.
+pub fn can_catch(seeker: Body, hider: Body, world: &World, tuning: Tuning) -> bool {
     let to = hider.pos - seeker.pos;
     let dist = to.length();
-    dist < CATCH_DIST
+    dist < tuning.catch_dist
         && (hider.y - seeker.y).abs() < CATCH_HEIGHT
         && (dist == 0.0 || facing(seeker.yaw).dot(to) >= dist * CATCH_HALF_ANGLE.cos())
         && in_sight(seeker, hider, world)
@@ -380,7 +430,7 @@ mod tests {
                 food,
                 ..Vitals::FULL
             };
-            mobility(seek, Role::Hider, status, Some(v)).map(|s| s.speed)
+            mobility(seek, Role::Hider, status, Some(v), Tuning::default()).map(|s| s.speed)
         };
         assert_eq!(hider(Status::Active, 1.0), Some(HIDER_SPEED));
         assert_eq!(hider(Status::Active, HUNGRY), Some(HIDER_SPEED));
@@ -392,7 +442,7 @@ mod tests {
         assert_eq!(hider(Status::Caught, 1.0), None);
         assert_eq!(hider(Status::Died(crate::model::Cause::Thirst), 1.0), None);
         assert_eq!(
-            mobility(seek, Role::Seeker, Status::Active, None),
+            mobility(seek, Role::Seeker, Status::Active, None, Tuning::default()),
             Some(Stride::walk(SEEKER_SPEED))
         );
     }
@@ -405,7 +455,14 @@ mod tests {
                 effect: Some(Effect { potion, left: 10 }),
                 ..Vitals::FULL
             };
-            mobility(seek, Role::Hider, Status::Active, Some(v)).expect("moves")
+            mobility(
+                seek,
+                Role::Hider,
+                Status::Active,
+                Some(v),
+                Tuning::default(),
+            )
+            .expect("moves")
         };
         let plain = Stride::walk(HIDER_SPEED);
         assert_eq!(on(Potion::Swift).speed, HIDER_SPEED * SWIFT_PACE);
@@ -413,5 +470,53 @@ mod tests {
         assert_eq!(on(Potion::Leap).jump, JUMP_APEX * LEAP_HEIGHT);
         assert_eq!(on(Potion::Leap).speed, plain.speed);
         assert_eq!(on(Potion::Veil), plain);
+    }
+
+    #[test]
+    fn balance_swings_seeker_speed_and_reach_and_leaves_hiders_alone() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        let even = Tuning::new(0);
+        assert_eq!(even, Tuning::default());
+        assert_eq!(
+            (even.seeker_speed, even.hider_speed, even.catch_dist),
+            (SEEKER_SPEED, HIDER_SPEED, CATCH_DIST)
+        );
+        let seekers = Tuning::new(100);
+        assert!(close(seekers.seeker_speed, SEEKER_SPEED * 1.15));
+        assert!(close(seekers.catch_dist, CATCH_DIST * 1.25));
+        let hiders = Tuning::new(-100);
+        assert!(close(hiders.seeker_speed, SEEKER_SPEED * 0.85));
+        assert!(close(hiders.catch_dist, CATCH_DIST * 0.75));
+        let half = Tuning::new(50);
+        assert!(close(half.catch_dist, CATCH_DIST * 1.125), "linear");
+        for t in [seekers, hiders, half] {
+            assert_eq!(t.hider_speed, HIDER_SPEED);
+        }
+
+        let seek = Phase::Seeking { until: Tick(9) };
+        let stride = |role, t| mobility(seek, role, Status::Active, None, t).map(|s| s.speed);
+        assert_eq!(stride(Role::Seeker, seekers), Some(seekers.seeker_speed));
+        assert_eq!(stride(Role::Hider, seekers), Some(HIDER_SPEED));
+
+        let reach = |t: Tuning| {
+            let world = World::open(crate::model::SceneKind::Park);
+            let at = |x: f32| Body {
+                pos: Vec2::new(0.0, x),
+                ..Body::default()
+            };
+            can_catch(at(0.0), at(2.2), &world, t)
+        };
+        assert!(reach(seekers), "a seeker-favoured catch reaches farther");
+        assert!(!reach(even));
+    }
+
+    #[test]
+    fn the_lobby_may_only_set_balance_in_steps_of_five_up_to_a_hundred() {
+        for ok in [-100, -5, 0, 5, 30, 100] {
+            assert!(valid_balance(ok), "{ok}");
+        }
+        for bad in [-127, -105, -101, 1, 7, 101, 105, 127] {
+            assert!(!valid_balance(bad), "{bad}");
+        }
     }
 }

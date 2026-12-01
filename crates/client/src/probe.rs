@@ -20,6 +20,8 @@ pub struct Probe {
     pub status: Option<String>,
     pub host: Option<u32>,
     pub seeker: Option<u32>,
+    /// The lobby's balance, -100 (hiders) to 100 (seekers).
+    pub balance: i8,
     pub roster: Vec<Member>,
     pub avatars: Vec<Avatar>,
     pub world: Option<World>,
@@ -99,6 +101,7 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
         status: None,
         host: None,
         seeker: None,
+        balance: 0,
         roster: Vec::new(),
         avatars: Vec::new(),
         world: None,
@@ -133,6 +136,7 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
     p.status = v.me.map(|m| name(m.status));
     p.host = v.host.map(|h| h.0);
     p.seeker = v.seeker.map(|s| s.0);
+    p.balance = v.config.balance;
     p.roster = v
         .roster
         .iter()
@@ -229,6 +233,7 @@ mod tests {
             humans: 1,
             bots: 1,
             scene: Some(SceneKind::City),
+            balance: 25,
             ..LobbyConfig::default()
         };
         deliver(
@@ -255,6 +260,7 @@ mod tests {
         assert_eq!(me["me"], true);
         assert_eq!(json["role"], me["role"]);
         assert_eq!(json["status"], "Active");
+        assert_eq!(json["balance"], 25);
         let world = room.world().unwrap();
         assert_eq!(
             json["ripe_food"].as_array().unwrap().len(),
