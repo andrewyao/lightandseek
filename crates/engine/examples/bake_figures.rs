@@ -2,13 +2,15 @@
 //! `engine::figure` reads.
 //!
 //! cargo run -p engine --example bake_figures -- \
-//!     UAL1_Standard.glb UAL1_Standard_RM.glb man.glb woman.glb \
-//!     crates/engine/assets/figures.bin
+//!     UAL1_Standard.glb UAL1_Standard_RM.glb Elf_Male.glb Elf_Female.glb \
+//!     crates/engine/assets/elves.bin
 //!
 //! The Quaternius Universal Animation Library supplies the clips: the
 //! in-place file the poses, the root-motion (`_RM`) file how far each loop
-//! travels. Each character file after them supplies a textured mesh rigged
-//! to the same 65 joints. Everything is scaled to `AVATAR_HEIGHT`, joints
+//! travels. Each character file after them, from the Fantasy Races kit,
+//! supplies a body, hair, and eyes rigged to the same 65 joints. They become
+//! one mesh over one texture atlas, whose alpha marks what takes the
+//! player's colour: the underwear and the hair. Everything is scaled to `AVATAR_HEIGHT`, joints
 //! are ordered parent before child, and each clip is sampled at `RATE` with
 //! every locomotion loop starting where the left foot is furthest forward.
 //! See `figure.rs` for the byte layout.
@@ -45,7 +47,12 @@ fn main() -> Result<()> {
     let root_motion = Gltf::from_slice(&std::fs::read(root_motion)?)?;
 
     let rig = Rig::read(&in_place)?;
-    let scale = engine::AVATAR_HEIGHT / height(&read_mesh(&in_place, &rig)?.0);
+    let mannequin = in_place
+        .nodes()
+        .find(|n| n.mesh().is_some() && n.skin().is_some())
+        .ok_or("no skinned mesh")?;
+    let scale =
+        engine::AVATAR_HEIGHT / height(&read_mesh(&in_place, &rig, &[(mannequin, WHOLE)])?.0);
     let mut clips = Vec::new();
     for name in CLIPS {
         let mut clip = rig.sample(&in_place, name)?;
@@ -77,12 +84,11 @@ fn main() -> Result<()> {
         if own.names != rig.names || own.parents != rig.parents {
             return Err(format!("{} is not rigged like the clips", path.display()).into());
         }
-        let mesh = read_mesh(&doc, &own)?;
+        let (mesh, image) = read_character(&doc, &own)?;
         let own_scale = engine::AVATAR_HEIGHT / height(&mesh.0);
         // Hips higher or lower than the clips' take longer or shorter strides.
         let stride =
             own.rest[pelvis].1.length() * own_scale / (rig.rest[pelvis].1.length() * scale);
-        let image = albedo(&doc)?;
         println!(
             "{}: {} vertices, {} triangles, {} byte texture, stride x{stride:.3}",
             path.display(),
@@ -105,17 +111,106 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-const USAGE: &str =
-    "usage: bake_figures <UAL1_Standard.glb> <UAL1_Standard_RM.glb> <character.glb>... <out.bin>";
+const USAGE: &str = "usage: bake_figures <UAL1_Standard.glb> <UAL1_Standard_RM.glb> <Elf_Male.glb> <Elf_Female.glb> <out.bin>";
 
 /// The top of the bind pose.
 fn height(verts: &[Vertex]) -> f32 {
     verts.iter().map(|v| v.pos.y).fold(f32::MIN, f32::max)
 }
 
-/// The PNG bytes of a character's base colour texture, as stored.
-fn albedo(doc: &Gltf) -> Result<Vec<u8>> {
-    let image = doc.images().next().ok_or("no texture")?;
+/// The atlas's side in texels.
+const ATLAS: u32 = 1024;
+
+/// Linear luminance every dyed region is scaled to, so the shader turns a
+/// dyed texel into the player's colour at `luma / DYE_LUMA`. It matches
+/// `DYE_LUMA` in `shader.wgsl`.
+const DYE_LUMA: f32 = 0.05;
+
+/// A rectangle of the atlas, in texels.
+#[derive(Copy, Clone)]
+struct Region {
+    at: [u32; 2],
+    size: [u32; 2],
+}
+
+/// The whole of a texture, for a mesh drawn over it as it is.
+const WHOLE: Region = Region {
+    at: [0, 0],
+    size: [ATLAS, ATLAS],
+};
+
+#[derive(Copy, Clone, PartialEq)]
+enum Dye {
+    /// Keeps its own colour.
+    None,
+    /// The dark brown underwear on a body texture.
+    Underwear,
+    /// All of it.
+    Whole,
+}
+
+/// The parts of a Fantasy Races character, found by the end of their mesh
+/// node's name, and where each goes in the atlas. Anything else, such as
+/// the horns, is left out.
+const PARTS: [(&str, Region, Dye); 3] = [
+    (
+        "_Body",
+        Region {
+            at: [0, 0],
+            size: [ATLAS, ATLAS * 3 / 4],
+        },
+        Dye::Underwear,
+    ),
+    (
+        "_Hair",
+        Region {
+            at: [0, ATLAS * 3 / 4],
+            size: [ATLAS / 2, ATLAS / 4],
+        },
+        Dye::Whole,
+    ),
+    (
+        "_Eyes",
+        Region {
+            at: [ATLAS / 2, ATLAS * 3 / 4],
+            size: [ATLAS / 4, ATLAS / 4],
+        },
+        Dye::None,
+    ),
+];
+
+/// A character's parts as one mesh over one atlas, and the atlas as PNG.
+fn read_character(doc: &Gltf, rig: &Rig) -> Result<(Mesh, Vec<u8>)> {
+    let mut atlas = Rgba {
+        width: ATLAS,
+        height: ATLAS,
+        pixels: vec![0; (ATLAS * ATLAS * 4) as usize],
+    };
+    let mut parts = Vec::new();
+    for (suffix, region, dye) in PARTS {
+        let node = doc
+            .nodes()
+            .find(|n| n.skin().is_some() && n.name().is_some_and(|m| m.ends_with(suffix)))
+            .ok_or_else(|| format!("no mesh named *{suffix}"))?;
+        let mesh = node.mesh().ok_or("a part with no mesh")?;
+        let prim = mesh.primitives().next().ok_or("a part with no primitive")?;
+        let texture = prim
+            .material()
+            .pbr_metallic_roughness()
+            .base_color_texture()
+            .ok_or_else(|| format!("*{suffix} has no base colour texture"))?
+            .texture()
+            .source();
+        let mut part = resample(&decode_png(embedded(doc, texture)?)?, region.size);
+        mark_dye(&mut part, dye);
+        atlas.paste(&part, region.at);
+        parts.push((node, region));
+    }
+    Ok((read_mesh(doc, rig, &parts)?, atlas.png()?))
+}
+
+/// The bytes of an image stored in the GLB's binary chunk.
+fn embedded<'a>(doc: &'a Gltf, image: gltf::Image<'_>) -> Result<&'a [u8]> {
     let gltf::image::Source::View { view, mime_type } = image.source() else {
         return Err("the texture is not embedded".into());
     };
@@ -123,16 +218,195 @@ fn albedo(doc: &Gltf) -> Result<Vec<u8>> {
         return Err(format!("a {mime_type} texture, not PNG").into());
     }
     let bin = doc.blob.as_deref().ok_or("no binary chunk")?;
-    let bytes = bin
+    Ok(bin
         .get(view.offset()..view.offset() + view.length())
-        .ok_or("texture out of range")?;
-    Ok(bytes.to_vec())
+        .ok_or("texture out of range")?)
+}
+
+/// An sRGB image, four bytes a texel.
+struct Rgba {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+impl Rgba {
+    fn texel(&self, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * self.width + x) * 4) as usize;
+        [
+            self.pixels[i],
+            self.pixels[i + 1],
+            self.pixels[i + 2],
+            self.pixels[i + 3],
+        ]
+    }
+
+    fn paste(&mut self, part: &Rgba, at: [u32; 2]) {
+        for y in 0..part.height {
+            let from = (y * part.width * 4) as usize;
+            let to = (((at[1] + y) * self.width + at[0]) * 4) as usize;
+            let row = (part.width * 4) as usize;
+            self.pixels[to..to + row].copy_from_slice(&part.pixels[from..from + row]);
+        }
+    }
+
+    fn png(&self) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, self.width, self.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::High);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&self.pixels)?;
+        writer.finish()?;
+        Ok(out)
+    }
+}
+
+fn decode_png(bytes: &[u8]) -> Result<Rgba> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info()?;
+    let mut buf = vec![0; reader.output_buffer_size().ok_or("an image too large")?];
+    let info = reader.next_frame(&mut buf)?;
+    let texels = (info.width * info.height) as usize;
+    let pixels = match info.color_type {
+        png::ColorType::Rgba => buf[..texels * 4].to_vec(),
+        png::ColorType::Rgb => buf[..texels * 3]
+            .chunks_exact(3)
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect(),
+        png::ColorType::Grayscale => buf[..texels].iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf[..texels * 2]
+            .chunks_exact(2)
+            .flat_map(|c| [c[0], c[0], c[0], c[1]])
+            .collect(),
+        other => return Err(format!("a {other:?} texture").into()),
+    };
+    Ok(Rgba {
+        width: info.width,
+        height: info.height,
+        pixels,
+    })
+}
+
+/// `image` scaled to `size`, each texel the average of the area it covers.
+fn resample(image: &Rgba, size: [u32; 2]) -> Rgba {
+    // One axis at a time: each output texel weighs the input texels its
+    // span overlaps by how much of them it covers.
+    fn axis(from: u32, to: u32) -> Vec<Vec<(u32, f32)>> {
+        let step = from as f32 / to as f32;
+        (0..to)
+            .map(|o| {
+                let (a, b) = (o as f32 * step, (o + 1) as f32 * step);
+                (a.floor() as u32..(b.ceil() as u32).min(from))
+                    .map(|i| {
+                        let cover = (b.min(i as f32 + 1.0) - a.max(i as f32)) / step;
+                        (i, cover)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+    let (xs, ys) = (axis(image.width, size[0]), axis(image.height, size[1]));
+    let mut pixels = Vec::with_capacity((size[0] * size[1] * 4) as usize);
+    for row in &ys {
+        for col in &xs {
+            let mut sum = [0.0f32; 4];
+            for &(y, wy) in row {
+                for &(x, wx) in col {
+                    let t = image.texel(x, y);
+                    for c in 0..4 {
+                        sum[c] += f32::from(t[c]) * wx * wy;
+                    }
+                }
+            }
+            pixels.extend(sum.map(|s| s.round().clamp(0.0, 255.0) as u8));
+        }
+    }
+    Rgba {
+        width: size[0],
+        height: size[1],
+        pixels,
+    }
+}
+
+fn linear(c: u8) -> f32 {
+    let c = f32::from(c) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn srgb(c: f32) -> u8 {
+    let c = c.clamp(0.0, 1.0);
+    let s = if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round() as u8
+}
+
+fn luma(t: [u8; 4]) -> f32 {
+    0.2126 * linear(t[0]) + 0.7152 * linear(t[1]) + 0.0722 * linear(t[2])
+}
+
+/// Whether a body texel is the underwear's dark brown rather than skin:
+/// darker than any skin, and still a warm brown rather than a shadow.
+fn underwear(t: [u8; 4]) -> bool {
+    let [r, g, b, _] = t.map(f32::from);
+    let hi = r.max(g).max(b);
+    let lo = r.min(g).min(b);
+    let saturation = (hi - lo) / hi.max(1.0);
+    hi < 120.0 && saturation > 0.5 && r >= g && g >= b
+}
+
+/// Sets alpha to 255 where `dye` takes the player's colour and 0 elsewhere,
+/// and scales the dyed texels so their mean luminance is `DYE_LUMA`.
+fn mark_dye(image: &mut Rgba, dye: Dye) {
+    let mut dyed = Vec::new();
+    for (i, t) in image.pixels.chunks_exact_mut(4).enumerate() {
+        let texel = [t[0], t[1], t[2], t[3]];
+        let on = match dye {
+            Dye::None => false,
+            Dye::Underwear => underwear(texel),
+            Dye::Whole => true,
+        };
+        t[3] = if on { 255 } else { 0 };
+        if on {
+            dyed.push(i);
+        }
+    }
+    if dyed.is_empty() {
+        return;
+    }
+    let texel = |p: &[u8], i: usize| [p[i * 4], p[i * 4 + 1], p[i * 4 + 2], p[i * 4 + 3]];
+    let mean = dyed
+        .iter()
+        .map(|&i| luma(texel(&image.pixels, i)))
+        .sum::<f32>()
+        / dyed.len() as f32;
+    let k = DYE_LUMA / mean.max(1e-4);
+    for &i in &dyed {
+        for c in 0..3 {
+            let v = &mut image.pixels[i * 4 + c];
+            *v = srgb(linear(*v) * k);
+        }
+    }
+    println!(
+        "  dyed {} of {} texels, mean luminance {mean:.3}",
+        dyed.len(),
+        image.pixels.len() / 4
+    );
 }
 
 /// One character: its own rest pose and bind, mesh, and texture.
 struct Body {
     rig: Rig,
-    mesh: (Vec<Vertex>, Vec<u16>),
+    mesh: Mesh,
     scale: f32,
     stride: f32,
     image: Vec<u8>,
@@ -416,6 +690,9 @@ impl Clip {
     }
 }
 
+/// Welded vertices and their triangles.
+type Mesh = (Vec<Vertex>, Vec<u16>);
+
 struct Vertex {
     pos: Vec3,
     normal: Vec3,
@@ -424,68 +701,74 @@ struct Vertex {
     weights: [u8; 4],
 }
 
-/// Every vertex of the skinned mesh, welded, and its triangles.
-fn read_mesh(doc: &Gltf, rig: &Rig) -> Result<(Vec<Vertex>, Vec<u16>)> {
-    let node = doc
-        .nodes()
-        .find(|n| n.mesh().is_some() && n.skin().is_some())
-        .ok_or("no skinned mesh")?;
-    let mesh = node.mesh().ok_or("no mesh")?;
+/// Every vertex of the skinned meshes `parts` names, welded, and their
+/// triangles, each part's texture coordinates moved into its atlas region.
+fn read_mesh(doc: &Gltf, rig: &Rig, parts: &[(Node<'_>, Region)]) -> Result<Mesh> {
     let mut verts = Vec::new();
     let mut indices = Vec::new();
     let mut seen: BTreeMap<Vec<u8>, u16> = BTreeMap::new();
-    for prim in mesh.primitives() {
-        let reader = prim.reader(|b| blob(doc, b));
-        let pos: Vec<[f32; 3]> = reader.read_positions().ok_or("no positions")?.collect();
-        let nrm: Vec<[f32; 3]> = reader.read_normals().ok_or("no normals")?.collect();
-        let uvs: Vec<[f32; 2]> = match reader.read_tex_coords(0) {
-            Some(t) => t.into_f32().collect(),
-            None => vec![[0.0; 2]; pos.len()],
-        };
-        if uvs.iter().flatten().any(|c| !(0.0..=1.0).contains(c)) {
-            return Err("texture coordinates outside [0, 1]".into());
-        }
-        let jts: Vec<[u16; 4]> = reader
-            .read_joints(0)
-            .ok_or("no joints")?
-            .into_u16()
-            .collect();
-        let wts: Vec<[f32; 4]> = reader
-            .read_weights(0)
-            .ok_or("no weights")?
-            .into_f32()
-            .collect();
-        let mut local = Vec::with_capacity(pos.len());
-        for i in 0..pos.len() {
-            let mut joints = [0u8; 4];
-            for (o, &s) in joints.iter_mut().zip(&jts[i]) {
-                let j = *rig
-                    .from_skin
-                    .get(usize::from(s))
-                    .ok_or("joint index out of range")?;
-                *o = u8::try_from(j)?;
+    for (node, region) in parts {
+        let mesh = node.mesh().ok_or("no mesh")?;
+        for prim in mesh.primitives() {
+            let reader = prim.reader(|b| blob(doc, b));
+            let pos: Vec<[f32; 3]> = reader.read_positions().ok_or("no positions")?.collect();
+            let nrm: Vec<[f32; 3]> = reader.read_normals().ok_or("no normals")?.collect();
+            let uvs: Vec<[f32; 2]> = match reader.read_tex_coords(0) {
+                Some(t) => t.into_f32().collect(),
+                None => vec![[0.0; 2]; pos.len()],
+            };
+            if uvs.iter().flatten().any(|c| !(0.0..=1.0).contains(c)) {
+                return Err("texture coordinates outside [0, 1]".into());
             }
-            let v = Vertex {
-                pos: Vec3::from_array(pos[i]),
-                normal: Vec3::from_array(nrm[i]).normalize_or(Vec3::Y),
-                joints,
-                uv: uvs[i],
-                weights: quantise_weights(wts[i])?,
+            let place = |[u, v]: [f32; 2]| {
+                let s = ATLAS as f32;
+                [
+                    (region.at[0] as f32 + u * region.size[0] as f32) / s,
+                    (region.at[1] as f32 + v * region.size[1] as f32) / s,
+                ]
             };
-            let key = vertex_bytes(&v, 1.0);
-            let at = match seen.get(&key) {
-                Some(&at) => at,
-                None => {
-                    let at = u16::try_from(verts.len())?;
-                    seen.insert(key, at);
-                    verts.push(v);
-                    at
+            let jts: Vec<[u16; 4]> = reader
+                .read_joints(0)
+                .ok_or("no joints")?
+                .into_u16()
+                .collect();
+            let wts: Vec<[f32; 4]> = reader
+                .read_weights(0)
+                .ok_or("no weights")?
+                .into_f32()
+                .collect();
+            let mut local = Vec::with_capacity(pos.len());
+            for i in 0..pos.len() {
+                let mut joints = [0u8; 4];
+                for (o, &s) in joints.iter_mut().zip(&jts[i]) {
+                    let j = *rig
+                        .from_skin
+                        .get(usize::from(s))
+                        .ok_or("joint index out of range")?;
+                    *o = u8::try_from(j)?;
                 }
-            };
-            local.push(at);
-        }
-        for i in reader.read_indices().ok_or("no indices")?.into_u32() {
-            indices.push(*local.get(i as usize).ok_or("index out of range")?);
+                let v = Vertex {
+                    pos: Vec3::from_array(pos[i]),
+                    normal: Vec3::from_array(nrm[i]).normalize_or(Vec3::Y),
+                    joints,
+                    uv: place(uvs[i]),
+                    weights: quantise_weights(wts[i])?,
+                };
+                let key = vertex_bytes(&v, 1.0);
+                let at = match seen.get(&key) {
+                    Some(&at) => at,
+                    None => {
+                        let at = u16::try_from(verts.len())?;
+                        seen.insert(key, at);
+                        verts.push(v);
+                        at
+                    }
+                };
+                local.push(at);
+            }
+            for i in reader.read_indices().ok_or("no indices")?.into_u32() {
+                indices.push(*local.get(i as usize).ok_or("index out of range")?);
+            }
         }
     }
     Ok((verts, indices))
@@ -530,7 +813,7 @@ fn blob<'a>(doc: &'a Gltf, b: gltf::Buffer<'_>) -> Option<&'a [u8]> {
 fn write(rig: &Rig, scale: f32, clips: &[(&str, Clip, f32)], bodies: &[Body]) -> Result<Vec<u8>> {
     let mut b = Vec::new();
     b.extend(b"LSFG");
-    b.extend(1u32.to_le_bytes());
+    b.extend(2u32.to_le_bytes());
     b.extend(u16::try_from(rig.names.len())?.to_le_bytes());
     for j in 0..rig.names.len() {
         name(&mut b, &rig.names[j])?;

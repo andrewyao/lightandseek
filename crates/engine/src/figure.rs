@@ -1,11 +1,13 @@
 //! The player figures: two textured characters, skinned by a skeleton the
 //! CPU poses from a handful of animation clips.
 //!
-//! `assets/figures.bin` comes from `examples/bake_figures.rs`. Every number
-//! is little-endian; a rest is f32 x 4 rotation then f32 x 3 translation:
+//! The asset comes from `examples/bake_figures.rs`. The build embeds
+//! `assets/elves.bin` if it is there, else the committed `assets/figures.bin`
+//! (see `build.rs` and `assets/README.md`). Every number is little-endian; a
+//! rest is f32 x 4 rotation then f32 x 3 translation:
 //!
 //! ```text
-//! "LSFG" u32 version
+//! "LSFG" u32 version (1 or 2)
 //! u16 joints, each: u8 name length, name, u8 parent (255: none, else an
 //!     earlier joint), the rest the clips were made for
 //! u8 clips, each: u8 name length, name, f32 seconds per loop, f32 metres
@@ -18,6 +20,10 @@
 //!     u8 x 4 joint indices, u8 x 4 weights summing to 255; u32 indices,
 //!     each u16, three per triangle; u32 length and a PNG base colour
 //! ```
+//!
+//! In version 2 the texture's alpha is how much of a texel takes the
+//! player's colour. Version 1 has no such mask: its dark grey suit is found
+//! by colour when the asset loads.
 //!
 //! Clip samples are evenly spaced over the loop, the last repeating the
 //! first. A character plays a clip by turning each joint as far from its
@@ -52,7 +58,8 @@ pub struct Figure {
     pub feet: Vec3,
     /// The way it faces: 0 is +Z.
     pub yaw: f32,
-    /// The colour of the figure's suit. Skin keeps its own.
+    /// The colour of what the figure wears, and its hair. Skin keeps its
+    /// own.
     pub color: [f32; 3],
     pub pose: Pose,
 }
@@ -227,9 +234,12 @@ pub(crate) struct Figures {
     bodies: Vec<Body>,
 }
 
+/// The asset `build.rs` picked.
+const ASSET: &[u8] = include_bytes!(env!("LIGHTSEEK_FIGURES"));
+
 static FIGURES: LazyLock<Figures> = LazyLock::new(|| {
-    Figures::parse(include_bytes!("../assets/figures.bin"))
-        .expect("the committed asset parses: `the_committed_figures_parse` checks it")
+    Figures::parse(ASSET)
+        .expect("the embedded asset parses: `the_embedded_figures_parse` checks it")
 });
 
 pub(crate) fn figures() -> &'static Figures {
@@ -310,9 +320,14 @@ impl<'a> Reader<'a> {
 impl Figures {
     pub(crate) fn parse(bytes: &[u8]) -> Result<Figures, BadAsset> {
         let mut r = Reader { bytes, at: 0 };
-        if r.take(4)? != b"LSFG" || r.u32()? != 1 {
+        if r.take(4)? != b"LSFG" {
             return Err(BadAsset::Magic);
         }
+        let masked = match r.u32()? {
+            1 => false,
+            2 => true,
+            _ => return Err(BadAsset::Magic),
+        };
         let joints = r.u16()?;
         if joints != JOINTS {
             return Err(BadAsset::Joints(joints));
@@ -387,7 +402,11 @@ impl Figures {
         }
         let mut bodies = Vec::with_capacity(count);
         for _ in 0..count {
-            bodies.push(Self::parse_body(&mut r, &reference)?);
+            let mut body = Self::parse_body(&mut r, &reference)?;
+            if !masked {
+                mask_suit(&mut body.albedo);
+            }
+            bodies.push(body);
         }
         let mut f = Figures {
             #[cfg(test)]
@@ -582,6 +601,31 @@ impl Figures {
     }
 }
 
+/// Sets each texel's alpha to how much it is a version 1 body's suit: dark
+/// grey of low saturation, by the same measure its shader once used.
+fn mask_suit(image: &mut Image) {
+    let linear = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let smoothstep = |a: f32, b: f32, x: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    for t in image.pixels.chunks_exact_mut(4) {
+        let [r, g, b] = [t[0], t[1], t[2]].map(linear);
+        let hi = r.max(g).max(b);
+        let lo = r.min(g).min(b);
+        let saturation = (hi - lo) / hi.max(1e-4);
+        let suit = (1.0 - smoothstep(0.25, 0.4, saturation)) * (1.0 - smoothstep(0.12, 0.2, hi));
+        t[3] = (suit * 255.0).round() as u8;
+    }
+}
+
 /// A PNG as RGBA8, if it is square with a power-of-two side.
 fn decode(png_bytes: &[u8]) -> Option<Image> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
@@ -688,8 +732,8 @@ mod tests {
     }
 
     #[test]
-    fn the_committed_figures_parse() {
-        let m = Figures::parse(include_bytes!("../assets/figures.bin")).unwrap();
+    fn the_embedded_figures_parse() {
+        let m = Figures::parse(ASSET).unwrap();
         assert_eq!(m.names.len(), JOINTS);
         assert_eq!(m.clips.len(), CLIP_NAMES.len());
         for c in Character::ALL {
@@ -719,7 +763,7 @@ mod tests {
 
     #[test]
     fn truncated_or_foreign_bytes_are_refused() {
-        let bytes = include_bytes!("../assets/figures.bin");
+        let bytes = ASSET;
         assert_eq!(
             Figures::parse(&bytes[..bytes.len() - 1]).unwrap_err(),
             BadAsset::Truncated
@@ -729,6 +773,30 @@ mod tests {
             BadAsset::Magic
         );
         assert_eq!(Figures::parse(&[]).unwrap_err(), BadAsset::Truncated);
+    }
+
+    #[test]
+    fn a_version_one_suit_is_masked_for_dye_and_skin_is_not() {
+        let mut image = Image {
+            size: 2,
+            pixels: [
+                [40, 40, 44, 255],    // dark grey suit
+                [200, 140, 100, 255], // skin
+                [97, 66, 31, 255],    // saturated brown
+                [230, 230, 230, 255], // pale grey
+            ]
+            .concat(),
+        };
+        mask_suit(&mut image);
+        let alpha: Vec<u8> = image.pixels.iter().skip(3).step_by(4).copied().collect();
+        assert_eq!(alpha, [255, 0, 0, 0]);
+    }
+
+    #[test]
+    fn an_unknown_version_is_refused() {
+        let mut bytes = ASSET.to_vec();
+        bytes[4] = 3;
+        assert_eq!(Figures::parse(&bytes).unwrap_err(), BadAsset::Magic);
     }
 
     #[test]

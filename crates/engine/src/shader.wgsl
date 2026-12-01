@@ -443,22 +443,19 @@ fn fs_lit(in: Lit) -> @location(0) vec4<f32> {
     return shade(in, in.color);
 }
 
-// The suit's typical linear luminance: suit texels this bright take the
-// player's colour as is, darker folds a darker shade of it.
-const SUIT_LUMA: f32 = 0.05;
+// The typical linear luminance of a dyed texel: texels this bright take the
+// player's colour as is, darker folds a darker shade of it. The bake scales
+// every dyed region to it (`DYE_LUMA` in `examples/bake_figures.rs`).
+const DYE_LUMA: f32 = 0.05;
 
-// The figure's texture, with its suit, the dark grey of low saturation,
-// dyed the player's colour. Skin keeps its own.
+// The figure's texture, dyed the player's colour as far as its alpha says:
+// clothes and hair. Skin keeps its own.
 @fragment
 fn fs_figure(in: Lit) -> @location(0) vec4<f32> {
-    let texel = textureSample(albedo, albedo_sampler, in.uv).rgb;
-    let hi = max(texel.r, max(texel.g, texel.b));
-    let lo = min(texel.r, min(texel.g, texel.b));
-    let saturation = (hi - lo) / max(hi, 1e-4);
-    let suit = (1.0 - smoothstep(0.25, 0.4, saturation)) * (1.0 - smoothstep(0.12, 0.2, hi));
-    let luma = dot(texel, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let dyed = in.color * clamp(luma / SUIT_LUMA, 0.0, 1.5);
-    return shade(in, mix(texel, dyed, suit));
+    let texel = textureSample(albedo, albedo_sampler, in.uv);
+    let luma = dot(texel.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let dyed = in.color * clamp(luma / DYE_LUMA, 0.0, 1.5);
+    return shade(in, mix(texel.rgb, dyed, texel.a));
 }
 
 // Plain ground gets faint 2 u checks, so motion over it reads.

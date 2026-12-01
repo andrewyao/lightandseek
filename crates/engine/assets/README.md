@@ -1,34 +1,48 @@
 # Assets
 
+The build embeds `elves.bin` if it is here, else `figures.bin`
+(`crates/engine/build.rs` decides). `crates/engine/src/figure.rs` describes
+the byte layout of both.
+
+## elves.bin (not committed)
+
+The player figures the game ships with: an elf man and an elf woman from
+Quaternius's Characters - Fantasy Races Kit (Standard). Their licence, the
+Quaternius Asset License, lets the game include them, but does not allow
+redistributing the assets themselves. This repository is public, so the
+baked file is gitignored. Bake it locally before you build a release.
+`scripts/deploy-web.sh` refuses to deploy without it.
+
+The bake puts each elf's body, hair, and eyes into one mesh over one
+1024 x 1024 texture. The horns in the kit's files are left out. The
+texture's alpha marks the underwear and the hair, which take the player's
+colour.
+
+From the repository root, with the two Quaternius downloads unzipped:
+
+```sh
+cargo run --release -p engine --example bake_figures -- \
+    "Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb" \
+    "Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard_RM.glb" \
+    "Characters - Fantasy Races Kit[Standard]/Exports/GLB (Godot-Unreal)/Elf_Male.glb" \
+    "Characters - Fantasy Races Kit[Standard]/Exports/GLB (Godot-Unreal)/Elf_Female.glb" \
+    crates/engine/assets/elves.bin
+```
+
+The in-place library file supplies the poses. The root-motion (`_RM`) file
+supplies the distance each locomotion loop travels.
+
 ## figures.bin
 
-The player figures. All of it is the work of Quaternius
-(<https://quaternius.com>), released under CC0 1.0 (public domain), so the
-baked file is committed here.
+The fallback when `elves.bin` is missing, so a fresh clone builds and its
+tests run. All of it is the work of Quaternius (<https://quaternius.com>),
+released under CC0 1.0 (public domain), so it is committed.
 
 - **Clips.** Universal Animation Library (Standard): Idle_Loop, Walk_Loop,
   Jog_Fwd_Loop, Sprint_Loop, and Jump_Loop, sampled at 30 Hz.
 - **Characters.** Two textured human bodies, a man and a woman, rigged to the
-  library's 65-joint skeleton. Each has a 512 x 512 PNG skin texture with a
-  dark suit, which the game dyes in the player's colour. The source files
-  for these were lost. They were recovered from the GLBs embedded in the
-  2026-11-29 morning release build, whose generator string reads
-  "lightandseek bake (Quaternius CC0)".
-
-`crates/engine/src/figure.rs` describes the byte layout.
-
-To rebuild the file, run this command from the repository root. Use the
-`Unreal-Godot` GLB files from the library's Standard download, then the
-recovered man and woman, in that order.
-
-```sh
-cargo run -p engine --example bake_figures -- \
-    "Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb" \
-    "Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard_RM.glb" \
-    recovered_3789655.glb recovered_4819621.glb \
-    crates/engine/assets/figures.bin
-```
-
-The in-place library file supplies the poses. The root-motion (`_RM`) file
-supplies the distance each locomotion loop travels. Each character file
-supplies a mesh, its rest pose and bind, and its texture.
+  library's 65-joint skeleton, with 512 x 512 skin textures and a dark suit.
+  They were recovered from the GLBs embedded in the 2026-11-29 morning
+  release build. The source files are lost, so this file cannot be baked
+  again. It is format version 1, which has no dye mask: the suit is found by
+  colour when the file loads.

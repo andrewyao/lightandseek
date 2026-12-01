@@ -23,6 +23,11 @@ if [[ ! -f "$SITE_DIR/wrangler.toml" ]]; then
   exit 1
 fi
 command -v trunk >/dev/null 2>&1 || { echo "error: trunk not found" >&2; exit 1; }
+# Without it the build quietly falls back to the placeholder figures.
+if [[ ! -f "$ROOT/crates/engine/assets/elves.bin" ]]; then
+  echo "error: no crates/engine/assets/elves.bin; bake it as crates/engine/assets/README.md says" >&2
+  exit 1
+fi
 command -v worker-build >/dev/null 2>&1 \
   || { echo "error: worker-build not found; see the top of $0" >&2; exit 1; }
 
