@@ -2,11 +2,11 @@
 //! the figure's limbs keep pace with its feet.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::f32::consts::{PI, TAU};
 
-use engine::Pose;
-use game::rules::HIDER_SPEED;
+use engine::figure::{Character, Pose, cycles_per_metre};
 use game::{AvatarView, PlayerId, Status, Vec2};
+
+use crate::draw::character;
 
 /// Frames further apart than this (a backgrounded tab) re-anchor the gait
 /// instead of reading a speed off the gap.
@@ -28,10 +28,12 @@ struct Gait {
     rough: f32,
     /// Metres per second, smoothed twice.
     speed: f32,
-    /// Radians, in [0, TAU).
+    /// Through the stride, in [0, 1).
     phase: f32,
     /// Eases toward 1 while airborne and 0 on the ground.
     air: f32,
+    /// Seconds since the gait began: breathing and the airborne loop.
+    clock: f32,
 }
 
 impl Gait {
@@ -43,14 +45,16 @@ impl Gait {
             speed: 0.0,
             phase: 0.0,
             air: 0.0,
+            clock: 0.0,
         }
     }
 
-    fn step(&mut self, pos: Vec2, airborne: bool, now_ms: f64) {
+    fn step(&mut self, character: Character, pos: Vec2, airborne: bool, now_ms: f64) {
         let dt_ms = now_ms - self.at_ms;
         if dt_ms > 0.0 {
             let k = 1.0 - (-dt_ms.min(MAX_GAP_MS) / AIR_MS).exp() as f32;
             self.air += (f32::from(u8::from(airborne)) - self.air) * k;
+            self.clock += (dt_ms.min(MAX_GAP_MS) / 1000.0) as f32;
         }
         let moved = pos.distance(self.pos);
         if dt_ms <= 0.0 && moved == 0.0 {
@@ -64,8 +68,9 @@ impl Gait {
             let k = 1.0 - (-dt_ms / SMOOTH_MS).exp() as f32;
             self.rough += (sample - self.rough) * k;
             self.speed += (self.rough - self.speed) * k;
-            let advance = (dt_ms / 1000.0) as f32 * self.speed * PI / engine::stride_length();
-            self.phase = (self.phase + advance).rem_euclid(TAU);
+            let metres = (dt_ms / 1000.0) as f32 * self.speed;
+            let advance = metres * cycles_per_metre(character, self.speed);
+            self.phase = (self.phase + advance).rem_euclid(1.0);
         }
         self.pos = pos;
         self.at_ms = now_ms;
@@ -95,7 +100,7 @@ impl Gaits {
         for a in avatars.iter().filter(|a| a.status == Status::Active) {
             self.walks
                 .entry(a.id)
-                .and_modify(|g| g.step(a.body.pos, a.body.vy != 0.0, now_ms))
+                .and_modify(|g| g.step(character(a.id), a.body.pos, a.body.vy != 0.0, now_ms))
                 .or_insert_with(|| Gait::at(a.body.pos, now_ms));
         }
     }
@@ -109,8 +114,9 @@ impl Gaits {
     pub fn pose(&self, id: PlayerId) -> Pose {
         self.walks.get(&id).map_or_else(Pose::default, |g| Pose {
             phase: g.phase,
-            stride: (g.speed / HIDER_SPEED).clamp(0.0, 1.0) * (1.0 - g.air),
+            speed: g.speed,
             air: g.air,
+            clock: g.clock,
         })
     }
 }
@@ -122,12 +128,13 @@ impl FromIterator<(PlayerId, Pose)> for Gaits {
         let walks = poses
             .into_iter()
             .map(|(id, pose)| {
-                let speed = pose.stride.clamp(0.0, 1.0) * HIDER_SPEED;
+                let speed = pose.speed.max(0.0);
                 let gait = Gait {
                     rough: speed,
                     speed,
-                    phase: pose.phase.rem_euclid(TAU),
+                    phase: pose.phase.rem_euclid(1.0),
                     air: pose.air.clamp(0.0, 1.0),
+                    clock: pose.clock,
                     ..Gait::at(Vec2::ZERO, f64::NEG_INFINITY)
                 };
                 (id, gait)
@@ -139,6 +146,7 @@ impl FromIterator<(PlayerId, Pose)> for Gaits {
 
 #[cfg(test)]
 mod tests {
+    use game::rules::HIDER_SPEED;
     use game::{Body, Control, Role};
 
     use super::*;
@@ -177,13 +185,16 @@ mod tests {
     }
 
     #[test]
-    fn running_in_tick_sized_jumps_gives_a_full_steady_stride() {
+    fn running_in_tick_sized_jumps_gives_a_steady_full_speed() {
         let mut gaits = Gaits::default();
         let poses = run_at_full_speed(&mut gaits, 120);
-        let strides = poses.iter().map(|p| p.stride);
-        let low = strides.clone().fold(f32::INFINITY, f32::min);
-        let high = strides.fold(0.0, f32::max);
-        assert!(low > 0.92 && high <= 1.0, "stride {low}..{high}");
+        let speeds = poses.iter().map(|p| p.speed);
+        let low = speeds.clone().fold(f32::INFINITY, f32::min);
+        let high = speeds.fold(0.0, f32::max);
+        assert!(
+            low > 0.92 * HIDER_SPEED && high <= 1.02 * HIDER_SPEED,
+            "speed {low}..{high}"
+        );
     }
 
     #[test]
@@ -192,12 +203,13 @@ mod tests {
         let poses = run_at_full_speed(&mut gaits, 120);
         let advances: Vec<f32> = poses
             .windows(2)
-            .map(|w| (w[1].phase - w[0].phase).rem_euclid(TAU))
+            .map(|w| (w[1].phase - w[0].phase).rem_euclid(1.0))
             .collect();
         let mean = advances.iter().sum::<f32>() / advances.len() as f32;
         // Feet don't skate: per second, the cycle covers the ground moved.
         let per_second = mean as f64 / FRAME_MS * 1000.0;
-        let expected = f64::from(HIDER_SPEED * PI / engine::stride_length());
+        let speed = poses.last().expect("ran").speed;
+        let expected = f64::from(speed * cycles_per_metre(character(PlayerId(1)), speed));
         assert!(
             (per_second / expected - 1.0).abs() < 0.1,
             "{per_second} vs {expected}"
@@ -208,7 +220,7 @@ mod tests {
                 "{a} against a mean of {mean}"
             );
         }
-        assert!(poses.iter().all(|p| (0.0..TAU).contains(&p.phase)));
+        assert!(poses.iter().all(|p| (0.0..1.0).contains(&p.phase)));
     }
 
     #[test]
@@ -220,7 +232,7 @@ mod tests {
             gaits.update(&[avatar(1, x)], f as f64 * FRAME_MS);
         }
         assert!(
-            gaits.pose(PlayerId(1)).stride < 0.02,
+            gaits.pose(PlayerId(1)).speed < 0.05,
             "{:?}",
             gaits.pose(PlayerId(1))
         );
@@ -231,9 +243,9 @@ mod tests {
         let mut gaits = Gaits::default();
         gaits.update(&[avatar(1, 0.0)], 0.0);
         gaits.update(&[avatar(1, 30.0)], FRAME_MS);
-        assert_eq!(gaits.pose(PlayerId(1)).stride, 0.0);
+        assert_eq!(gaits.pose(PlayerId(1)).speed, 0.0);
         gaits.update(&[avatar(1, 30.0)], 2.0 * FRAME_MS);
-        assert_eq!(gaits.pose(PlayerId(1)).stride, 0.0);
+        assert_eq!(gaits.pose(PlayerId(1)).speed, 0.0);
     }
 
     #[test]
@@ -241,7 +253,7 @@ mod tests {
         let mut gaits = Gaits::default();
         gaits.update(&[avatar(1, 0.0)], 0.0);
         gaits.update(&[avatar(1, 1.2)], 3000.0);
-        assert_eq!(gaits.pose(PlayerId(1)).stride, 0.0);
+        assert_eq!(gaits.pose(PlayerId(1)).speed, 0.0);
     }
 
     #[test]
@@ -252,7 +264,7 @@ mod tests {
         let mut caught = avatar(2, 0.1);
         caught.status = Status::Caught;
         gaits.update(&[avatar(1, 0.1), caught], 2.0 * FRAME_MS);
-        assert!(gaits.pose(PlayerId(1)).stride > 0.0);
+        assert!(gaits.pose(PlayerId(1)).speed > 0.0);
         assert_eq!(gaits.pose(PlayerId(2)), Pose::default());
         assert_eq!(
             gaits.walks.keys().copied().collect::<Vec<_>>(),
@@ -288,17 +300,17 @@ mod tests {
     #[test]
     fn fixed_poses_hold_until_the_player_moves() {
         let pose = Pose {
-            phase: 1.0,
-            stride: 0.5,
+            phase: 0.3,
+            speed: 2.0,
+            clock: 1.5,
             ..Pose::default()
         };
         let mut gaits: Gaits = [(PlayerId(3), pose)].into_iter().collect();
-        assert!((gaits.pose(PlayerId(3)).stride - 0.5).abs() < 1e-6);
-        assert!((gaits.pose(PlayerId(3)).phase - 1.0).abs() < 1e-6);
+        assert_eq!(gaits.pose(PlayerId(3)), pose);
         gaits.update(&[avatar(3, 40.0)], 1000.0);
         gaits.update(&[avatar(3, 40.05)], 1000.0 + FRAME_MS);
         assert!(
-            gaits.pose(PlayerId(3)).stride < 0.5,
+            gaits.pose(PlayerId(3)).speed < 2.0,
             "re-anchored, not a sprint"
         );
     }

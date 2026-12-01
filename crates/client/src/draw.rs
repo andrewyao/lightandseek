@@ -3,9 +3,8 @@
 //!
 //! `game::Vec2(x, y)` is world `(x, 0, y)`; both crates put yaw 0 on +Z.
 
-use engine::{
-    Environment, FollowCamera, Instance, Material, SceneDraw, Shape, View, Wedge, avatar_instances,
-};
+use engine::figure::{Character, Figure};
+use engine::{Environment, FollowCamera, Instance, Material, SceneDraw, Shape, View, Wedge};
 use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE};
 use game::{
     AvatarView, Body, Dish, Flask, Food, PlayerId, Potion, Role, SceneKind, Status, Vec2,
@@ -257,6 +256,11 @@ pub fn color(id: PlayerId, role: Role) -> [f32; 3] {
     }
 }
 
+/// Which body a player wears, fixed by id: elf men and women in turn.
+pub fn character(id: PlayerId) -> Character {
+    Character::ALL[id.0 as usize % Character::ALL.len()]
+}
+
 pub fn ground(p: Vec2) -> Vec3 {
     Vec3::new(p.x, 0.0, p.y)
 }
@@ -313,10 +317,12 @@ fn material(m: game::Material) -> Material {
     }
 }
 
-/// Owned instances and wedges, so a frame can borrow them as a `SceneDraw`.
+/// Owned instances, figures, and wedges, so a frame can borrow them as a
+/// `SceneDraw`.
 #[derive(Clone, Debug)]
 pub struct Scene {
     pub instances: Vec<Instance>,
+    pub figures: Vec<Figure>,
     pub wedges: Vec<Wedge>,
     pub env: Environment,
 }
@@ -369,7 +375,7 @@ impl Scene {
     pub fn draw(&self) -> SceneDraw<'_> {
         SceneDraw {
             instances: &self.instances,
-            figures: &[],
+            figures: &self.figures,
             wedges: &self.wedges,
             env: self.env,
         }
@@ -414,15 +420,17 @@ pub fn scene(
         );
         wedges.extend(pad_rings(at, d.radius, gaits.at_ms()));
     }
+    let mut figures = Vec::new();
     for a in avatars.iter().filter(|a| a.status == Status::Active) {
         let feet = feet(a.body);
         if hidden != Some(a.id) {
-            instances.extend(avatar_instances(
+            figures.push(Figure {
+                character: character(a.id),
                 feet,
-                a.body.yaw,
-                color(a.id, a.role),
-                gaits.pose(a.id),
-            ));
+                yaw: a.body.yaw,
+                color: color(a.id, a.role),
+                pose: gaits.pose(a.id),
+            });
         }
         if a.role == Role::Seeker {
             wedges.push(Wedge {
@@ -436,6 +444,7 @@ pub fn scene(
     }
     Scene {
         instances,
+        figures,
         wedges,
         env: environment(world.kind),
     }
@@ -614,15 +623,15 @@ mod tests {
         let hider = avatar(2, Role::Hider, Status::Active, Vec2::new(5.0, 5.0));
         let caught = avatar(3, Role::Hider, Status::Caught, Vec2::new(-5.0, 0.0));
         let s = scene(&world, &[seeker, hider, caught], None, &Gaits::default());
-        let parts = avatar_instances(Vec3::ZERO, 0.0, SEEKER, engine::Pose::default()).len();
 
-        assert_eq!(s.instances.len(), 2 * parts, "two figures");
-        assert_eq!(s.instances[0].color, SEEKER);
-        assert!(centre(&s.instances[0]).x == 2.0 && centre(&s.instances[0]).z == -1.0);
-        assert_ne!(s.instances[parts].color, SEEKER);
-        assert!(
-            s.instances.iter().all(|i| centre(i).x > -4.0),
-            "no caught figure"
+        assert_eq!(s.figures.len(), 2, "no caught figure");
+        assert_eq!(s.figures[0].color, SEEKER);
+        assert_eq!(s.figures[0].feet, Vec3::new(2.0, 0.0, -1.0));
+        assert_eq!(s.figures[0].yaw, 0.5);
+        assert_ne!(s.figures[1].color, SEEKER);
+        assert_ne!(
+            s.figures[0].character, s.figures[1].character,
+            "neighbouring ids wear different bodies"
         );
 
         assert_eq!(s.wedges.len(), 1);
@@ -726,12 +735,7 @@ mod tests {
         let mut a = avatar(1, Role::Seeker, Status::Active, Vec2::ZERO);
         a.body.y = 2.0;
         let s = scene(&world, &[a], None, &Gaits::default());
-        let low = s
-            .instances
-            .iter()
-            .map(|i| centre(i).y)
-            .fold(f32::INFINITY, f32::min);
-        assert!(low > 2.0 && low < 2.2, "figure stands at y = 2: {low}");
+        assert_eq!(s.figures[0].feet.y, 2.0, "figure stands at y = 2");
         assert!((s.wedges[0].center.y - 2.02).abs() < 1e-5, "wedge too");
         let cam = follow(a.body, 0.0);
         assert_eq!(cam.target.y, 2.0);
@@ -766,10 +770,13 @@ mod tests {
 
     /// Your avatar's head as a share of the screen height: its projected
     /// radius. None when it is not drawn.
+    /// How much of the screen's height the first figure's head fills, as a
+    /// ball 0.2 across just under the top of the figure, if one is drawn.
     fn head_size(view: &View, scene: &Scene) -> Option<f32> {
-        let skull = scene.instances.iter().find(|i| i.shape == Shape::Sphere)?;
-        let radius = skull.model.transform_vector3(Vec3::X).length() / 2.0;
-        let dist = centre(skull).distance(view.eye);
+        let figure = scene.figures.first()?;
+        let radius = 0.1;
+        let skull = figure.feet + Vec3::Y * (engine::AVATAR_HEIGHT - radius);
+        let dist = skull.distance(view.eye);
         if dist <= radius {
             return Some(f32::INFINITY);
         }

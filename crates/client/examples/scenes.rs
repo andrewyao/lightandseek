@@ -8,7 +8,8 @@ use std::path::PathBuf;
 
 use client::draw;
 use client::gait::Gaits;
-use engine::{Offscreen, OrbitCamera, Pose, write_png};
+use engine::figure::Pose;
+use engine::{Offscreen, OrbitCamera, write_png};
 use game::geom::yaw_toward;
 use game::{
     AvatarView, Body, Control, Dish, Flask, Food, PlayerId, Potion, Role, SceneKind, Status, World,
@@ -17,9 +18,9 @@ use glam::Vec3;
 
 const SIZE: [u32; 2] = [960, 600];
 const SEED: u64 = 11;
-/// Phase and stride for each placed avatar in turn: the seeker mid-run,
-/// then hiders running, walking, and standing.
-const POSES: [(f32, f32); 4] = [(1.6, 1.0), (4.6, 1.0), (0.9, 0.5), (0.0, 0.0)];
+/// Stride phase and speed in metres per second for each placed avatar in
+/// turn: the seeker mid-run, then hiders running, walking, and standing.
+const POSES: [(f32, f32); 4] = [(0.25, 4.0), (0.75, 4.0), (0.15, 1.4), (0.0, 0.0)];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::args()
@@ -32,12 +33,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let gaits: Gaits = avatars
             .iter()
             .zip(POSES)
-            .map(|(a, (phase, stride))| {
+            .map(|(a, (phase, speed))| {
                 (
                     a.id,
                     Pose {
                         phase,
-                        stride,
+                        speed,
                         ..Pose::default()
                     },
                 )
