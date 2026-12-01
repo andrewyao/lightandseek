@@ -19,3 +19,17 @@ expect a stalled client to be dropped much later than on the tokio server.
 `scripts/deploy-web.sh` builds the client into that site's `public/seek` and
 deploys this Worker. `wrangler dev` here runs it locally at
 `ws://localhost:8787/seek/ws/{room}`.
+
+Both build through `worker-build --release` (see `wrangler.toml`). Install it
+once from the repo root, at the version that matches the `worker` crate:
+
+```sh
+cargo install worker-build --version 0.9.0 --locked --root .tools
+```
+
+The deploy script puts `.tools/bin` on `PATH`. For `wrangler dev` you have to
+do that yourself:
+
+```sh
+PATH="$PWD/../../.tools/bin:$PATH" npx wrangler@^4.168 dev
+```
