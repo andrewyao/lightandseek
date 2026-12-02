@@ -205,11 +205,12 @@ impl Play {
             }
             let (mv, yaw) = self.controls.intent();
             let eat = self.controls.eating();
-            let (jump, shoot) = (self.controls.take_jump(), self.controls.take_shoot());
-            let archer = r
-                .view(now)
+            let view = r.view(now);
+            let auto = view.arms.is_some_and(|a| a.weapon.spec().auto.is_some());
+            let (jump, shoot) = (self.controls.take_jump(), self.controls.take_shoot(auto));
+            let archer = view
                 .me
-                .filter(|m| m.armed && m.status == game::Status::Active);
+                .filter(|m| m.armed.is_some() && m.status == game::Status::Active);
             if let Some(me) = archer.filter(|_| shoot) {
                 self.gaits.draws.press(me.id, now);
             }
@@ -261,13 +262,13 @@ impl Play {
         let own = view.me.filter(|_| mode == Camera::Follow).map(|me| me.id);
         let (camera, scene) = draw::shot(world, &avatars, &cam, zoom, own, aspect, &self.gaits);
         let mut scene = scene
-            .with_supplies(view.zone, &view.food, &view.flasks, &view.bows)
+            .with_supplies(view.zone, &view.food, &view.flasks, &view.racks)
             .with_reach(view.tuning.catch_dist)
             .with_flights(&view.flights);
-        if view.arrows > 0
+        if let Some(arms) = view.arms
             && let Some(me) = view.me.filter(|m| m.status == game::Status::Active)
         {
-            scene = scene.with_aim(me.body, view.tuning.catch_dist);
+            scene = scene.with_aim(me.body, arms.weapon, view.tuning);
         }
         gpu.draw(&camera, &scene.draw());
     }

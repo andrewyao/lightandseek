@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::geom::{Vec2, Vec3, facing, finite};
 use crate::model::{Body, Phase, PlayerId, Role, Status, Tick};
 use crate::physics::{JUMP_APEX, Stride};
+use crate::weapon::Weapon;
 use crate::world::{Dish, Flask, Food, HALF_EXTENT, Potion, World};
 
 pub const TICK_HZ: u32 = 20;
@@ -91,7 +92,7 @@ pub fn secs(s: u32) -> u32 {
 }
 
 /// How an avatar may move in `phase` under `tuning`, or `None` while it is
-/// held still. A hider's `vitals` slow it when its food is low and carry its
+/// held still. Its `vitals` slow it when its food is low and carry its
 /// potion.
 pub fn mobility(
     phase: Phase,
@@ -148,7 +149,7 @@ impl Potion {
     }
 }
 
-/// A potion working on a hider, and the ticks it has left.
+/// A potion working on a player, and the ticks it has left.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Effect {
     pub potion: Potion,
@@ -156,7 +157,7 @@ pub struct Effect {
 }
 
 /// Whether feet at `body` stand on the thing lying at `at`: food, a flask,
-/// or a bow.
+/// or a rack.
 pub fn reaches(body: Body, at: Vec3) -> bool {
     Vec2::new(at.x, at.z).distance(body.pos) < FOOD_REACH && (body.y - at.y).abs() < FOOD_HEIGHT
 }
@@ -166,25 +167,15 @@ pub fn picks_up(body: Body, flask: &Flask) -> bool {
     reaches(body, flask.at)
 }
 
-/// Bow spots per world.
-pub const MAX_BOWS: usize = 2;
-/// Arrows a player gets with a bow. It takes another bow only once they
-/// are spent.
-pub const BOW_ARROWS: u8 = 3;
-/// An arrow reaches this many times `Tuning::catch_dist`, so the balance
-/// stretches it too.
-pub const ARROW_REACH: f32 = 5.0;
-/// Metres per second an arrow flies: 1.5 m a tick, so a target ten metres
-/// off has a third of a second to step aside.
-pub const ARROW_SPEED: f32 = 30.0;
-/// An arrow strikes a body it passes within this far of, across.
-pub const ARROW_RADIUS: f32 = 0.5;
-/// An arrow strikes a body at any height from its feet to this far above
+/// Weapon racks per world, one of each `Weapon` and a second of daggers.
+/// Which are stocked is a `u8` bitmask on the wire.
+pub const MAX_RACKS: usize = 6;
+/// A shot strikes a body at any height from its feet to this far above
 /// them, so one flying at chest height passes over a jumper's head.
 pub const BODY_TOP: f32 = 1.0;
-/// The mean time a taken bow takes to appear again.
-pub const BOW_REFILL_SECS: u32 = 60;
-/// How long a hider's arrow keeps whoever it strikes down.
+/// The mean time an emptied rack takes to restock.
+pub const RACK_REFILL_SECS: u32 = 60;
+/// How long a hider's shot keeps whoever it strikes down.
 pub const DOWN_SECS: u32 = 10;
 
 /// Seconds a full meter lasts.
@@ -192,7 +183,7 @@ pub const WATER_SECS: u32 = 75;
 pub const FOOD_SECS: u32 = 100;
 /// Seconds standing in a spring takes to fill an empty water meter.
 pub const DRINK_SECS: u32 = 2;
-/// Below this food level a hider slows to `HUNGRY_PACE`, and at 0 to
+/// Below this food level a player slows to `HUNGRY_PACE`, and at 0 to
 /// `STARVING_PACE`. Tiers rather than a slope, so prediction only drifts
 /// from the server on the tick a hider crosses one.
 pub const HUNGRY: f32 = 0.3;
@@ -257,7 +248,7 @@ pub fn pace(food: f32) -> f32 {
     }
 }
 
-/// A hider's meters, each from 0 to 1, and how many ticks in a row it has
+/// A player's meters, each from 0 to 1, and how many ticks in a row it has
 /// spent outside the zone.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Vitals {
@@ -282,7 +273,7 @@ impl Vitals {
         effect: None,
     };
 
-    /// Whether the seeker cannot see this hider now.
+    /// Whether the other side cannot see this player now.
     pub fn veiled(self) -> bool {
         self.effect.is_some_and(|e| e.potion == Potion::Veil)
     }
@@ -375,7 +366,7 @@ pub fn can_catch(seeker: Body, hider: Body, world: &World, tuning: Tuning) -> bo
     within_cone(seeker, hider, tuning.catch_dist, CATCH_HALF_ANGLE, world)
 }
 
-/// How one tick of an arrow's flight ends.
+/// How one tick of a shot's flight ends.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Flight {
     /// Where its tip is after the tick: where it landed, if it did.
@@ -391,20 +382,38 @@ pub enum Landing {
     Spent,
 }
 
-/// One tick of an arrow at `at` flying level along `yaw` with `left`
-/// metres of range: the first of `bodies` it passes within
-/// `ARROW_RADIUS` of at a height it covers, or a solid, whichever comes
-/// first along the way; else on, until its range runs out. Ties go to the
+/// Where a shot is at the start of a tick: its tip, the yaw it flies level
+/// along, the metres it has flown, and the metres of range it has left.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Aim {
+    pub at: Vec3,
+    pub yaw: f32,
+    pub flown: f32,
+    pub left: f32,
+}
+
+/// One tick of a `weapon`'s shot from `aim`: the first of `bodies` ahead of
+/// its tip that it passes within its cone's radius of at a height it
+/// covers, or a solid, whichever comes first along the way; else on, until
+/// its range runs out. The radius is the cone's at the far end of this
+/// tick's step, so it widens the farther the shot flies. Ties go to the
 /// earlier body.
 pub fn fly(
-    at: Vec3,
-    yaw: f32,
-    left: f32,
+    weapon: Weapon,
+    aim: Aim,
     world: &World,
     bodies: impl IntoIterator<Item = (PlayerId, Body)>,
 ) -> Flight {
+    let spec = weapon.spec();
+    let Aim {
+        at,
+        yaw,
+        flown,
+        left,
+    } = aim;
     let dir = facing(yaw);
-    let step = (ARROW_SPEED * DT).min(left.max(0.0));
+    let step = spec.step().min(left.max(0.0));
+    let radius = spec.radius_at(flown + step);
     let start = Vec2::new(at.x, at.z);
     let point = |d: f32| {
         let p = start + dir * d;
@@ -419,14 +428,17 @@ pub fn fly(
         }
         let rel = body.pos - start;
         let along = rel.dot(dir);
+        // A cone opens forward: nothing behind its tip is in it.
+        if along < 0.0 {
+            continue;
+        }
         let across = (rel.dot(rel) - along * along).max(0.0);
-        let reach = ARROW_RADIUS * ARROW_RADIUS - across;
+        let reach = radius * radius - across;
         if reach <= 0.0 {
             continue;
         }
         let enter = (along - reach.sqrt()).max(0.0);
-        let leave = along + reach.sqrt();
-        if leave < 0.0 || enter > step {
+        if enter > step {
             continue;
         }
         if first.is_none_or(|(d, _)| enter < d) {
@@ -445,18 +457,31 @@ pub fn fly(
     }
 }
 
-/// Whether an arrow loosed by `archer` along its yaw would strike
-/// `target` if it stood still: no solid in the way, within range.
-pub fn arrow_hits(archer: Body, target: Body, world: &World, tuning: Tuning) -> bool {
+/// Whether a `weapon`'s shot from `shooter`'s eye along its yaw would
+/// strike `target` if it stood still: no solid in the way, within range.
+pub fn shot_hits(
+    shooter: Body,
+    weapon: Weapon,
+    target: Body,
+    world: &World,
+    tuning: Tuning,
+) -> bool {
     let id = PlayerId(u32::MAX);
-    let (mut at, mut left) = (eye(archer), tuning.catch_dist * ARROW_REACH);
+    let spec = weapon.spec();
+    let mut aim = Aim {
+        at: eye(shooter),
+        yaw: shooter.yaw,
+        flown: 0.0,
+        left: spec.range(tuning),
+    };
     loop {
-        let f = fly(at, archer.yaw, left, world, [(id, target)]);
+        let f = fly(weapon, aim, world, [(id, target)]);
         match f.end {
             Some(end) => return end == Landing::Hit(id),
             None => {
-                at = f.to;
-                left -= ARROW_SPEED * DT;
+                aim.at = f.to;
+                aim.flown += spec.step();
+                aim.left -= spec.step();
             }
         }
     }
@@ -626,58 +651,117 @@ mod tests {
         assert!(!reach(even));
     }
 
-    #[test]
-    fn an_arrow_flies_five_catches_along_a_narrow_line_and_balance_stretches_it() {
-        let world = World::open(crate::model::SceneKind::Park);
-        let seeker = Body::default();
-        let at = |across: f32, dist: f32| Body {
+    fn ahead(across: f32, dist: f32) -> Body {
+        Body {
             pos: Vec2::new(across, dist),
             ..Body::default()
-        };
-        let hits = |hider, t| arrow_hits(seeker, hider, &world, t);
+        }
+    }
+
+    #[test]
+    fn every_weapon_reaches_its_range_and_balance_stretches_it() {
+        let world = World::open(crate::model::SceneKind::Park);
+        let hits = |w: Weapon, target, t| shot_hits(Body::default(), w, target, &world, t);
+        let (even, low, high) = (Tuning::new(0), Tuning::new(-100), Tuning::new(100));
+        for w in Weapon::ALL {
+            let spec = w.spec();
+            let range = spec.range(even);
+            let edge = spec.radius_at(range);
+            assert!(hits(w, ahead(0.0, range * 0.95), even), "{w:?} in range");
+            assert!(
+                hits(w, ahead(0.0, range + edge * 0.5), even),
+                "{w:?}: its edge is in reach"
+            );
+            assert!(
+                !hits(w, ahead(0.0, range + edge + 0.1), even),
+                "{w:?} past its range"
+            );
+            let short = spec.range(low) + spec.radius_at(spec.range(low)) + 0.1;
+            assert!(short < range * 0.95);
+            assert!(!hits(w, ahead(0.0, short), low), "{w:?} shorter for hiders");
+            assert!(
+                hits(w, ahead(0.0, range * 1.2), high),
+                "{w:?} longer for seekers"
+            );
+            assert!(!hits(w, ahead(0.0, -0.3), even), "{w:?} not behind");
+        }
+    }
+
+    #[test]
+    fn a_shot_covers_a_cone_that_widens_the_farther_it_flies() {
+        let world = World::open(crate::model::SceneKind::Park);
         let even = Tuning::new(0);
-        assert!(hits(at(0.0, 8.0), even), "8 m dead ahead");
-        assert!(hits(at(0.0, 10.3), even), "its edge is in reach");
-        assert!(!hits(at(0.0, 10.6), even), "past 5 x 2 m");
-        assert!(!hits(at(0.0, 8.2), Tuning::new(-100)), "7.5 m reach");
-        assert!(hits(at(0.0, 12.0), Tuning::new(100)), "12.5 m reach");
-        assert!(hits(at(ARROW_RADIUS * 0.9, 8.0), even), "on the line");
-        assert!(!hits(at(ARROW_RADIUS * 1.1, 8.0), even), "off it");
-        assert!(!hits(at(0.0, -1.0), even), "not behind");
+        let hits = |w: Weapon, across, dist| {
+            shot_hits(Body::default(), w, ahead(across, dist), &world, even)
+        };
+        assert!(hits(Weapon::Rifle, 1.0, 10.0), "a rifle at 10 m, 1 m off");
+        assert!(hits(Weapon::Pistol, 1.0, 10.0), "a pistol too");
+        assert!(!hits(Weapon::Daggers, 1.0, 10.0), "daggers fly narrow");
+        assert!(hits(Weapon::Rifle, 2.8, 20.0), "a rifle at 20 m, 2.8 m off");
         assert!(
-            can_catch(seeker, at(0.55, 1.5), &world, even) && !hits(at(0.55, 1.5), even),
-            "narrower than the catch cone"
+            !hits(Weapon::Pistol, 2.8, 20.0),
+            "a pistol's cone is narrower"
+        );
+        assert!(
+            !hits(Weapon::Rifle, 1.0, 2.0),
+            "the same metre off is a miss up close"
+        );
+        assert!(
+            can_catch(Body::default(), ahead(0.55, 1.5), &world, even)
+                && !hits(Weapon::Daggers, 0.55, 1.5),
+            "daggers are narrower than the catch cone"
         );
         let up = Body {
             y: EYE_Y + 0.05,
-            ..at(0.0, 8.0)
+            ..ahead(0.0, 8.0)
         };
-        assert!(!hits(up, even), "over its head");
+        assert!(
+            !shot_hits(Body::default(), Weapon::Bow, up, &world, even),
+            "over its head"
+        );
         let low = Body {
             y: EYE_Y - BODY_TOP + 0.05,
-            ..at(0.0, 8.0)
+            ..ahead(0.0, 8.0)
         };
-        assert!(hits(low, even), "a body below whose head it passes");
+        assert!(
+            shot_hits(Body::default(), Weapon::Bow, low, &world, even),
+            "a body below whose head it passes"
+        );
     }
 
     #[test]
     fn a_flight_strikes_the_nearest_of_a_wall_and_the_bodies_along_its_tick() {
         let mut world = World::open(crate::model::SceneKind::Park);
-        let at = Vec3::new(0.0, EYE_Y, 0.0);
-        let body = |z: f32| Body {
-            pos: Vec2::new(0.0, z),
-            ..Body::default()
+        let bow = Weapon::Bow.spec();
+        let aim = |left: f32| Aim {
+            at: Vec3::new(0.0, EYE_Y, 0.0),
+            yaw: 0.0,
+            flown: 0.0,
+            left,
         };
         let (a, b) = (PlayerId(1), PlayerId(2));
-        let f = fly(at, 0.0, 10.0, &world, [(a, body(5.0))]);
+        let f = fly(Weapon::Bow, aim(10.0), &world, [(a, ahead(0.0, 5.0))]);
         assert_eq!(f.end, None, "out of this tick's reach");
-        assert!((f.to.z - ARROW_SPEED * DT).abs() < 1e-5 && f.to.y == EYE_Y);
-        let f = fly(at, 0.0, 10.0, &world, [(b, body(1.4)), (a, body(1.0))]);
+        assert!((f.to.z - bow.step()).abs() < 1e-5 && f.to.y == EYE_Y);
+        let bodies = [(b, ahead(0.0, 1.4)), (a, ahead(0.0, 1.0))];
+        let f = fly(Weapon::Bow, aim(10.0), &world, bodies);
         assert_eq!(f.end, Some(Landing::Hit(a)), "the nearer");
-        assert!((f.to.z - (1.0 - ARROW_RADIUS)).abs() < 1e-5, "at its edge");
-        let f = fly(at, 0.0, 1.0, &world, []);
+        let edge = bow.radius_at(bow.step());
+        assert!((f.to.z - (1.0 - edge)).abs() < 1e-5, "at its edge");
+        let f = fly(Weapon::Bow, aim(1.0), &world, []);
         assert_eq!(f.end, Some(Landing::Spent));
         assert!((f.to.z - 1.0).abs() < 1e-5);
+        let wide = Aim {
+            flown: 20.0,
+            ..aim(10.0)
+        };
+        let off = ahead(bow.radius_at(20.0) + 0.02, 1.0);
+        assert_eq!(
+            fly(Weapon::Bow, wide, &world, [(a, off)]).end,
+            Some(Landing::Hit(a)),
+            "wider after twenty metres"
+        );
+        assert_eq!(fly(Weapon::Bow, aim(10.0), &world, [(a, off)]).end, None);
         world.solids.push(crate::world::Solid {
             shape: crate::geom::Footprint::Aabb(crate::geom::Aabb2::centered(
                 Vec2::new(0.0, 1.2),
@@ -686,7 +770,7 @@ mod tests {
             base: 0.0,
             height: 3.0,
         });
-        let f = fly(at, 0.0, 10.0, &world, [(a, body(2.0))]);
+        let f = fly(Weapon::Bow, aim(10.0), &world, [(a, ahead(0.0, 2.0))]);
         assert_eq!(f.end, Some(Landing::Blocked), "the wall comes first");
         assert!((f.to.z - 1.1).abs() < 1e-4);
     }

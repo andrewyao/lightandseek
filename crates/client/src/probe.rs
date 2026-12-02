@@ -28,7 +28,7 @@ pub struct Probe {
     pub hiders_left: usize,
     pub seconds_left: f32,
     pub blind: bool,
-    /// Your meters, 0 to 1, while you are a living hider.
+    /// Your meters, 0 to 1, while you are in play.
     pub food: Option<f32>,
     pub water: Option<f32>,
     /// How far through eating the food underfoot, 0 to 1.
@@ -44,9 +44,12 @@ pub struct Probe {
     /// Full flasks as `[x, y]`, and the potion at work on you.
     pub flasks: Vec<[f32; 2]>,
     pub potion: Option<String>,
-    /// Bows lying in the world as `[x, y]`, and your arrows left.
-    pub bows: Vec<[f32; 2]>,
-    pub arrows: u8,
+    /// Stocked racks as `[x, y]`, with the weapon's kind alongside.
+    pub racks: Vec<[f32; 2]>,
+    pub rack_weapons: Vec<String>,
+    /// The weapon you hold and its shots left.
+    pub weapon: Option<String>,
+    pub ammo: u8,
     pub gpu: String,
 }
 
@@ -71,6 +74,8 @@ pub struct Avatar {
     pub yaw: f32,
     pub role: String,
     pub status: String,
+    /// The weapon in hand, as everyone sees it.
+    pub armed: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -121,8 +126,10 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
         ripe_dishes: Vec::new(),
         flasks: Vec::new(),
         potion: None,
-        bows: Vec::new(),
-        arrows: 0,
+        racks: Vec::new(),
+        rack_weapons: Vec::new(),
+        weapon: None,
+        ammo: 0,
         gpu: gpu.into(),
     };
     let Some(v) = view else { return p };
@@ -166,6 +173,7 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
                 yaw: a.body.yaw,
                 role: name(a.role),
                 status: name(a.status),
+                armed: a.armed.map(name),
             })
             .collect();
     p.world = v.world.map(|w| World {
@@ -196,8 +204,10 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
         .map(|f| crate::ui::dish_name(f.dish))
         .collect();
     p.flasks = v.flasks.iter().map(|f| [f.at.x, f.at.z]).collect();
-    p.bows = v.bows.iter().map(|b| [b.x, b.z]).collect();
-    p.arrows = v.arrows;
+    p.racks = v.racks.iter().map(|r| [r.at.x, r.at.z]).collect();
+    p.rack_weapons = v.racks.iter().map(|r| name(r.weapon)).collect();
+    p.weapon = v.arms.map(|a| name(a.weapon));
+    p.ammo = v.arms.map_or(0, |a| a.ammo);
     p.potion = v
         .vitals
         .and_then(|v| v.effect)
@@ -279,7 +289,22 @@ mod tests {
         );
         assert_eq!(json["zone"][0], game::rules::zone(world, 0.0).half);
         assert_eq!(json["danger"], false);
-        assert_eq!(json["food"].is_number(), me["role"] == "Hider");
+        assert!(json["food"].is_number(), "everyone in play has meters");
+        assert_eq!(
+            json["racks"].as_array().unwrap().len(),
+            game::rules::MAX_RACKS
+        );
+        let mut kinds: Vec<&str> = json["rack_weapons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|k| k.as_str())
+            .collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        assert_eq!(kinds, ["Bow", "Daggers", "MachineGun", "Pistol", "Rifle"]);
+        assert_eq!(json["weapon"], serde_json::Value::Null);
+        assert_eq!(me["armed"], serde_json::Value::Null);
 
         let none = serde_json::to_value(probe(None, Camera::Follow, "")).unwrap();
         assert_eq!(none["screen"], "Connecting");

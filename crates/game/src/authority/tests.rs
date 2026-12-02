@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
+use crate::model::Projectile;
 use crate::rules::{
-    ARROW_RADIUS, BOW_ARROWS, BOW_REFILL_SECS, CATCH_DIST, DOWN_SECS, FLASK_REFILL_SECS,
-    HUNGRY_PACE, MAX_BOWS, STARVING_PACE, TURN_SECS, arrow_hits,
+    DOWN_SECS, FLASK_REFILL_SECS, HUNGRY_PACE, RACK_REFILL_SECS, STARVING_PACE, TURN_SECS,
+    shot_hits,
 };
+use crate::weapon::Weapon;
 use crate::world::Potion;
 
 /// A room plus the sockets the shell would hold. Decodes what the room
@@ -1137,6 +1139,105 @@ fn a_veiled_hider_is_left_out_of_the_seekers_snapshots_only() {
     );
 }
 
+/// The last snapshot's vitals.
+fn vitals_in(msgs: &[ServerMsg]) -> Option<Vitals> {
+    msgs.iter()
+        .rev()
+        .find_map(|m| match m {
+            ServerMsg::Snapshot { vitals, .. } => Some(*vitals),
+            _ => None,
+        })
+        .expect("a snapshot")
+}
+
+#[test]
+fn a_seeker_eats_drinks_and_takes_potions_but_never_dies_of_thirst_or_the_zone() {
+    let (mut net, hider, hider_conn) = survival_conn(3);
+    let seeker = net.seeker();
+    let conn = if hider_conn == 1 { 2 } else { 1 };
+    let springs = round(&mut net).world.springs.clone();
+    put(&mut net, hider, springs[0].center);
+    let dry = cell_where(&mut net, |p| {
+        p.x.abs() < 15.0 && springs.iter().all(|w| w.center.distance(p) > 4.0)
+    });
+    put(&mut net, seeker, dry);
+    hider_mut(&mut net, seeker).vitals.water = 0.01;
+    net.ticks(secs(3));
+    assert_eq!(status(&net, seeker), Status::Active, "no death by thirst");
+    assert_eq!(hider_mut(&mut net, seeker).vitals.water, 0.0, "but thirsty");
+
+    late_in_the_seek(&mut net, 60);
+    let edge = cell_where(&mut net, |p| p.x > 19.0);
+    put(&mut net, seeker, edge);
+    net.ticks(secs(DANGER_SECS + 2));
+    assert_eq!(status(&net, seeker), Status::Active, "nor by the zone");
+    assert_eq!(deaths(&net.take(conn)), []);
+
+    let spring = springs.last().expect("a spring").center;
+    put(&mut net, seeker, spring);
+    net.ticks(secs(DRINK_SECS) + 5);
+    assert!(hider_mut(&mut net, seeker).vitals.water > 0.95, "drank");
+
+    let spot = round(&mut net).world.food[0];
+    round(&mut net).food |= 1;
+    put(&mut net, seeker, Vec2::new(spot.at.x, spot.at.z));
+    hider_mut(&mut net, seeker).vitals.food = 0.2;
+    hold_eat(&mut net, conn, 1, true);
+    net.ticks(spot.dish.eat_ticks());
+    assert_eq!(round(&mut net).food & 1, 0, "eaten");
+    let food = hider_mut(&mut net, seeker).vitals.food;
+    assert!(food > 0.2 + spot.dish.fill() - 0.05, "fed: {food}");
+    hold_eat(&mut net, conn, 2, false);
+
+    drink(&mut net, seeker, Potion::Swift);
+    let effect = hider_mut(&mut net, seeker).vitals.effect;
+    assert_eq!(effect.map(|e| e.potion), Some(Potion::Swift));
+    let sent = vitals_in(&net.take(conn)).expect("a seeker gets its vitals");
+    assert_eq!(sent.effect.map(|e| e.potion), Some(Potion::Swift));
+}
+
+#[test]
+fn a_veiled_seeker_is_left_out_of_the_hiders_snapshots_and_senses() {
+    let (mut net, seeker, [a, _]) = three(Mode::Classic);
+    drink(&mut net, seeker, Potion::Veil);
+    for c in 1..=3 {
+        net.take(c);
+    }
+    net.tick();
+    let sees = |net: &mut Net, who: PlayerId, id: PlayerId| {
+        let (_, _, avatars) = last_snapshot(&net.take(u64::from(who.0)));
+        avatars.iter().any(|x| x.id == id)
+    };
+    assert!(!sees(&mut net, a, seeker), "a hider can't");
+    assert!(sees(&mut net, seeker, seeker), "the seeker sees itself");
+    let veiled = &round(&mut net).avatars[&seeker];
+    assert!(!veiled.visible_to(Role::Hider), "nor can hider bots");
+    assert!(veiled.visible_to(Role::Seeker));
+    net.ticks(secs(Potion::Veil.secs()));
+    assert!(sees(&mut net, a, seeker), "until it wears off");
+}
+
+#[test]
+fn a_hider_turned_zombie_keeps_its_vitals() {
+    let (mut net, seeker, [a, b]) = three(Mode::Zombie);
+    let spot = open_spot(&mut net);
+    let far = far_from(&mut net, &[spot]);
+    place(&mut net, b, far);
+    place(&mut net, seeker, spot);
+    place(&mut net, a, spot + Vec2::new(0.0, 1.0));
+    hider_mut(&mut net, a).vitals.food = 0.3;
+    net.tick();
+    assert_eq!(role(&net, a), Role::Seeker);
+    net.ticks(secs(TURN_SECS) + 1);
+    assert_eq!(status(&net, a), Status::Active);
+    let v = vitals_in(&net.take(u64::from(a.0))).expect("its vitals");
+    assert!(
+        v.food < 0.3 && v.food > 0.25,
+        "kept and hungering: {}",
+        v.food
+    );
+}
+
 /// Three humans on a park in `mode`, the seek begun. Returns the net, the
 /// seeker, and the two hiders. Everyone stands still unless moved.
 fn three(mode: Mode) -> (Net, PlayerId, [PlayerId; 2]) {
@@ -1371,19 +1472,19 @@ fn shots(msgs: &[ServerMsg]) -> Volley {
     (shot, caught)
 }
 
-/// The last snapshot's bows and arrows.
-fn quiver(msgs: &[ServerMsg]) -> (u8, u8) {
+/// The last snapshot's stocked racks and what the recipient holds.
+fn quiver(msgs: &[ServerMsg]) -> (u8, Option<Arms>) {
     msgs.iter()
         .rev()
         .find_map(|m| match m {
-            ServerMsg::Snapshot { bows, arrows, .. } => Some((*bows, *arrows)),
+            ServerMsg::Snapshot { racks, arms, .. } => Some((*racks, *arms)),
             _ => None,
         })
         .expect("a snapshot")
 }
 
-/// The last snapshot's arrows.
-fn flights(msgs: &[ServerMsg]) -> Vec<crate::model::Arrow> {
+/// The last snapshot's shots.
+fn flights(msgs: &[ServerMsg]) -> Vec<Projectile> {
     msgs.iter()
         .rev()
         .find_map(|m| match m {
@@ -1393,9 +1494,21 @@ fn flights(msgs: &[ServerMsg]) -> Vec<crate::model::Arrow> {
         .expect("a snapshot")
 }
 
+/// A bow's shots in hand.
+fn bow() -> u8 {
+    Weapon::Bow.spec().ammo
+}
+
+/// A bow's range at even balance.
+fn bow_range() -> f32 {
+    Weapon::Bow.spec().range(Tuning::default())
+}
+
 /// Ticks an arrow takes to fly its whole range at even balance, and one
 /// more for it to leave the snapshots.
-const FLIGHT_TICKS: u32 = (CATCH_DIST * ARROW_REACH / (ARROW_SPEED * DT)) as u32 + 2;
+fn flight_ticks() -> u32 {
+    (bow_range() / Weapon::Bow.spec().step()) as u32 + 2
+}
 
 /// Beyond a catch's reach, within an arrow's.
 const ARROW_RANGE: f32 = 8.0;
@@ -1414,7 +1527,7 @@ fn lane(net: &mut Net) -> Vec2 {
     };
     let clear = |p: Vec2, yaw: f32| {
         let to = p + crate::geom::facing(yaw) * ARROW_RANGE;
-        r.nav.in_largest(to) && arrow_hits(at(p, yaw), at(to, 0.0), &r.world, r.tuning)
+        r.nav.in_largest(to) && shot_hits(at(p, yaw), Weapon::Bow, at(to, 0.0), &r.world, r.tuning)
     };
     r.nav
         .reachable()
@@ -1453,7 +1566,7 @@ fn posted(net: &mut Net, archer: PlayerId, mark: PlayerId, rest: PlayerId) -> Ve
     place(net, archer, spot);
     place(net, mark, ahead);
     place(net, rest, far);
-    hider_mut(net, archer).arrows = BOW_ARROWS;
+    hider_mut(net, archer).arms = Some(Arms::full(Weapon::Bow));
     for c in 1..=3 {
         net.take(c);
     }
@@ -1480,7 +1593,7 @@ fn a_hiders_arrow_downs_the_seeker_who_cannot_move_catch_or_shoot_until_it_wears
     aim(&mut net, a, 1, 0.0, true);
     assert_eq!(status(&net, seeker), Status::Active, "in flight");
     let mut until = None;
-    for _ in 0..FLIGHT_TICKS {
+    for _ in 0..flight_ticks() {
         net.tick();
         if until.is_none() && status(&net, seeker) != Status::Active {
             until = Some(net.room.now().plus(secs(DOWN_SECS)));
@@ -1488,7 +1601,7 @@ fn a_hiders_arrow_downs_the_seeker_who_cannot_move_catch_or_shoot_until_it_wears
     }
     let until = until.expect("downed on arrival");
     assert_eq!(status(&net, seeker), Status::Down { until });
-    assert_eq!(arrows(&mut net, a), BOW_ARROWS - 1);
+    assert_eq!(arrows(&mut net, a), bow() - 1);
     let msgs = net.take(u64::from(b.0));
     assert_eq!(shots(&msgs), (vec![a], vec![]));
     assert_eq!(downs(&msgs), [(seeker, a)]);
@@ -1498,7 +1611,7 @@ fn a_hiders_arrow_downs_the_seeker_who_cannot_move_catch_or_shoot_until_it_wears
 
     let at = body(&mut net, seeker);
     place(&mut net, b, at.pos + Vec2::new(0.0, 1.0));
-    hider_mut(&mut net, seeker).arrows = BOW_ARROWS;
+    hider_mut(&mut net, seeker).arms = Some(Arms::full(Weapon::Bow));
     for t in 1..=6 {
         let input = Input {
             tick: Tick(t),
@@ -1511,7 +1624,7 @@ fn a_hiders_arrow_downs_the_seeker_who_cannot_move_catch_or_shoot_until_it_wears
     }
     assert_eq!(body(&mut net, seeker).pos, at.pos, "can't move");
     assert_eq!(status(&net, b), Status::Active, "can't catch");
-    assert_eq!(arrows(&mut net, seeker), BOW_ARROWS, "can't shoot");
+    assert_eq!(arrows(&mut net, seeker), bow(), "can't shoot");
     assert!(shots(&net.take(1)).0.is_empty());
 
     let still = Input {
@@ -1533,16 +1646,16 @@ fn a_hiders_arrow_downs_a_teammate_who_stays_in_the_round_until_caught() {
     let (mut net, seeker, [a, b]) = three(Mode::Classic);
     let spot = posted(&mut net, a, b, seeker);
     aim(&mut net, a, 1, 0.0, true);
-    net.ticks(FLIGHT_TICKS);
+    net.ticks(flight_ticks());
     assert!(matches!(status(&net, b), Status::Down { .. }));
     assert_eq!(status(&net, seeker), Status::Active);
     assert_eq!(downs(&net.take(1)), [(b, a)]);
 
-    let bow = round(&mut net).world.bows[0];
+    let rack = round(&mut net).world.racks[0].at;
     let food = hider_mut(&mut net, b).vitals.food;
-    place(&mut net, b, Vec2::new(bow.x, bow.z));
+    place(&mut net, b, Vec2::new(rack.x, rack.z));
     net.ticks(5);
-    assert_eq!(arrows(&mut net, b), 0, "a downed hider takes no bow");
+    assert_eq!(arrows(&mut net, b), 0, "a downed hider takes no weapon");
     assert!(
         hider_mut(&mut net, b).vitals.food < food,
         "but still hungers"
@@ -1559,10 +1672,10 @@ fn a_hiders_arrow_downs_a_teammate_who_stays_in_the_round_until_caught() {
 
     place(&mut net, b, spot + Vec2::new(0.0, ARROW_RANGE));
     place(&mut net, seeker, spot);
-    hider_mut(&mut net, seeker).arrows = BOW_ARROWS;
+    hider_mut(&mut net, seeker).arms = Some(Arms::full(Weapon::Bow));
     net.take(1);
     aim(&mut net, seeker, 1, 0.0, true);
-    net.ticks(FLIGHT_TICKS);
+    net.ticks(flight_ticks());
     assert_eq!(
         status(&net, b),
         Status::Caught,
@@ -1583,39 +1696,164 @@ fn a_seeker_catches_a_downed_hider_by_hand() {
 }
 
 fn arrows(net: &mut Net, id: PlayerId) -> u8 {
-    hider_mut(net, id).arrows
+    hider_mut(net, id).arms.map_or(0, |a| a.ammo)
+}
+
+/// The ground under rack `i`, and its weapon.
+fn rack(net: &mut Net, i: usize) -> (Vec2, Weapon) {
+    let r = round(net).world.racks[i];
+    (Vec2::new(r.at.x, r.at.z), r.weapon)
+}
+
+/// The index of the first rack holding `weapon`.
+fn rack_of(net: &mut Net, weapon: Weapon) -> usize {
+    round(net)
+        .world
+        .racks
+        .iter()
+        .position(|r| r.weapon == weapon)
+        .expect("every world racks every weapon")
 }
 
 #[test]
-fn a_player_takes_a_bow_it_walks_onto_and_the_bow_comes_back() {
+fn a_player_takes_a_weapon_it_walks_onto_and_the_rack_restocks() {
     let (mut net, seeker, [a, _]) = three(Mode::Classic);
-    let bows = round(&mut net).world.bows.clone();
-    assert_eq!(bows.len(), MAX_BOWS);
-    assert_eq!(quiver(&net.take(1)).0, 0b11, "every bow at the start");
-    let ground = |v: crate::geom::Vec3| Vec2::new(v.x, v.z);
-    place(&mut net, seeker, ground(bows[0]));
+    let all = (1u8 << MAX_RACKS) - 1;
+    assert_eq!(
+        quiver(&net.take(1)).0,
+        all,
+        "every rack stocked at the start"
+    );
+    let i = rack_of(&mut net, Weapon::Bow);
+    let (at, _) = rack(&mut net, i);
+    place(&mut net, seeker, at);
     net.tick();
-    assert_eq!(arrows(&mut net, seeker), BOW_ARROWS);
+    let full = Some(Arms::full(Weapon::Bow));
+    assert_eq!(hider_mut(&mut net, seeker).arms, full);
     let seen = quiver(&net.take(u64::from(seeker.0)));
-    assert_eq!(seen, (0b10, BOW_ARROWS), "the bow is gone, the quiver full");
-    assert_eq!(quiver(&net.take(u64::from(a.0))), (0b10, 0), "not yours");
+    assert_eq!(
+        seen,
+        (all & !(1 << i), full),
+        "the rack is bare, the hand full"
+    );
+    assert_eq!(quiver(&net.take(u64::from(a.0))), (all & !(1 << i), None));
 
-    place(&mut net, seeker, ground(bows[1]));
-    net.tick();
-    assert_eq!(round(&mut net).bows, 0b10, "a full quiver leaves a bow");
-
-    place(&mut net, a, ground(bows[1]));
-    net.tick();
-    assert_eq!(round(&mut net).bows, 0b00, "a hider takes one too");
-    assert_eq!(arrows(&mut net, a), BOW_ARROWS);
-    assert_eq!(quiver(&net.take(u64::from(a.0))), (0b00, BOW_ARROWS));
-
-    let far = far_from(&mut net, &[ground(bows[0]), ground(bows[1])]);
-    let farther = far_from(&mut net, &[ground(bows[0]), ground(bows[1]), far]);
+    let racks: Vec<Vec2> = (0..MAX_RACKS).map(|j| rack(&mut net, j).0).collect();
+    let far = far_from(&mut net, &racks);
+    let mut away = racks.clone();
+    away.push(far);
+    let farther = far_from(&mut net, &away);
     place(&mut net, seeker, far);
     place(&mut net, a, farther);
-    net.ticks(secs(BOW_REFILL_SECS) * 4);
-    assert_eq!(round(&mut net).bows, 0b11, "back again");
+    net.ticks(secs(RACK_REFILL_SECS) * 4);
+    assert_eq!(round(&mut net).racks, all, "restocked");
+}
+
+#[test]
+fn a_rack_upgrades_a_weaker_weapon_and_leaves_an_equal_or_stronger_one() {
+    let (mut net, seeker, [a, b]) = three(Mode::Classic);
+    let dagger = rack_of(&mut net, Weapon::Daggers);
+    let pistol = rack_of(&mut net, Weapon::Pistol);
+    let rifle = rack_of(&mut net, Weapon::Rifle);
+    let racks: Vec<Vec2> = (0..MAX_RACKS).map(|j| rack(&mut net, j).0).collect();
+    let far = far_from(&mut net, &racks);
+    place(&mut net, seeker, far);
+    let elsewhere = far_from(&mut net, &[far, racks[0]]);
+    place(&mut net, b, elsewhere);
+    let stocked = |net: &mut Net, i: usize| round(net).racks & (1 << i) != 0;
+    let spent_pistol = Some(Arms {
+        weapon: Weapon::Pistol,
+        ammo: 1,
+    });
+
+    hider_mut(&mut net, a).arms = spent_pistol;
+    place(&mut net, a, racks[dagger]);
+    net.tick();
+    assert_eq!(
+        hider_mut(&mut net, a).arms,
+        spent_pistol,
+        "daggers rank lower"
+    );
+    assert!(stocked(&mut net, dagger), "and stay on their rack");
+
+    place(&mut net, a, racks[pistol]);
+    net.tick();
+    assert_eq!(
+        hider_mut(&mut net, a).arms,
+        spent_pistol,
+        "an equal is no upgrade"
+    );
+    assert!(stocked(&mut net, pistol));
+
+    place(&mut net, a, racks[rifle]);
+    net.tick();
+    assert_eq!(
+        hider_mut(&mut net, a).arms,
+        Some(Arms::full(Weapon::Rifle)),
+        "a rifle replaces the pistol, fully loaded"
+    );
+    assert!(!stocked(&mut net, rifle));
+
+    hider_mut(&mut net, a).arms = None;
+    place(&mut net, a, racks[dagger]);
+    net.tick();
+    assert_eq!(
+        hider_mut(&mut net, a).arms,
+        Some(Arms::full(Weapon::Daggers)),
+        "empty hands take anything"
+    );
+}
+
+#[test]
+fn a_machine_gun_fires_every_other_tick_while_held_until_it_runs_dry() {
+    let (mut net, seeker, [a, b], _) = archery(Mode::Classic);
+    let far = round(&mut net).avatars[&b].state.body.pos;
+    place(&mut net, a, far);
+    hider_mut(&mut net, seeker).arms = Some(Arms {
+        weapon: Weapon::MachineGun,
+        ammo: 5,
+    });
+    let mut fired = Vec::new();
+    for t in 1..=16 {
+        aim(&mut net, seeker, t, 0.0, true);
+        fired.push(shots(&net.take(1)).0.len());
+    }
+    assert_eq!(
+        fired,
+        [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0],
+        "a round every 2 ticks, five in all"
+    );
+    assert_eq!(hider_mut(&mut net, seeker).arms, None, "empty hands");
+    assert!(
+        flights(&net.take(u64::from(seeker.0)))
+            .iter()
+            .all(|f| f.weapon == Weapon::MachineGun)
+    );
+
+    hider_mut(&mut net, seeker).arms = Some(Arms::full(Weapon::MachineGun));
+    aim(&mut net, seeker, 17, 0.0, false);
+    net.take(1);
+    for t in 18..=21 {
+        aim(&mut net, seeker, t, 0.0, true);
+    }
+    aim(&mut net, seeker, 22, 0.0, false);
+    aim(&mut net, seeker, 23, 0.0, false);
+    assert_eq!(shots(&net.take(1)).0.len(), 2, "letting go stops it");
+    assert_eq!(arrows(&mut net, seeker), Weapon::MachineGun.spec().ammo - 2);
+}
+
+#[test]
+fn a_rifle_shot_strikes_a_hider_off_the_line_that_daggers_miss() {
+    let off = |weapon: Weapon| {
+        let (mut net, seeker, [a, _], spot) = archery(Mode::Classic);
+        place(&mut net, a, spot + Vec2::new(1.2, ARROW_RANGE));
+        hider_mut(&mut net, seeker).arms = Some(Arms::full(weapon));
+        aim(&mut net, seeker, 1, 0.0, true);
+        net.ticks(flight_ticks());
+        status(&net, a)
+    };
+    assert_eq!(off(Weapon::Rifle), Status::Caught);
+    assert_eq!(off(Weapon::Daggers), Status::Active);
 }
 
 #[test]
@@ -1623,14 +1861,14 @@ fn an_arrow_flies_out_and_catches_a_hider_beyond_hand_reach_on_arrival() {
     let (mut net, seeker, [a, _], _) = archery(Mode::Classic);
     aim(&mut net, seeker, 1, 0.0, true);
     assert_eq!(status(&net, a), Status::Active, "not on the shot's tick");
-    assert_eq!(arrows(&mut net, seeker), BOW_ARROWS - 1);
+    assert_eq!(arrows(&mut net, seeker), bow() - 1);
     let msgs = net.take(u64::from(a.0));
     assert_eq!(shots(&msgs), (vec![seeker], vec![]));
     let loosed = flights(&msgs);
     assert_eq!(loosed.len(), 1);
     assert_eq!((loosed[0].by, loosed[0].landed), (seeker, false));
     let mut flown = 1;
-    while status(&net, a) == Status::Active && flown < FLIGHT_TICKS {
+    while status(&net, a) == Status::Active && flown < flight_ticks() {
         net.tick();
         flown += 1;
     }
@@ -1643,7 +1881,10 @@ fn an_arrow_flies_out_and_catches_a_hider_beyond_hand_reach_on_arrival() {
     assert!(landed[0].landed, "where it struck");
     net.tick();
     assert!(flights(&net.take(1)).is_empty(), "then gone");
-    assert_eq!(quiver(&net.take(u64::from(seeker.0))).1, BOW_ARROWS - 1);
+    assert_eq!(
+        quiver(&net.take(u64::from(seeker.0))).1.map(|a| a.ammo),
+        Some(bow() - 1)
+    );
 }
 
 #[test]
@@ -1654,9 +1895,9 @@ fn a_hider_who_steps_aside_before_the_arrow_arrives_is_missed() {
     place(
         &mut net,
         a,
-        spot + Vec2::new(ARROW_RADIUS + 0.6, ARROW_RANGE),
+        spot + Vec2::new(Weapon::Bow.spec().radius_at(ARROW_RANGE) + 0.6, ARROW_RANGE),
     );
-    net.ticks(FLIGHT_TICKS);
+    net.ticks(flight_ticks());
     assert_eq!(status(&net, a), Status::Active);
     assert!(flights(&net.take(1)).is_empty());
 }
@@ -1666,7 +1907,7 @@ fn the_first_target_along_the_way_is_struck_and_others_are_passed_through() {
     let (mut net, seeker, [a, b], spot) = archery(Mode::Classic);
     place(&mut net, b, spot + Vec2::new(0.0, ARROW_RANGE / 2.0));
     aim(&mut net, seeker, 1, 0.0, true);
-    net.ticks(FLIGHT_TICKS);
+    net.ticks(flight_ticks());
     assert_eq!(status(&net, b), Status::Caught, "the nearer");
     assert_eq!(status(&net, a), Status::Active, "the arrow stopped");
 
@@ -1678,7 +1919,7 @@ fn the_first_target_along_the_way_is_struck_and_others_are_passed_through() {
         until: Tick(u32::MAX),
     };
     aim(&mut net, a, 1, 0.0, true);
-    net.ticks(FLIGHT_TICKS);
+    net.ticks(flight_ticks());
     assert!(matches!(status(&net, seeker), Status::Down { .. }));
     assert_eq!(downs(&net.take(1)), [(seeker, a)], "not b again");
 }
@@ -1691,7 +1932,7 @@ fn an_arrow_is_gone_once_its_range_is_spent() {
     aim(&mut net, seeker, 1, 0.0, true);
     let from = flights(&net.take(1))[0].from;
     let mut last = None;
-    for _ in 0..FLIGHT_TICKS {
+    for _ in 0..flight_ticks() {
         net.tick();
         if let Some(f) = flights(&net.take(1)).first() {
             last = Some(*f);
@@ -1701,7 +1942,7 @@ fn an_arrow_is_gone_once_its_range_is_spent() {
     assert!(last.landed);
     let flown = Vec2::new(last.at.x - from.x, last.at.z - from.z).length();
     assert!(
-        (flown - CATCH_DIST * ARROW_REACH).abs() < 1e-3,
+        (flown - bow_range()).abs() < 1e-3,
         "the whole range: {flown}"
     );
     net.tick();
@@ -1714,7 +1955,7 @@ fn arrows_fly_the_same_for_the_same_seed() {
         let (mut net, seeker, [a, _], spot) = archery(Mode::Classic);
         place(&mut net, a, spot + Vec2::new(0.3, ARROW_RANGE));
         let mut seen = Vec::new();
-        for t in 1..=FLIGHT_TICKS {
+        for t in 1..=flight_ticks() {
             aim(&mut net, seeker, t, 0.0, t % 2 == 1);
             seen.push((flights(&net.take(1)), status(&net, a)));
         }
@@ -1733,27 +1974,30 @@ fn everyone_sees_who_holds_a_bow_until_its_last_arrow_is_spent() {
         avatars.iter().find(|s| s.id == id).expect("seen").armed
     };
     net.tick();
-    assert!(!armed(&mut net, seeker), "empty-handed");
-    let bow = round(&mut net).world.bows[0];
-    place(&mut net, seeker, Vec2::new(bow.x, bow.z));
+    assert_eq!(armed(&mut net, seeker), None, "empty-handed");
+    let i = rack_of(&mut net, Weapon::Bow);
+    let (at, _) = rack(&mut net, i);
+    place(&mut net, seeker, at);
     net.tick();
-    assert!(armed(&mut net, seeker), "took the bow");
-    let far = far_from(&mut net, &[Vec2::new(bow.x, bow.z)]);
+    assert_eq!(armed(&mut net, seeker), Some(Weapon::Bow), "took the bow");
+    let racks: Vec<Vec2> = (0..MAX_RACKS).map(|j| rack(&mut net, j).0).collect();
+    let far = far_from(&mut net, &racks);
     place(&mut net, seeker, far);
-    for t in 1..=u32::from(BOW_ARROWS) {
+    for t in 1..=u32::from(bow()) {
         aim(&mut net, seeker, 2 * t - 1, 0.0, true);
         aim(&mut net, seeker, 2 * t, 0.0, false);
         let left = arrows(&mut net, seeker);
-        assert_eq!(armed(&mut net, seeker), left > 0, "{left} left");
+        let want = (left > 0).then_some(Weapon::Bow);
+        assert_eq!(armed(&mut net, seeker), want, "{left} left");
     }
     net.tick();
-    assert!(!armed(&mut net, a), "a never had one");
+    assert_eq!(armed(&mut net, a), None, "a never had one");
 }
 
 #[test]
 fn without_a_bow_shoot_does_nothing() {
     let (mut net, seeker, [a, _], _) = archery(Mode::Classic);
-    hider_mut(&mut net, seeker).arrows = 0;
+    hider_mut(&mut net, seeker).arms = None;
     aim(&mut net, seeker, 1, 0.0, true);
     assert_eq!(status(&net, a), Status::Active);
     assert_eq!(shots(&net.take(1)), (vec![], vec![]));
@@ -1768,14 +2012,14 @@ fn an_arrow_off_the_aim_line_misses_and_is_spent() {
         spot + crate::geom::facing(OFF_LINE) * ARROW_RANGE,
     );
     aim(&mut net, seeker, 1, 0.0, true);
-    net.ticks(FLIGHT_TICKS);
+    net.ticks(flight_ticks());
     assert_eq!(status(&net, a), Status::Active);
-    assert_eq!(arrows(&mut net, seeker), BOW_ARROWS - 1);
+    assert_eq!(arrows(&mut net, seeker), bow() - 1);
     assert_eq!(shots(&net.take(1)), (vec![seeker], vec![]));
 
     aim(&mut net, seeker, 2, OFF_LINE, false);
     aim(&mut net, seeker, 3, OFF_LINE, true);
-    net.ticks(FLIGHT_TICKS);
+    net.ticks(flight_ticks());
     assert_eq!(status(&net, a), Status::Caught, "turned onto it, it hits");
 }
 
@@ -1790,7 +2034,7 @@ fn an_arrow_does_not_pass_through_a_wall() {
     round(&mut net).world.solids.push(solid);
     aim(&mut net, seeker, 1, 0.0, true);
     let mut landed = None;
-    for _ in 0..FLIGHT_TICKS {
+    for _ in 0..flight_ticks() {
         net.tick();
         landed = landed.or(flights(&net.take(1)).into_iter().find(|f| f.landed));
     }
@@ -1813,12 +2057,12 @@ fn holding_shoot_looses_one_arrow_however_long_it_is_held() {
     net.ticks(10);
     assert_eq!(
         arrows(&mut net, seeker),
-        BOW_ARROWS - 1,
+        bow() - 1,
         "the room repeats it too"
     );
     aim(&mut net, seeker, 11, 0.0, false);
     aim(&mut net, seeker, 12, 0.0, true);
-    assert_eq!(arrows(&mut net, seeker), BOW_ARROWS - 2, "a fresh press");
+    assert_eq!(arrows(&mut net, seeker), bow() - 2, "a fresh press");
     assert_eq!(shots(&net.take(1)).0.len(), 2);
 }
 
@@ -1826,12 +2070,12 @@ fn holding_shoot_looses_one_arrow_however_long_it_is_held() {
 fn an_arrow_freezes_in_freeze_and_turns_in_zombie() {
     let (mut net, seeker, [a, _], _) = archery(Mode::Freeze);
     aim(&mut net, seeker, 1, 0.0, true);
-    net.ticks(FLIGHT_TICKS);
+    net.ticks(flight_ticks());
     assert_eq!(status(&net, a), Status::Frozen);
 
     let (mut net, seeker, [a, _], _) = archery(Mode::Zombie);
     aim(&mut net, seeker, 1, 0.0, true);
-    net.ticks(FLIGHT_TICKS);
+    net.ticks(flight_ticks());
     assert_eq!(role(&net, a), Role::Seeker);
     assert!(matches!(status(&net, a), Status::Turning { .. }));
     assert_eq!(arrows(&mut net, a), 0, "a new zombie has no bow");
@@ -1845,7 +2089,7 @@ fn a_player_struck_earlier_in_the_tick_looses_no_arrow() {
     let spot = posted(&mut net, a, b, seeker);
     // Close enough that a's arrow arrives on the tick it is loosed.
     place(&mut net, b, spot + Vec2::new(0.0, 1.0));
-    hider_mut(&mut net, b).arrows = BOW_ARROWS;
+    hider_mut(&mut net, b).arms = Some(Arms::full(Weapon::Bow));
     let input = |yaw: f32| Input {
         tick: Tick(1),
         yaw,
@@ -1864,5 +2108,5 @@ fn a_player_struck_earlier_in_the_tick_looses_no_arrow() {
         Status::Active,
         "b was down before its turn"
     );
-    assert_eq!(arrows(&mut net, b), BOW_ARROWS, "and kept its arrow");
+    assert_eq!(arrows(&mut net, b), bow(), "and kept its arrow");
 }

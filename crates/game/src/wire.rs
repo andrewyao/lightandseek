@@ -11,12 +11,14 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    Arrow, AvatarState, Cause, Input, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Tick,
+    AvatarState, Cause, Input, LobbyConfig, Member, Phase, PlayerId, Projectile, Refusal, Role,
+    Tick,
 };
 use crate::rules::{Vitals, Zone};
+use crate::weapon::Arms;
 use crate::world::World;
 
-pub(crate) const VERSION: u8 = 8;
+pub(crate) const VERSION: u8 = 9;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,7 +79,7 @@ pub(crate) enum ServerMsg {
     /// Every tick during a round. Filtered per recipient: while hiding, the
     /// seeker gets no hiders. `ack` is the last `Input::tick` consumed for the
     /// recipient's avatar. `food` has bit `i` set while `World::food[i]` is
-    /// ripe. `vitals` are the recipient's own, while it is a living hider.
+    /// ripe. `vitals` are the recipient's own, while it is in play.
     Snapshot {
         tick: Tick,
         phase: Phase,
@@ -88,13 +90,13 @@ pub(crate) enum ServerMsg {
         vitals: Option<Vitals>,
         /// Bit `i` is set while `world.flasks[i]` is full.
         flasks: u8,
-        /// Bit `i` is set while a bow lies at `world.bows[i]`.
-        bows: u8,
-        /// The recipient's arrows left.
-        arrows: u8,
-        /// Arrows in flight, and those that landed this tick, in loose
-        /// order. At most `BOW_ARROWS` per player.
-        flights: Vec<Arrow>,
+        /// Bit `i` is set while `world.racks[i]` is stocked.
+        racks: u8,
+        /// What the recipient holds.
+        arms: Option<Arms>,
+        /// Shots in flight, and those that landed this tick, in firing
+        /// order. A machine gunner keeps about six in the air.
+        flights: Vec<Projectile>,
     },
     Caught {
         hider: PlayerId,
@@ -117,12 +119,12 @@ pub(crate) enum ServerMsg {
         hider: PlayerId,
         by: PlayerId,
     },
-    /// `by` loosed an arrow. Snapshots carry it in flight; whom it strikes
-    /// gets a `Caught` (a seeker's arrow) or `Downed` (a hider's).
+    /// `by` fired a shot. Snapshots carry it in flight; whom it strikes
+    /// gets a `Caught` (a seeker's shot) or `Downed` (a hider's).
     Shot {
         by: PlayerId,
     },
-    /// A hider's arrow from `by` put `player` down for `rules::DOWN_SECS`.
+    /// A hider's shot from `by` put `player` down for `rules::DOWN_SECS`.
     Downed {
         player: PlayerId,
         by: PlayerId,
@@ -155,6 +157,7 @@ mod tests {
     use super::*;
     use crate::geom::{Vec2, Vec3};
     use crate::model::{SceneKind, Status};
+    use crate::weapon::Weapon;
     use crate::world::{Material, Prop, Shape};
 
     fn round_start(world: World) -> ServerMsg {
@@ -223,7 +226,7 @@ mod tests {
                 },
                 role: Role::Hider,
                 status: crate::model::Status::Active,
-                armed: true,
+                armed: Some(Weapon::Pistol),
             }],
             zone: Zone {
                 half: 20.0,
@@ -241,11 +244,15 @@ mod tests {
                 }),
             }),
             flasks: 0b10,
-            bows: 0b01,
-            arrows: 2,
-            flights: vec![crate::model::Arrow {
+            racks: 0b10_0001,
+            arms: Some(Arms {
+                weapon: Weapon::MachineGun,
+                ammo: 130,
+            }),
+            flights: vec![Projectile {
                 id: 7,
                 by: PlayerId(1),
+                weapon: Weapon::Rifle,
                 from: Vec3::new(1.0, 0.6, 2.0),
                 at: Vec3::new(1.0, 0.6, 3.5),
                 yaw: 0.0,
@@ -257,8 +264,8 @@ mod tests {
             zone,
             food,
             vitals,
-            bows,
-            arrows,
+            racks,
+            arms,
             avatars,
             flights,
             ..
@@ -267,10 +274,21 @@ mod tests {
             panic!("a snapshot decodes");
         };
         assert_eq!((zone.ceiling, food), (5.0, 0b101));
-        assert_eq!((bows, arrows), (0b01, 2));
-        assert!(avatars[0].armed, "everyone sees who holds a bow");
+        assert_eq!(racks, 0b10_0001);
+        assert_eq!(
+            arms.map(|a| (a.weapon, a.ammo)),
+            Some((Weapon::MachineGun, 130))
+        );
+        assert_eq!(
+            avatars[0].armed,
+            Some(Weapon::Pistol),
+            "everyone sees what is in hand"
+        );
         assert_eq!(flights.len(), 1);
-        assert_eq!((flights[0].id, flights[0].at.z), (7, 3.5));
+        assert_eq!(
+            (flights[0].id, flights[0].weapon, flights[0].at.z),
+            (7, Weapon::Rifle, 3.5)
+        );
         assert_eq!(vitals.map(|v| (v.food, v.danger)), Some((0.25, 3)));
         assert_eq!(
             decode::<ServerMsg>(&encode(&snapshot_with(0.0, 0.0, f32::NAN))).err(),
@@ -292,7 +310,7 @@ mod tests {
         assert_eq!(
             decode::<ServerMsg>(&encode(&wild)).err(),
             Some(WireError::Malformed),
-            "non-finite arrow yaw"
+            "non-finite shot yaw"
         );
 
         let mut world = World::generate(SceneKind::Park, 1);
@@ -329,7 +347,7 @@ mod tests {
         assert_eq!(decode::<World>(&bytes), Ok(world));
         // The prop's material is the last byte before the empty spawn, pad,
         // spring, food, and flask lists, the 4-byte ceiling, and the empty
-        // bow list.
+        // rack list.
         let at = bytes.len() - 11;
         assert_eq!(bytes[at], Material::Water as u8);
         bytes[at] = 200;
@@ -357,9 +375,40 @@ mod tests {
             body: crate::model::Body::default(),
             role: Role::Seeker,
             status: down,
-            armed: false,
+            armed: None,
         });
         assert_eq!(decode::<AvatarState>(&bytes).map(|a| a.status), Ok(down));
+    }
+
+    #[test]
+    fn decode_rejects_an_unknown_weapon_and_a_flight_count_past_the_frame() {
+        let mut bytes = encode(&Arms {
+            weapon: Weapon::MachineGun,
+            ammo: 9,
+        });
+        assert_eq!(bytes[1], Weapon::MachineGun as u8);
+        bytes[1] = Weapon::ALL.len() as u8;
+        assert_eq!(decode::<Arms>(&bytes).err(), Some(WireError::Malformed));
+
+        let shot = Projectile {
+            id: 1,
+            by: PlayerId(1),
+            weapon: Weapon::MachineGun,
+            from: Vec3::new(0.0, 0.6, 0.0),
+            at: Vec3::new(0.0, 0.6, 3.0),
+            yaw: 0.0,
+            landed: false,
+        };
+        let busy = vec![shot; 16 * 14];
+        assert_eq!(decode::<Vec<Projectile>>(&encode(&busy)), Ok(busy));
+
+        let mut huge = vec![VERSION];
+        huge.extend([0xff, 0xff, 0xff, 0xff, 0x0f]);
+        assert_eq!(
+            decode::<Vec<Projectile>>(&huge).err(),
+            Some(WireError::Malformed),
+            "a count the bytes cannot hold"
+        );
     }
 
     #[test]

@@ -652,11 +652,11 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 }
                             })}
                         {h
-                            .arrows
-                            .map(|n| {
+                            .arms
+                            .map(|a| {
                                 view! {
-                                    <div class="bow" data-testid="bow">
-                                        {ui::quiver(n)}
+                                    <div class="weapon" data-testid="weapon">
+                                        {ui::quiver(a)}
                                         <span class="mouse-only">" (F to shoot)"</span>
                                     </div>
                                 }
@@ -784,7 +784,7 @@ fn TouchControls(sv: Sv, ui: Ui) -> impl IntoView {
         {move || {
             ui.hud
                 .get()
-                .and_then(|h| h.arrows)
+                .and_then(|h| h.arms)
                 .map(|_| {
                     view! {
                         <button

@@ -5,8 +5,8 @@ use game::rules::{
     BALANCE_STEP, DOWN_SECS, HUNGRY, MAX_BALANCE, MAX_BOTS, MAX_HUMANS, TICK_HZ, within_reach,
 };
 use game::{
-    AvatarView, Cause, Control, Dish, Link, LobbyConfig, Member, Mode, Phase, PlayerId, Potion,
-    Refusal, Role, Status, ViewState,
+    Arms, AvatarView, Cause, Control, Dish, Link, LobbyConfig, Member, Mode, Phase, PlayerId,
+    Potion, Refusal, Role, Status, ViewState, Weapon,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -94,16 +94,16 @@ pub struct Hud {
     pub blind: bool,
     /// Whom a spectator is watching.
     pub watching: Option<String>,
-    /// Your food and water in whole percent, while you are a living hider.
+    /// Your food and water in whole percent, while you are in play.
     pub meters: Option<Meters>,
     /// Whole seconds before the danger zone kills you, while you stand in it.
     pub danger: Option<u32>,
-    /// Ripe food underfoot, while you are a living hider.
+    /// Ripe food underfoot, while you are in play.
     pub snack: Option<Snack>,
-    /// The potion at work on you, while you are a living hider.
+    /// The potion at work on you, while you are in play.
     pub potion: Option<Draught>,
-    /// Arrows left in your bow, while you are in play with any.
-    pub arrows: Option<u8>,
+    /// What you hold, while you are in play with a shot left.
+    pub arms: Option<Arms>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -217,7 +217,10 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
         potion: view.vitals.and_then(|v| v.effect).map(|e| {
             let (name, note) = match e.potion {
                 Potion::Swift => ("Swift", "You run faster."),
-                Potion::Veil => ("Veiled", "The seeker can't see you."),
+                Potion::Veil => match view.me.map(|m| m.role) {
+                    Some(Role::Seeker) => ("Veiled", "Hiders can't see you."),
+                    _ => ("Veiled", "The seeker can't see you."),
+                },
                 Potion::Leap => ("Leap", "You jump far higher."),
             };
             Draught {
@@ -226,10 +229,7 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
                 seconds: u32::from(e.left).div_ceil(TICK_HZ),
             }
         }),
-        arrows: view
-            .me
-            .filter(|m| m.status.in_play() && view.arrows > 0)
-            .map(|_| view.arrows),
+        arms: view.me.filter(|m| m.status.in_play()).and(view.arms),
         snack: view.vitals.zip(view.me).and_then(|(v, me)| {
             let f = view.food.iter().find(|f| within_reach(me.body, f))?;
             Some(Snack {
@@ -276,16 +276,38 @@ pub fn caught(name: &str, mode: Mode) -> String {
     }
 }
 
-/// The toast when a hider's arrow from `by` puts `name` down.
+/// The toast when a hider's shot from `by` puts `name` down.
 pub fn downed(name: &str, by: &str) -> String {
     format!("{by} shot {name}: down for {DOWN_SECS}s")
 }
 
-/// What the HUD says about a bow with `arrows` left.
-pub fn quiver(arrows: u8) -> String {
-    match arrows {
-        1 => "Bow: 1 arrow".into(),
-        n => format!("Bow: {n} arrows"),
+pub fn weapon_name(weapon: Weapon) -> &'static str {
+    match weapon {
+        Weapon::Daggers => "Daggers",
+        Weapon::Bow => "Bow",
+        Weapon::Pistol => "Pistol",
+        Weapon::Rifle => "Rifle",
+        Weapon::MachineGun => "Machine gun",
+    }
+}
+
+/// What the HUD says about what you hold: shots left, or for an automatic
+/// weapon the whole seconds of held fire left.
+pub fn quiver(arms: Arms) -> String {
+    let name = weapon_name(arms.weapon);
+    let n = arms.ammo;
+    let unit = match arms.weapon {
+        Weapon::Daggers => ("left", "left"),
+        Weapon::Bow => ("arrow", "arrows"),
+        _ => ("shot", "shots"),
+    };
+    match arms.weapon.spec().auto {
+        Some(every) => {
+            let secs = (u32::from(n) * every).div_ceil(TICK_HZ);
+            format!("{name}: {secs} s")
+        }
+        None if n == 1 => format!("{name}: 1 {}", unit.0),
+        None => format!("{name}: {n} {}", unit.1),
     }
 }
 
@@ -434,7 +456,7 @@ mod tests {
             role,
             status,
             control: Control::Human,
-            armed: false,
+            armed: None,
         }
     }
 
@@ -459,8 +481,8 @@ mod tests {
             zone: None,
             food: Vec::new(),
             flasks: Vec::new(),
-            bows: Vec::new(),
-            arrows: 0,
+            racks: Vec::new(),
+            arms: None,
             flights: Vec::new(),
             down_left: None,
             vitals: None,
@@ -630,22 +652,38 @@ mod tests {
         assert_eq!(
             hud(&v, Camera::Follow).snack,
             None,
-            "the seeker eats nothing"
+            "out of play, nothing to eat"
         );
+        v.vitals = Some(game::Vitals::FULL);
+        v.me = Some(avatar(1, Role::Seeker, Status::Active));
+        let h = hud(&v, Camera::Follow);
+        assert_eq!(h.snack, snack(0), "a seeker eats too");
+        assert!(h.meters.is_some(), "and watches its meters");
     }
 
     #[test]
-    fn anyone_in_play_with_arrows_sees_the_bow_and_a_downed_player_its_countdown() {
+    fn anyone_in_play_with_a_weapon_sees_it_and_a_downed_player_its_countdown() {
         let roster = [member(2, Control::Bot, Link::Online)];
+        let pistol = Arms {
+            weapon: Weapon::Pistol,
+            ammo: 4,
+        };
         for role in [Role::Seeker, Role::Hider] {
             let me = avatar(1, role, Status::Active);
             let mut v = view(&roster, SEEKING, Some(me), Vec::new());
-            assert_eq!(hud(&v, Camera::Follow).arrows, None, "{role:?} unarmed");
-            v.arrows = 2;
-            assert_eq!(hud(&v, Camera::Follow).arrows, Some(2), "{role:?}");
+            assert_eq!(hud(&v, Camera::Follow).arms, None, "{role:?} unarmed");
+            v.arms = Some(pistol);
+            assert_eq!(hud(&v, Camera::Follow).arms, Some(pistol), "{role:?}");
         }
-        assert_eq!(quiver(3), "Bow: 3 arrows");
-        assert_eq!(quiver(1), "Bow: 1 arrow");
+        let held = |weapon, ammo| quiver(Arms { weapon, ammo });
+        assert_eq!(held(Weapon::Pistol, 4), "Pistol: 4 shots");
+        assert_eq!(held(Weapon::Rifle, 1), "Rifle: 1 shot");
+        assert_eq!(held(Weapon::Bow, 3), "Bow: 3 arrows");
+        assert_eq!(held(Weapon::Bow, 1), "Bow: 1 arrow");
+        assert_eq!(held(Weapon::Daggers, 2), "Daggers: 2 left");
+        assert_eq!(held(Weapon::MachineGun, 200), "Machine gun: 20 s");
+        assert_eq!(held(Weapon::MachineGun, 130), "Machine gun: 13 s");
+        assert_eq!(held(Weapon::MachineGun, 1), "Machine gun: 1 s", "rounds up");
 
         let me = avatar(1, Role::Seeker, Status::Down { until: Tick(300) });
         let mut v = view(&roster, SEEKING, Some(me), Vec::new());

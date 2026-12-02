@@ -1,6 +1,6 @@
 //! A frame of the game as the engine draws it: props and avatars as lit
-//! shapes, the seeker's catch wedge, an archer's aim line and arrows in
-//! flight, and each scene's sky and ground.
+//! shapes, the seeker's catch wedge, weapons on racks and in hand, a
+//! shooter's aim cone and shots in flight, and each scene's sky and ground.
 //!
 //! `game::Vec2(x, y)` is world `(x, 0, y)`; both crates put yaw 0 on +Z.
 
@@ -8,10 +8,10 @@ use engine::figure::{self, Character, Figure, Joint};
 use engine::{
     Environment, FollowCamera, Instance, Material, SceneDraw, Shape, View, Wedge, facing,
 };
-use game::rules::{ARROW_REACH, CATCH_DIST, CATCH_HALF_ANGLE};
+use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE, Tuning};
 use game::{
-    Arrow, AvatarView, Body, Dish, Flask, Food, PlayerId, Potion, Role, SceneKind, Status, Vec2,
-    ViewState, World, Zone,
+    AvatarView, Body, Dish, Flask, Food, PlayerId, Potion, Projectile, Rack, Role, SceneKind,
+    Status, Vec2, ViewState, Weapon, World, Zone,
 };
 use glam::{Mat3, Mat4, Quat, Vec3};
 
@@ -21,9 +21,7 @@ pub const SEEKER: [f32; 3] = [0.9, 0.16, 0.12];
 /// A frozen hider's colour, whoever it is.
 pub const ICE: [f32; 3] = [0.55, 0.85, 1.0];
 const WEDGE: [f32; 4] = [0.95, 0.05, 0.05, 0.8];
-const AIM: [f32; 4] = [1.0, 0.85, 0.2, 0.35];
-/// The aim line is this wide all along.
-const AIM_WIDTH: f32 = 0.08;
+const AIM: [f32; 4] = [1.0, 0.85, 0.2, 0.22];
 const BOW_WOOD: [f32; 3] = [0.45, 0.26, 0.1];
 const BOW_STRING: [f32; 3] = [0.92, 0.9, 0.8];
 const ARROW_TIP: [f32; 3] = [1.0, 0.85, 0.2];
@@ -45,7 +43,19 @@ const HELD_BOW: f32 = 0.45;
 const BOW_RADIUS: f32 = 0.55;
 const BOW_SPAN: f32 = 1.2;
 const BOW_SEGMENTS: usize = 6;
-/// A player an arrow has down is drawn at this share of its colour.
+/// A rack is a dark disc this wide, ringed in its weapon's glow.
+const RACK: f32 = 1.1;
+const RACK_RIM: f32 = 0.12;
+const RACK_DISC: [f32; 3] = [0.16, 0.16, 0.18];
+const STEEL: [f32; 3] = [0.3, 0.32, 0.36];
+const BLADE: [f32; 3] = [0.82, 0.86, 0.9];
+const GRIP: [f32; 3] = [0.32, 0.18, 0.08];
+/// A bullet in flight is a glowing streak this long.
+const TRACER: f32 = 0.7;
+/// A thrown dagger is drawn this much larger than one in hand, to read
+/// in flight.
+const THROWN: f32 = 1.6;
+/// A player a shot has down is drawn at this share of its colour.
 const DOWN_SHADE: f32 = 0.4;
 const PAD: [f32; 3] = [0.25, 0.95, 1.0];
 const DANGER: [f32; 3] = [1.0, 0.12, 0.1];
@@ -236,6 +246,135 @@ fn held_bow(figure: &Figure) -> Vec<Instance> {
         out.extend(arrow(nock + dir * ARROW_LENGTH, dir, ARROW_LENGTH));
     }
     out
+}
+
+/// Each weapon's glow: on its rack's rim, its sight or tip, and its shots.
+fn accent(weapon: Weapon) -> [f32; 3] {
+    match weapon {
+        Weapon::Daggers => [0.85, 0.95, 1.0],
+        Weapon::Bow => ARROW_TIP,
+        Weapon::Pistol => [0.4, 1.0, 0.5],
+        Weapon::Rifle => [0.35, 0.65, 1.0],
+        Weapon::MachineGun => [1.0, 0.35, 0.25],
+    }
+}
+
+/// A box `size` across centred on `at`, in a weapon's frame.
+fn piece(at: [f32; 3], size: [f32; 3], color: [f32; 3], material: Material) -> Instance {
+    Instance::new(Shape::Box, Vec3::from(at), Vec3::from(size), 0.0, color).with_material(material)
+}
+
+/// A weapon other than the bow, at an avatar's scale, in a frame with its
+/// grip at the origin, its muzzle or point toward +X, and +Y up. Daggers
+/// are one dagger.
+fn arm_parts(weapon: Weapon) -> Vec<Instance> {
+    use Material::{Glow, Metal, Wood};
+    let glow = accent(weapon);
+    match weapon {
+        Weapon::Daggers | Weapon::Bow => vec![
+            piece([-0.06, 0.0, 0.0], [0.12, 0.035, 0.035], GRIP, Wood),
+            piece([0.005, 0.0, 0.0], [0.02, 0.03, 0.12], STEEL, Metal),
+            piece([0.12, 0.0, 0.0], [0.2, 0.012, 0.05], BLADE, Metal),
+            piece([0.235, 0.0, 0.0], [0.04, 0.014, 0.03], glow, Glow),
+        ],
+        Weapon::Pistol => vec![
+            piece([0.08, 0.05, 0.0], [0.24, 0.06, 0.045], STEEL, Metal),
+            piece([-0.01, -0.02, 0.0], [0.06, 0.12, 0.04], GRIP, Wood),
+            piece([0.205, 0.05, 0.0], [0.012, 0.03, 0.03], glow, Glow),
+        ],
+        Weapon::Rifle => vec![
+            piece([0.4, 0.04, 0.0], [0.56, 0.03, 0.03], STEEL, Metal),
+            piece([0.04, 0.03, 0.0], [0.24, 0.07, 0.05], STEEL, Metal),
+            piece([-0.22, 0.0, 0.0], [0.3, 0.08, 0.045], GRIP, Wood),
+            piece([0.06, 0.1, 0.0], [0.2, 0.035, 0.035], glow, Glow),
+        ],
+        Weapon::MachineGun => vec![
+            piece([0.45, 0.04, 0.0], [0.5, 0.05, 0.05], STEEL, Metal),
+            piece([0.06, 0.03, 0.0], [0.32, 0.1, 0.07], STEEL, Metal),
+            piece([-0.2, 0.0, 0.0], [0.2, 0.08, 0.05], GRIP, Wood),
+            Instance::new(
+                Shape::Cylinder,
+                Vec3::new(0.08, 0.1, 0.0),
+                Vec3::new(0.22, 0.04, 0.22),
+                0.0,
+                glow,
+            )
+            .with_material(Glow),
+        ],
+    }
+}
+
+/// `parts` moved into `place`.
+fn placed(place: Mat4, parts: Vec<Instance>) -> impl Iterator<Item = Instance> {
+    parts.into_iter().map(move |i| Instance {
+        model: place * i.model,
+        ..i
+    })
+}
+
+/// The frame at `at` whose +X points along `dir` and whose +Y is as near
+/// up as that allows.
+fn aimed(at: Vec3, dir: Vec3) -> Mat4 {
+    let dir = dir.normalize_or(Vec3::Z);
+    let side = dir.cross(Vec3::Y).normalize_or(Vec3::X);
+    Mat4::from_translation(at) * Mat4::from_mat3(Mat3::from_cols(dir, side.cross(dir), side))
+}
+
+/// A rack at `at`, turned `turn` about +Y: a dark disc ringed in the
+/// weapon's glow, and the weapon lying flat on it. Daggers lie as a
+/// crossed pair.
+fn rack(at: Vec3, turn: f32, weapon: Weapon) -> Vec<Instance> {
+    let disc = |d: f32, y: f32, color| {
+        Instance::new(
+            Shape::Cylinder,
+            at + Vec3::Y * y,
+            Vec3::new(d, 0.04, d),
+            0.0,
+            color,
+        )
+    };
+    let mut out = vec![
+        disc(RACK, 0.02, accent(weapon)).with_material(Material::Glow),
+        disc(RACK - 2.0 * RACK_RIM, 0.025, RACK_DISC).with_material(Material::Metal),
+    ];
+    let top = at + Vec3::Y * 0.05;
+    let flat = |turn: f32, shift: Vec3| {
+        let ahead = Quat::from_rotation_y(turn) * Vec3::Z;
+        let lie = Mat3::from_cols(ahead, Vec3::Y.cross(ahead), Vec3::Y);
+        Mat4::from_translation(top + shift) * Mat4::from_mat3(lie)
+    };
+    match weapon {
+        Weapon::Bow => out.extend(bow(top, turn)),
+        Weapon::Daggers => {
+            for (t, dx) in [(turn, -0.08), (turn + 0.7, 0.08)] {
+                out.extend(placed(flat(t, Vec3::new(dx, 0.0, -0.1)), arm_parts(weapon)));
+            }
+        }
+        _ => {
+            let length = match weapon {
+                Weapon::Pistol => 0.25,
+                _ => 0.6,
+            };
+            let back = Quat::from_rotation_y(turn) * Vec3::Z * -length * 0.4;
+            out.extend(placed(flat(turn, back), arm_parts(weapon)));
+        }
+    }
+    out
+}
+
+/// What `figure` holds. The bow in its left hand; anything else in its
+/// right, pointing ahead, and as it aims, along the line from its right
+/// hand to its outstretched left.
+fn held(figure: &Figure, weapon: Weapon) -> Vec<Instance> {
+    if weapon == Weapon::Bow {
+        return held_bow(figure);
+    }
+    let at = |j: Joint| Vec3::from(figure::joint(figure, j).translation);
+    let (hand, reach) = (at(Joint::RightHand), at(Joint::LeftHand));
+    let ahead = facing(figure.yaw);
+    let aim = figure.pose.aim.clamp(0.0, 1.0);
+    let dir = ahead.lerp((reach - hand).normalize_or(ahead), aim);
+    placed(aimed(hand, dir), arm_parts(weapon)).collect()
 }
 
 /// A dish built from a few shapes, at an avatar's scale: one is 0.98 tall.
@@ -478,19 +617,20 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// Adds ripe `food`, full `flasks`, `bows`, and the edge of `zone`: red
-    /// strips on the ground along its sides and a red frame at its ceiling.
+    /// Adds ripe `food`, full `flasks`, stocked `racks`, and the edge of
+    /// `zone`: red strips on the ground along its sides and a red frame at
+    /// its ceiling.
     pub fn with_supplies(
         mut self,
         zone: Option<Zone>,
         food: &[Food],
         flasks: &[Flask],
-        bows: &[game::Vec3],
+        racks: &[Rack],
     ) -> Scene {
-        for b in bows {
-            let at = Vec3::new(b.x, b.y, b.z);
+        for r in racks {
+            let at = Vec3::new(r.at.x, r.at.y, r.at.z);
             let turn = (at.x * 39.346 + at.z * 11.135).sin() * std::f32::consts::PI;
-            self.instances.extend(bow(at, turn));
+            self.instances.extend(rack(at, turn, r.weapon));
         }
         for f in flasks {
             let at = Vec3::new(f.at.x, f.at.y, f.at.z);
@@ -542,23 +682,27 @@ impl Scene {
         self
     }
 
-    /// Lays the aim line of an archer standing at `body` along the ground:
-    /// a thin line as far as its arrow flies under `catch_dist`.
-    pub fn with_aim(mut self, body: Body, catch_dist: f32) -> Scene {
-        let radius = catch_dist * ARROW_REACH;
+    /// Lays the cone a `weapon` covers from `body` along the ground under
+    /// `tuning`: as long as its range, and at its end as wide across as a
+    /// shot that has flown that far strikes.
+    pub fn with_aim(mut self, body: Body, weapon: Weapon, tuning: Tuning) -> Scene {
+        let spec = weapon.spec();
+        let radius = spec.range(tuning).max(0.1);
         self.wedges.push(Wedge {
             center: feet(body) + Vec3::Y * 0.03,
             yaw: body.yaw,
-            half_angle: (AIM_WIDTH / 2.0 / radius.max(0.1)).atan(),
+            half_angle: (spec.radius_at(radius) / radius).atan(),
             radius,
             color: AIM,
         });
         self
     }
 
-    /// Adds each arrow in `flights`: one in flight with a fading trail as
-    /// long as it has flown, one that just landed as a puff.
-    pub fn with_flights(mut self, flights: &[Arrow]) -> Scene {
+    /// Adds each shot in `flights` as its weapon throws it: an arrow, a
+    /// thrown dagger, or a bullet's glowing streak, in flight with a
+    /// fading trail as long as it has flown, and one that just landed as a
+    /// puff.
+    pub fn with_flights(mut self, flights: &[Projectile]) -> Scene {
         for a in flights {
             let tip = Vec3::new(a.at.x, a.at.y + ARROW_LIFT, a.at.z);
             if a.landed {
@@ -570,11 +714,31 @@ impl Scene {
             }
             let dir = facing(a.yaw);
             let flown = Vec2::new(a.at.x - a.from.x, a.at.z - a.from.z).length();
-            self.instances.extend(arrow(tip, dir, ARROW_LENGTH));
-            let trail = (flown - ARROW_LENGTH).clamp(0.0, TRAIL);
+            let length = match a.weapon {
+                Weapon::Bow => {
+                    self.instances.extend(arrow(tip, dir, ARROW_LENGTH));
+                    ARROW_LENGTH
+                }
+                Weapon::Daggers => {
+                    let reach = 0.255 * THROWN;
+                    let place =
+                        aimed(tip - dir * reach, dir) * Mat4::from_scale(Vec3::splat(THROWN));
+                    self.instances.extend(placed(place, arm_parts(a.weapon)));
+                    reach + 0.12 * THROWN
+                }
+                Weapon::Pistol | Weapon::Rifle | Weapon::MachineGun => {
+                    let streak = TRACER.min(flown.max(0.05));
+                    self.instances.push(
+                        rod(tip - dir * streak, tip, [0.04; 2], accent(a.weapon))
+                            .with_material(Material::Glow),
+                    );
+                    streak
+                }
+            };
+            let trail = (flown - length).clamp(0.0, TRAIL);
             if trail > 0.0 {
                 self.wedges.push(Wedge {
-                    center: tip - dir * (ARROW_LENGTH + trail),
+                    center: tip - dir * (length + trail),
                     yaw: a.yaw,
                     half_angle: (0.03 / trail).atan(),
                     radius: trail,
@@ -649,8 +813,8 @@ pub fn scene(
                 },
                 pose: gaits.pose(a.id),
             };
-            if a.armed {
-                instances.extend(held_bow(&figure));
+            if let Some(weapon) = a.armed {
+                instances.extend(held(&figure, weapon));
             }
             figures.push(figure);
         }
@@ -783,7 +947,7 @@ mod tests {
             role,
             status,
             control: Control::Human,
-            armed: false,
+            armed: None,
         }
     }
 
@@ -911,45 +1075,118 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_bow_lies_flat_around_its_spot_with_a_glowing_arrow() {
-        let world = World::open(SceneKind::Park);
-        let base = scene(&world, &[], None, &Gaits::default());
-        let at = game::Vec3::new(6.0, 0.0, -3.0);
-        let s = base.clone().with_supplies(None, &[], &[], &[at]);
-        let added = &s.instances[base.instances.len()..];
-        assert!(added.len() > BOW_SEGMENTS, "an arc, a string, an arrow");
-        assert!(added.iter().any(|i| i.material == Material::Glow));
-        for i in added {
-            let c = centre(i);
-            assert!(c.y < 0.1, "{c:?} lies on the ground");
-            assert!(
-                Vec2::new(c.x - 6.0, c.z + 3.0).length() < 1.5,
-                "{c:?} around the spot"
-            );
+    fn on_rack(weapon: Weapon) -> Rack {
+        Rack {
+            at: game::Vec3::new(6.0, 0.0, -3.0),
+            weapon,
         }
     }
 
     #[test]
-    fn an_archer_lays_a_thin_aim_line_as_long_as_its_arrow_flies() {
+    fn every_rack_lies_on_its_glowing_disc_and_each_kind_looks_its_own() {
+        let world = World::open(SceneKind::Park);
+        let base = scene(&world, &[], None, &Gaits::default());
+        let mut looks = Vec::new();
+        for weapon in Weapon::ALL {
+            let s = base
+                .clone()
+                .with_supplies(None, &[], &[], &[on_rack(weapon)]);
+            let added = &s.instances[base.instances.len()..];
+            assert!(added.len() > 3, "{weapon:?}: a disc and a weapon");
+            for i in added {
+                let c = centre(i);
+                assert!(c.y < 0.15, "{weapon:?}: {c:?} lies on the ground");
+                assert!(
+                    Vec2::new(c.x - 6.0, c.z + 3.0).length() < RACK,
+                    "{weapon:?}: {c:?} on its rack"
+                );
+            }
+            let rim = added[0];
+            assert_eq!(rim.material, Material::Glow);
+            assert_eq!(rim.color, accent(weapon));
+            let mut shape: Vec<(Shape, [i32; 3])> = added
+                .iter()
+                .map(|i| {
+                    let size = i.model.to_scale_rotation_translation().0;
+                    (i.shape, (size * 1000.0).round().as_ivec3().to_array())
+                })
+                .collect();
+            shape.sort_by_key(|(s, k)| (format!("{s:?}"), *k));
+            looks.push(shape);
+        }
+        for (i, a) in looks.iter().enumerate() {
+            for b in &looks[i + 1..] {
+                assert_ne!(a, b, "two kinds look alike");
+            }
+        }
+    }
+
+    #[test]
+    fn the_aim_cone_runs_as_far_as_a_shot_flies_and_opens_as_wide_as_it_strikes() {
         let world = World::open(SceneKind::Park);
         let seeker = avatar(1, Role::Seeker, Status::Active, Vec2::ZERO);
         let base = scene(&world, &[seeker], None, &Gaits::default()).with_reach(2.0);
-        let aimed = base.clone().with_aim(seeker.body, 2.0);
-        let aim = aimed.wedges.last().copied().expect("an aim line");
-        assert_eq!(aim.radius, 2.0 * ARROW_REACH);
-        let width = 2.0 * aim.radius * aim.half_angle.tan();
-        assert!((width - AIM_WIDTH).abs() < 1e-4, "{width} wide at its end");
+        let tuning = Tuning::default();
+        let cone = |weapon| {
+            let aimed = base.clone().with_aim(seeker.body, weapon, tuning);
+            aimed.wedges.last().copied().expect("an aim cone")
+        };
+        for weapon in Weapon::ALL {
+            let spec = weapon.spec();
+            let aim = cone(weapon);
+            assert_eq!(aim.radius, spec.range(tuning), "{weapon:?}");
+            let half = aim.radius * aim.half_angle.tan();
+            let want = spec.radius + spec.range(tuning) * spec.half_angle.tan();
+            assert!((half - want).abs() < 1e-4, "{weapon:?}: {half} not {want}");
+        }
+        assert!(cone(Weapon::Rifle).half_angle > cone(Weapon::Pistol).half_angle);
+        assert_eq!(
+            base.clone()
+                .with_aim(seeker.body, Weapon::Bow, Tuning::new(100))
+                .wedges
+                .last()
+                .map(|w| w.radius),
+            Some(Weapon::Bow.spec().range(Tuning::new(100))),
+            "balance stretches it"
+        );
     }
 
-    fn flight(from: f32, at: f32, landed: bool) -> Arrow {
-        Arrow {
+    fn flight(from: f32, at: f32, landed: bool) -> Projectile {
+        fired(Weapon::Bow, from, at, landed)
+    }
+
+    fn fired(weapon: Weapon, from: f32, at: f32, landed: bool) -> Projectile {
+        Projectile {
             id: 1,
             by: PlayerId(1),
+            weapon,
             from: game::Vec3::new(2.0, EYE_Y, from),
             at: game::Vec3::new(2.0, EYE_Y, at),
             yaw: 0.0,
             landed,
+        }
+    }
+
+    #[test]
+    fn each_kind_of_shot_flies_its_own_shape_along_its_line() {
+        let world = World::open(SceneKind::Park);
+        let base = scene(&world, &[], None, &Gaits::default());
+        let parts = |weapon| {
+            let s = base.clone().with_flights(&[fired(weapon, 0.0, 6.0, false)]);
+            s.instances[base.instances.len()..].to_vec()
+        };
+        let tracer = parts(Weapon::Rifle);
+        assert_eq!(tracer.len(), 1, "a bullet is one streak");
+        assert_eq!(tracer[0].material, Material::Glow);
+        let c = centre(&tracer[0]);
+        assert!((c.z - (6.0 - TRACER / 2.0)).abs() < 1e-4, "behind its tip");
+        let dagger = parts(Weapon::Daggers);
+        let steel = |p: &[Instance]| p.iter().any(|i| i.material == Material::Metal);
+        assert!(steel(&dagger), "a steel blade");
+        assert!(!steel(&parts(Weapon::Bow)), "unlike an arrow");
+        for i in &dagger {
+            let c = centre(i);
+            assert!((c.x - 2.0).abs() < 1e-4 && c.z <= 6.0 + 1e-4, "{c:?}");
         }
     }
 
@@ -992,11 +1229,32 @@ mod tests {
     }
 
     #[test]
+    fn a_gunner_holds_its_gun_in_the_right_hand_pointing_ahead() {
+        let world = World::open(SceneKind::Park);
+        let mut gunner = avatar(1, Role::Hider, Status::Active, Vec2::new(3.0, 1.0));
+        let bare = scene(&world, &[gunner], None, &Gaits::default());
+        gunner.armed = Some(Weapon::Rifle);
+        let s = scene(&world, &[gunner], None, &Gaits::default());
+        let parts = &s.instances[bare.instances.len()..];
+        assert_eq!(parts.len(), arm_parts(Weapon::Rifle).len());
+        let hand = Vec3::from(figure::joint(&s.figures[0], Joint::RightHand).translation);
+        let sight = parts
+            .iter()
+            .find(|i| i.material == Material::Glow)
+            .expect("a glowing sight");
+        let ahead = (centre(sight) - hand).dot(facing(gunner.body.yaw));
+        assert!(ahead > 0.0, "pointing ahead: {ahead}");
+        for i in parts {
+            assert!(centre(i).distance(hand) < 0.8, "{:?} in hand", centre(i));
+        }
+    }
+
+    #[test]
     fn an_armed_player_holds_a_bow_in_the_left_hand_and_nocks_an_arrow_to_draw() {
         let world = World::open(SceneKind::Park);
         let mut archer = avatar(1, Role::Seeker, Status::Active, Vec2::new(3.0, 1.0));
         let bare = scene(&world, &[archer], None, &Gaits::default());
-        archer.armed = true;
+        archer.armed = Some(Weapon::Bow);
         let rest = scene(&world, &[archer], None, &Gaits::default());
         let held = &rest.instances[bare.instances.len()..];
         assert!(held.len() > BOW_SEGMENTS, "a bow and its string");

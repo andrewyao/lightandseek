@@ -1,7 +1,8 @@
-//! Renders park, city, and kitchen with a few avatars to PNGs, from above
-//! and through the seeker's follow camera with its aim line, every dish,
-//! potion, and a bow close up beside an avatar for scale, and archers at
-//! full draw with an arrow in flight.
+//! Renders park, city, and kitchen with a few avatars and every weapon rack
+//! to PNGs, from above and through the seeker's follow camera with a
+//! rifle's aim cone, every dish, potion, and weapon rack close up beside an
+//! avatar for scale, and a shooter with each weapon, aiming, with a shot of
+//! each kind in flight.
 //!
 //! cargo run -p client --example scenes -- [out-dir]
 
@@ -12,8 +13,10 @@ use client::gait::Gaits;
 use engine::figure::Pose;
 use engine::{Offscreen, OrbitCamera, write_png};
 use game::geom::yaw_toward;
+use game::rules::Tuning;
 use game::{
-    AvatarView, Body, Control, Dish, Flask, Food, PlayerId, Potion, Role, SceneKind, Status, World,
+    AvatarView, Body, Control, Dish, Flask, Food, PlayerId, Potion, Projectile, Rack, Role,
+    SceneKind, Status, Weapon, World,
 };
 use glam::Vec3;
 
@@ -47,8 +50,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .collect();
         let zone = game::rules::zone(&world, 0.7);
         let scene = draw::scene(&world, &avatars, None, &gaits)
-            .with_supplies(Some(zone), &world.food, &world.flasks, &world.bows)
-            .with_aim(avatars[0].body, game::rules::CATCH_DIST);
+            .with_supplies(Some(zone), &world.food, &world.flasks, &world.racks)
+            .with_aim(avatars[0].body, Weapon::Rifle, Tuning::default());
 
         let mut top = OrbitCamera::new(Vec3::ZERO);
         top.pitch = 1.4;
@@ -77,47 +80,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Both bodies at full draw, armed and facing +Z, an arrow in flight ahead
-/// of them, and one holding a bow at rest, seen from `yaw`.
+/// A shooter with each weapon facing +Z, all but the last aiming, a shot
+/// of each kind in flight ahead of them, seen from `yaw`.
 fn archers(off: &mut Offscreen, yaw: f32) -> Vec<u8> {
     let world = World::open(SceneKind::Park);
-    let at = |id: u32, x: f32| AvatarView {
-        id: PlayerId(id),
-        body: Body {
-            pos: game::Vec2::new(x, 0.0),
-            ..Body::default()
-        },
-        role: if id == 1 { Role::Seeker } else { Role::Hider },
-        status: Status::Active,
-        control: Control::Human,
-        armed: true,
-    };
-    let avatars = [at(1, -0.8), at(2, 0.2), at(3, 1.2)];
+    let x = |i: usize| (i as f32 - 2.0) * 1.1;
+    let avatars: Vec<AvatarView> = Weapon::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &weapon)| AvatarView {
+            id: PlayerId(i as u32 + 1),
+            body: Body {
+                pos: game::Vec2::new(x(i), 0.0),
+                ..Body::default()
+            },
+            role: if i == 0 { Role::Seeker } else { Role::Hider },
+            status: Status::Active,
+            control: Control::Human,
+            armed: Some(weapon),
+        })
+        .collect();
     let full = Pose {
         aim: 1.0,
         ..Pose::default()
     };
-    let gaits: Gaits = [(PlayerId(1), full), (PlayerId(2), full)]
-        .into_iter()
+    let gaits: Gaits = avatars
+        .iter()
+        .take(Weapon::ALL.len() - 1)
+        .map(|a| (a.id, full))
         .collect();
     let eye = game::rules::EYE_Y;
-    let flight = game::Arrow {
-        id: 0,
-        by: PlayerId(1),
-        from: game::Vec3::new(-0.8, eye, 0.0),
-        at: game::Vec3::new(-0.8, eye, 2.6),
-        yaw: 0.0,
-        landed: false,
-    };
-    let scene = draw::scene(&world, &avatars, None, &gaits).with_flights(&[flight]);
-    let mut cam = OrbitCamera::new(Vec3::new(0.0, 0.6, 0.6));
+    let flights: Vec<Projectile> = Weapon::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &weapon)| Projectile {
+            id: i as u32,
+            by: PlayerId(i as u32 + 1),
+            weapon,
+            from: game::Vec3::new(x(i), eye, 0.0),
+            at: game::Vec3::new(x(i), eye, 2.6),
+            yaw: 0.0,
+            landed: false,
+        })
+        .collect();
+    let scene = draw::scene(&world, &avatars, None, &gaits).with_flights(&flights);
+    let mut cam = OrbitCamera::new(Vec3::new(0.0, 0.6, 0.8));
     cam.yaw = yaw;
-    cam.pitch = 0.2;
-    cam.distance = 3.2;
+    cam.pitch = 0.25;
+    cam.distance = 5.5;
     off.render(&cam.view(off.aspect()), &scene.draw())
 }
 
-/// Every dish in a row on open ground, a hider standing at one end.
+/// Every dish in a row on open ground, the potions and a rack of each
+/// weapon behind, and a hider standing at one end.
 fn dishes(off: &mut Offscreen) -> Vec<u8> {
     let all = [
         Dish::Berries,
@@ -158,14 +173,21 @@ fn dishes(off: &mut Offscreen) -> Vec<u8> {
         role: Role::Hider,
         status: Status::Active,
         control: Control::Human,
-        armed: false,
+        armed: None,
     };
-    let bows = [game::Vec3::new(x(8), 0.0, 1.4)];
+    let racks: Vec<Rack> = Weapon::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &weapon)| Rack {
+            at: game::Vec3::new(x(i * 2 + 1), 0.0, 2.6),
+            weapon,
+        })
+        .collect();
     let scene = draw::scene(&world, &[hider], None, &Gaits::default())
-        .with_supplies(None, &food, &flasks, &bows);
+        .with_supplies(None, &food, &flasks, &racks);
     let mut cam = OrbitCamera::new(Vec3::new(0.0, 0.2, 0.0));
-    cam.pitch = 0.45;
-    cam.distance = 7.5;
+    cam.pitch = 0.5;
+    cam.distance = 8.5;
     off.render(&cam.view(off.aspect()), &scene.draw())
 }
 
@@ -182,7 +204,7 @@ fn place(world: &World) -> Vec<AvatarView> {
         role,
         status,
         control: Control::Human,
-        armed: false,
+        armed: (role == Role::Seeker).then_some(Weapon::Rifle),
     };
     let seeker = world.spawns[0];
     let near = world.spawns[1..4]

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Vec2, Vec3, finite};
+use crate::weapon::Weapon;
 
 /// A player in one room. Never reused within the room. Bots get one too.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -50,7 +51,7 @@ pub enum Status {
     Turning {
         until: Tick,
     },
-    /// Struck by a hider's arrow: still in the round, but unable to move,
+    /// Struck by a hider's shot: still in the round, but unable to move,
     /// shoot, catch, eat, or thaw until `until`.
     Down {
         until: Tick,
@@ -127,8 +128,9 @@ pub struct Input {
     pub jump: bool,
     /// Eat the ripe food underfoot. Held, unlike `jump`: eating takes time.
     pub eat: bool,
-    /// Shoot held. A player with a bow looses one arrow each time this goes
-    /// from up to down, however long it is held.
+    /// Shoot held. A single-shot weapon fires once each time this goes from
+    /// up to down, however long it is held; an automatic one keeps firing
+    /// while it stays down.
     pub shoot: bool,
 }
 
@@ -237,17 +239,18 @@ pub struct AvatarState {
     pub body: Body,
     pub role: Role,
     pub status: Status,
-    /// Holds a bow with an arrow left. Everyone sees it.
-    pub armed: bool,
+    /// The weapon in hand, with a shot left. Everyone sees it.
+    pub armed: Option<Weapon>,
 }
 
-/// An arrow in a snapshot: in flight, or where it landed this tick.
+/// A shot in a snapshot: in flight, or where it landed this tick.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Arrow {
-    /// Unique within the round, in loose order.
+pub struct Projectile {
+    /// Unique within the round, in firing order.
     pub id: u32,
     pub by: PlayerId,
-    /// Where it was loosed: the archer's eye.
+    pub weapon: Weapon,
+    /// Where it was fired: the shooter's eye.
     pub from: Vec3,
     /// Where its tip is now.
     pub at: Vec3,

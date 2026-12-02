@@ -48,7 +48,7 @@ pub struct Script {
     pub yaw: f32,
     pub jump: bool,
     pub eat: bool,
-    /// Held: the room looses one arrow per press.
+    /// Held: one shot per press, or a stream from an automatic weapon.
     pub shoot: bool,
 }
 
@@ -64,8 +64,8 @@ pub struct Controls {
     shoot_held: bool,
     /// A press not yet sent, so a tap shorter than a tick still shoots.
     shoot_queued: bool,
-    /// The last tick sent Shoot down, so the next must send it up for the
-    /// room to see a fresh press.
+    /// The last tick sent Shoot down, so with a single-shot weapon the next
+    /// must send it up for the room to see a fresh press.
     shot: bool,
     /// A touch joystick's `mv`, while a finger holds it.
     stick: Option<Vec2>,
@@ -123,14 +123,20 @@ impl Controls {
         self.shoot_held = down;
     }
 
-    /// Whether this tick sends Shoot down: once per press, however long it
-    /// is held, and never two ticks running, since the room looses an arrow
-    /// only when Shoot goes from up to down. Consumes the press.
-    pub fn take_shoot(&mut self) -> bool {
+    /// Whether this tick sends Shoot down. With an `auto` weapon, while it
+    /// is held or was pressed since the last tick, since the room keeps
+    /// firing while it stays down. Otherwise once per press, however long it
+    /// is held, and never two ticks running, since the room fires only when
+    /// Shoot goes from up to down. Consumes the press.
+    pub fn take_shoot(&mut self, auto: bool) -> bool {
         if let Some(s) = self.script {
             return s.shoot;
         }
-        let shoot = self.shoot_queued && !self.shot;
+        let shoot = if auto {
+            self.shoot_held || self.shoot_queued
+        } else {
+            self.shoot_queued && !self.shot
+        };
         if shoot {
             self.shoot_queued = false;
         }
@@ -363,28 +369,42 @@ mod tests {
         let mut c = Controls::default();
         c.shoot(true);
         c.shoot(false);
-        assert!(c.take_shoot(), "the tap is sent");
-        assert!(!c.take_shoot(), "and only once");
+        assert!(c.take_shoot(false), "the tap is sent");
+        assert!(!c.take_shoot(false), "and only once");
 
         c.shoot(true);
         let sent: Vec<bool> = (0..5)
             .map(|_| {
                 c.shoot(true);
-                c.take_shoot()
+                c.take_shoot(false)
             })
             .collect();
         assert_eq!(sent, [true, false, false, false, false], "held");
         c.shoot(false);
         c.shoot(true);
         c.shoot(false);
-        assert!(c.take_shoot(), "a fresh tap");
+        assert!(c.take_shoot(false), "a fresh tap");
         c.shoot(true);
         c.shoot(false);
-        assert!(!c.take_shoot(), "up for a tick between arrows");
-        assert!(c.take_shoot(), "then the second tap");
+        assert!(!c.take_shoot(false), "up for a tick between arrows");
+        assert!(c.take_shoot(false), "then the second tap");
         c.shoot(true);
         c.release_keys();
-        assert!(!c.take_shoot(), "focus lost drops the press");
+        assert!(!c.take_shoot(false), "focus lost drops the press");
+    }
+
+    #[test]
+    fn an_automatic_weapon_sends_shoot_for_as_long_as_it_is_held() {
+        let mut c = Controls::default();
+        c.shoot(true);
+        let sent: Vec<bool> = (0..5).map(|_| c.take_shoot(true)).collect();
+        assert_eq!(sent, [true; 5], "held");
+        c.shoot(false);
+        assert!(!c.take_shoot(true), "let go");
+        c.shoot(true);
+        c.shoot(false);
+        assert!(c.take_shoot(true), "a tap shorter than a tick");
+        assert!(!c.take_shoot(true), "once");
     }
 
     #[test]

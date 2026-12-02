@@ -7,9 +7,10 @@ use crate::model::{AvatarState, Input, Phase, PlayerId, Role, Status, Tick};
 use crate::physics::{GRAVITY, JUMP_APEX, RADIUS, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
-    CATCH_HEIGHT, DT, FOOD_REACH, MAX_FOOD, Tuning, Vitals, Zone, arrow_hits, can_catch, in_sight,
-    mobility, zone,
+    CATCH_HEIGHT, DT, FOOD_REACH, MAX_FOOD, Tuning, Vitals, Zone, can_catch, in_sight, mobility,
+    shot_hits, zone,
 };
+use crate::weapon::Arms;
 use crate::world::PAD_RADIUS;
 use crate::world::nav::NavGrid;
 use crate::world::{Solid, World};
@@ -47,13 +48,13 @@ pub(crate) struct Senses<'a> {
     pub nav: &'a NavGrid,
     /// The safe zone now.
     pub zone: Zone,
-    /// The brain's own meters, when it is a hider.
+    /// The brain's own meters.
     pub vitals: Option<Vitals>,
     /// Bit `i` set while `world.food[i]` is ripe.
     pub food: u64,
     pub tuning: Tuning,
-    /// The brain's arrows left from a bow.
-    pub arrows: u8,
+    /// What the brain holds.
+    pub arms: Option<Arms>,
 }
 
 impl Senses<'_> {
@@ -72,7 +73,8 @@ pub(crate) struct Brain {
     path: Vec<Vec2>,
     last_pos: Vec2,
     stuck: u32,
-    /// Shoot was held last tick. Let go for a tick before the next arrow.
+    /// Shoot was held last tick. A single-shot weapon lets go for a tick
+    /// before the next shot; an automatic one keeps holding.
     drew: bool,
 }
 
@@ -83,6 +85,8 @@ enum Mind {
         visited: Vec<bool>,
         chasing: Option<PlayerId>,
         boarding: Option<Board>,
+        /// Off to eat between chases.
+        snack: Option<usize>,
     },
     Hider(Hide),
 }
@@ -135,6 +139,7 @@ impl Brain {
                     visited: vec![false; regions],
                     chasing: None,
                     boarding: None,
+                    snack: None,
                 },
                 Role::Hider => Mind::Hider(Hide::Choosing),
             },
@@ -147,7 +152,12 @@ impl Brain {
 
     pub fn think(&mut self, s: &Senses, rng: &mut Rng) -> Input {
         let input = self.steer(s, rng);
-        let aim = if self.drew { None } else { aim(s, input.yaw) };
+        let auto = s.arms.is_some_and(|a| a.weapon.spec().auto.is_some());
+        let aim = if self.drew && !auto {
+            None
+        } else {
+            aim(s, input.yaw)
+        };
         self.drew = aim.is_some();
         match aim {
             // Mid-chase a seeker is already turned on its mark. A hider
@@ -184,6 +194,7 @@ impl Brain {
                 visited,
                 chasing,
                 boarding,
+                snack,
             } => {
                 let Phase::Seeking { .. } = s.phase else {
                     return still(me.body.yaw);
@@ -225,6 +236,7 @@ impl Brain {
                         da.total_cmp(&db)
                     });
                 if let Some(t) = target {
+                    *snack = None;
                     let above = t.body.y - me.body.y;
                     if above > JUMP_APEX + JUMP_FOR {
                         if let Some((pad, target, path)) = board(s, t.body) {
@@ -271,6 +283,13 @@ impl Brain {
                 }
                 if chasing.take().is_some() {
                     self.path.clear();
+                }
+                let hungry = hunger(s, *snack);
+                if hungry != *snack {
+                    self.path = hungry
+                        .and_then(|i| errand(s, Need::Eat(i)))
+                        .unwrap_or_default();
+                    *snack = hungry;
                 }
                 if self.path.is_empty() {
                     self.path = explore(s, visited, rng).unwrap_or_default();
@@ -333,7 +352,12 @@ impl Brain {
                 }
             }
         }
-        if let Mind::Hider(Hide::Errand(Need::Eat(i))) = self.mind
+        let eating = match self.mind {
+            Mind::Hider(Hide::Errand(Need::Eat(i))) => Some(i),
+            Mind::Seeker { snack, .. } => snack,
+            Mind::Hider(_) => None,
+        };
+        if let Some(i) = eating
             && s.world
                 .food
                 .get(i)
@@ -362,17 +386,23 @@ impl Brain {
     }
 }
 
-/// The yaw to loose an arrow along this tick, if a bot free to move with
-/// arrows has a mark. A seeker shoots along `yaw`, the way it is heading,
-/// at a hider in play out of hand's reach, since catching by hand costs
-/// nothing. A hider turns on an active seeker in reach, never a teammate.
+/// The yaw to fire along this tick, if a bot free to move with a weapon
+/// has a mark. A seeker shoots along `yaw`, the way it is heading, at a
+/// hider in play out of hand's reach, since catching by hand costs nothing.
+/// A hider turns on an active seeker in reach, never a teammate.
 fn aim(s: &Senses, yaw: f32) -> Option<f32> {
     let me = s.me;
-    if s.arrows == 0 || mobility(s.phase, me.role, me.status, None, s.tuning).is_none() {
-        return None;
-    }
-    let hits =
-        |yaw: f32, a: &AvatarState| arrow_hits(Body { yaw, ..me.body }, a.body, s.world, s.tuning);
+    let arms = s.arms?;
+    mobility(s.phase, me.role, me.status, None, s.tuning)?;
+    let hits = |yaw: f32, a: &AvatarState| {
+        shot_hits(
+            Body { yaw, ..me.body },
+            arms.weapon,
+            a.body,
+            s.world,
+            s.tuning,
+        )
+    };
     match me.role {
         Role::Seeker => s
             .avatars
@@ -529,10 +559,21 @@ fn need(s: &Senses, hide: Hide) -> Option<Need> {
     if !s.world.springs.is_empty() && (v.water < THIRSTY || drinking && v.water < QUENCHED) {
         return Some(Need::Drink);
     }
-    if let Hide::Errand(Need::Eat(i)) = hide
+    let eating = match hide {
+        Hide::Errand(Need::Eat(i)) => Some(i),
+        _ => None,
+    };
+    hunger(s, eating).map(Need::Eat)
+}
+
+/// The food spot to eat at now, if any: the one under way while it is
+/// ripe, else the nearest ripe one once hungry.
+fn hunger(s: &Senses, eating: Option<usize>) -> Option<usize> {
+    let v = s.vitals?;
+    if let Some(i) = eating
         && ripe(s, i)
     {
-        return Some(Need::Eat(i));
+        return Some(i);
     }
     if v.food >= PECKISH {
         return None;
@@ -544,7 +585,6 @@ fn need(s: &Senses, hide: Hide) -> Option<Need> {
             let d = |i: usize| ground(s.world.food[i].at).distance(me);
             d(a).total_cmp(&d(b))
         })
-        .map(Need::Eat)
 }
 
 fn ripe(s: &Senses, i: usize) -> bool {
@@ -638,6 +678,7 @@ mod tests {
     use crate::model::SceneKind;
     use crate::physics;
     use crate::rules::SEEKER_SPEED;
+    use crate::weapon::Weapon;
 
     fn avatar(id: u32, role: Role, pos: Vec2) -> AvatarState {
         AvatarState {
@@ -648,7 +689,7 @@ mod tests {
             },
             role,
             status: Status::Active,
-            armed: false,
+            armed: None,
         }
     }
 
@@ -681,7 +722,7 @@ mod tests {
                     vitals: None,
                     food: 0,
                     tuning: Tuning::default(),
-                    arrows: 0,
+                    arms: None,
                 };
                 let input = brain.think(&senses, &mut rng).clamped();
                 seeker.body = physics::step(
@@ -735,7 +776,7 @@ mod tests {
                 vitals: None,
                 food: 0,
                 tuning: Tuning::default(),
-                arrows: 0,
+                arms: None,
             };
             let input = brain.think(&senses, &mut rng).clamped();
             seeker.body = physics::step(
@@ -787,7 +828,7 @@ mod tests {
                 vitals: None,
                 food: 0,
                 tuning: Tuning::default(),
-                arrows: 0,
+                arms: None,
             };
             let input = brain.think(&senses, &mut rng).clamped();
             let before = seeker.body.vy;
@@ -889,14 +930,14 @@ mod tests {
             vitals: None,
             food: 0,
             tuning: Tuning::default(),
-            arrows: 0,
+            arms: None,
         };
         assert_eq!(brain.think(&senses, &mut Rng::new(1)).mv, Vec2::ZERO);
     }
 
-    /// Whether `me`, holding `arrows`, presses Shoot on each of three ticks
+    /// Whether `me`, holding `arms`, presses Shoot on each of three ticks
     /// in a row with `others` standing still.
-    fn volley(me: AvatarState, others: &[AvatarState], arrows: u8) -> [bool; 3] {
+    fn volley(me: AvatarState, others: &[AvatarState], arms: Option<Weapon>) -> [bool; 3] {
         let world = World::open(SceneKind::Park);
         let nav = NavGrid::new(&world);
         let mut brain = Brain::new(me.role);
@@ -913,23 +954,40 @@ mod tests {
                 world: &world,
                 nav: &nav,
                 zone: Zone::EVERYWHERE,
-                vitals: (me.role == Role::Hider).then_some(Vitals::FULL),
+                vitals: Some(Vitals::FULL),
                 food: 0,
                 tuning: Tuning::default(),
-                arrows,
+                arms: arms.map(Arms::full),
             };
             brain.think(&senses, &mut rng).shoot
         })
     }
 
     #[test]
-    fn a_seeker_bot_shoots_a_hider_out_of_hand_reach_and_lets_go_between_arrows() {
+    fn a_seeker_bot_shoots_a_hider_out_of_hand_reach_and_lets_go_between_shots() {
         let seeker = avatar(1, Role::Seeker, Vec2::ZERO);
         let far = avatar(2, Role::Hider, Vec2::new(0.0, 8.0));
         let near = avatar(2, Role::Hider, Vec2::new(0.0, 1.0));
-        assert_eq!(volley(seeker, &[far], 3), [true, false, true]);
-        assert_eq!(volley(seeker, &[far], 0), [false; 3], "no arrows");
-        assert_eq!(volley(seeker, &[near], 3), [false; 3], "a hand is free");
+        let beyond = avatar(2, Role::Hider, Vec2::new(0.0, 14.0));
+        let bow = Some(Weapon::Bow);
+        assert_eq!(volley(seeker, &[far], bow), [true, false, true]);
+        assert_eq!(volley(seeker, &[far], None), [false; 3], "unarmed");
+        assert_eq!(volley(seeker, &[near], bow), [false; 3], "a hand is free");
+        assert_eq!(
+            volley(seeker, &[beyond], Some(Weapon::Daggers)),
+            [false; 3],
+            "out of daggers' range"
+        );
+        assert_eq!(
+            volley(seeker, &[beyond], bow),
+            [true, false, true],
+            "in a bow's"
+        );
+        assert_eq!(
+            volley(seeker, &[beyond], Some(Weapon::MachineGun)),
+            [true; 3],
+            "a machine gunner holds the trigger"
+        );
     }
 
     #[test]
@@ -939,9 +997,54 @@ mod tests {
         let mate = avatar(3, Role::Hider, Vec2::new(0.0, 6.0));
         let aimed_at = |other: AvatarState| {
             let me = facing_toward(hider, other);
-            volley(me, &[other], 3)[0]
+            volley(me, &[other], Some(Weapon::Bow))[0]
         };
         assert!(aimed_at(seeker), "the seeker");
         assert!(!aimed_at(mate), "a teammate");
+    }
+
+    #[test]
+    fn a_hungry_seeker_bot_walks_to_food_and_eats_between_chases() {
+        let mut world = World::open(SceneKind::Park);
+        world.food.push(crate::world::Food {
+            at: crate::geom::Vec3::new(0.0, 0.0, 4.0),
+            dish: crate::world::Dish::Apple,
+        });
+        let nav = NavGrid::new(&world);
+        let mut brain = Brain::new(Role::Seeker);
+        let mut rng = Rng::new(1);
+        let mut me = avatar(1, Role::Seeker, Vec2::ZERO);
+        let speed = crate::physics::Stride::walk(SEEKER_SPEED);
+        let hungry = Vitals {
+            food: 0.1,
+            ..Vitals::FULL
+        };
+        let mut ate = false;
+        for t in 0..100 {
+            let avatars = [me];
+            let senses = Senses {
+                me,
+                now: Tick(t),
+                phase: Phase::Seeking {
+                    until: Tick(10_000),
+                },
+                avatars: &avatars,
+                world: &world,
+                nav: &nav,
+                zone: Zone::EVERYWHERE,
+                vitals: Some(hungry),
+                food: 1,
+                tuning: Tuning::default(),
+                arms: None,
+            };
+            let input = brain.think(&senses, &mut rng);
+            if input.eat {
+                ate = true;
+                break;
+            }
+            me.body = physics::step(me.body, &input, speed, &world);
+        }
+        assert!(ate, "never ate");
+        assert!(me.body.pos.distance(Vec2::new(0.0, 4.0)) < FOOD_REACH);
     }
 }

@@ -5,7 +5,8 @@
 //! - `input(fwd, strafe, yaw, jump, eat, shoot)` steers in place of the
 //!   keyboard and mouse until `release()`. Values are as `game::Input`
 //!   reads them; a truthy `jump`, `eat`, or `shoot` holds it down. Holding
-//!   `shoot` looses one arrow; send it falsy, then truthy, for another.
+//!   `shoot` fires one shot from a single-shot weapon (send it falsy, then
+//!   truthy, for another) and a stream from a machine gun.
 
 use client::input::Script;
 use client::probe;

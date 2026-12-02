@@ -173,7 +173,7 @@ mod tests {
             role: Role::Hider,
             status: Status::Active,
             control: Control::Human,
-            armed: false,
+            armed: None,
         }
     }
 

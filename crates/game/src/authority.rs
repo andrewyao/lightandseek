@@ -15,18 +15,19 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::bots::{Brain, Senses};
 use crate::geom::Vec2;
 use crate::model::{
-    Arrow, AvatarState, Body, Cause, ConnId, Control, Input, Link, LobbyConfig, Member, Mode,
-    Phase, PlayerId, Refusal, Role, SceneKind, Seat, Status, Tick,
+    AvatarState, Body, Cause, ConnId, Control, Input, Link, LobbyConfig, Member, Mode, Phase,
+    PlayerId, Projectile, Refusal, Role, SceneKind, Seat, Status, Tick,
 };
 use crate::physics::{self, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
-    self as rules, ARROW_REACH, ARROW_SPEED, BOW_ARROWS, BOW_REFILL_SECS, DANGER_SECS, DOWN_SECS,
-    DRINK_SECS, DT, Effect, FLASK_REFILL_SECS, FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS, Landing,
-    MAX_BOTS, MAX_BOWS, MAX_FLASKS, MAX_FOOD, MAX_HUMANS, MAX_NAME, RESULTS_TICKS, TURN_SECS,
-    Tuning, Vitals, WATER_SECS, Zone, can_catch, can_thaw, eye, mobility, picks_up, reaches, secs,
-    valid_balance, within_reach, zone_at,
+    self as rules, Aim, DANGER_SECS, DOWN_SECS, DRINK_SECS, Effect, FLASK_REFILL_SECS,
+    FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS, Landing, MAX_BOTS, MAX_FLASKS, MAX_FOOD, MAX_HUMANS,
+    MAX_NAME, MAX_RACKS, RACK_REFILL_SECS, RESULTS_TICKS, TURN_SECS, Tuning, Vitals, WATER_SECS,
+    Zone, can_catch, can_thaw, eye, mobility, picks_up, reaches, secs, valid_balance, within_reach,
+    zone_at,
 };
+use crate::weapon::Arms;
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
 use crate::world::nav::NavGrid;
@@ -89,20 +90,22 @@ struct Round {
     food: u64,
     /// Bit `i` is set while `world.flasks[i]` is full.
     flasks: u8,
-    /// Bit `i` is set while a bow lies at `world.bows[i]`.
-    bows: u8,
-    /// Arrows in flight, and those that landed this tick, in loose order.
+    /// Bit `i` is set while `world.racks[i]` is stocked.
+    racks: u8,
+    /// Shots in flight, and those that landed this tick, in firing order.
     flights: Vec<Flight>,
-    /// The next arrow's id.
-    next_arrow: u32,
+    /// The next shot's id.
+    next_shot: u32,
 }
 
-/// An arrow the room is flying.
+/// A shot the room is flying.
 #[derive(Copy, Clone, Debug)]
 struct Flight {
-    arrow: Arrow,
-    /// The archer's role when it loosed, which picks whom it strikes.
+    shot: Projectile,
+    /// The shooter's role when it fired, which picks whom it strikes.
     role: Role,
+    /// Metres flown so far, which widen its cone.
+    flown: f32,
     /// Metres of range left.
     left: f32,
 }
@@ -129,21 +132,21 @@ impl Clock {
 struct Avatar {
     state: AvatarState,
     driver: Driver,
-    /// Only a hider's change.
     vitals: Vitals,
     /// Whether this tick's input holds Eat.
     eating: bool,
     meal: Option<Meal>,
-    /// Arrows left from a bow.
-    arrows: u8,
-    /// Whether last tick's input held Shoot.
+    arms: Option<Arms>,
+    /// Whether the latest input holds Shoot.
     drew: bool,
     /// Shoot went down this tick.
-    loosed: bool,
+    pressed: bool,
+    /// When an automatic weapon held down fires again.
+    refire: Tick,
 }
 
 impl Avatar {
-    /// What a catch, by hand or by arrow, does to this hider in `mode`.
+    /// What a catch, by hand or by shot, does to this hider in `mode`.
     fn capture(&mut self, mode: Mode, now: Tick) {
         match mode {
             Mode::Classic => self.state.status = Status::Caught,
@@ -154,12 +157,20 @@ impl Avatar {
                     until: now.plus(secs(TURN_SECS)),
                 };
                 self.meal = None;
-                self.arrows = 0;
+                self.arms = None;
                 if let Driver::Bot(brain) = &mut self.driver {
                     **brain = Brain::new(Role::Seeker);
                 }
             }
         }
+    }
+}
+
+impl Avatar {
+    /// Whether a player of `role` may see this one: a veiled player is
+    /// hidden from the other side.
+    fn visible_to(&self, role: Role) -> bool {
+        self.state.role == role || !self.vitals.veiled()
     }
 }
 
@@ -573,7 +584,7 @@ impl Room {
                 },
                 role,
                 status: Status::Active,
-                armed: false,
+                armed: None,
             };
             avatars.insert(
                 id,
@@ -583,16 +594,17 @@ impl Room {
                     vitals: Vitals::FULL,
                     eating: false,
                     meal: None,
-                    arrows: 0,
+                    arms: None,
                     drew: false,
-                    loosed: false,
+                    pressed: false,
+                    refire: Tick(0),
                 },
             );
         }
         let until = self.now.plus(secs(self.config.hide_secs.into()));
         let food = all_ripe(world.food.len());
         let flasks = (1u8 << world.flasks.len().min(MAX_FLASKS)).wrapping_sub(1);
-        let bows = (1u8 << world.bows.len().min(MAX_BOWS)).wrapping_sub(1);
+        let racks = (1u8 << world.racks.len().min(MAX_RACKS)).wrapping_sub(1);
         let sent = world.clone();
         self.stage = Stage::Round(Box::new(Round {
             world,
@@ -605,9 +617,9 @@ impl Room {
             tuning: Tuning::new(self.config.balance),
             food,
             flasks,
-            bows,
+            racks,
             flights: Vec::new(),
-            next_arrow: 0,
+            next_shot: 0,
         }));
         let msg = ServerMsg::RoundStart {
             world: sent,
@@ -692,7 +704,7 @@ impl Room {
             r.catch(now, step);
         }
         for a in r.avatars.values_mut() {
-            a.state.armed = a.arrows > 0;
+            a.state.armed = a.arms.map(|a| a.weapon);
         }
         // A catch on the deadline tick wins for the seeker, so settle first.
         self.settle(step);
@@ -720,16 +732,17 @@ impl Room {
         step.push(To::All, &msg);
     }
 
-    /// One snapshot per connection. While hiding, the seeker's has no hiders.
+    /// One snapshot per connection. While hiding, the seeker's has no
+    /// hiders, and a veiled player is missing from the other side's.
     fn push_snapshots(&self, step: &mut Step) {
         let phase = self.phase();
-        let (zone, food, flasks, bows) = match &self.stage {
+        let (zone, food, flasks, racks) = match &self.stage {
             Stage::Lobby => (Zone::EVERYWHERE, 0, 0, 0),
-            Stage::Round(r) => (r.zone(self.now), r.food, r.flasks, r.bows),
+            Stage::Round(r) => (r.zone(self.now), r.food, r.flasks, r.racks),
         };
         for (id, conn) in self.connected() {
-            let (avatars, ack, vitals, arrows, flights) = match &self.stage {
-                Stage::Lobby => (Vec::new(), Tick(0), None, 0, Vec::new()),
+            let (avatars, ack, vitals, arms, flights) = match &self.stage {
+                Stage::Lobby => (Vec::new(), Tick(0), None, None, Vec::new()),
                 Stage::Round(r) => {
                     let mine = r.avatars.get(&id);
                     let seeking = mine.is_some_and(|a| a.state.role == Role::Seeker);
@@ -738,23 +751,21 @@ impl Room {
                         .avatars
                         .values()
                         .filter(|a| !blind || a.state.role == Role::Seeker)
-                        .filter(|a| !seeking || !a.vitals.veiled())
+                        .filter(|a| mine.is_none_or(|m| a.visible_to(m.state.role)))
                         .map(|a| a.state)
                         .collect();
                     let ack = match mine.map(|a| &a.driver) {
                         Some(Driver::Human(inputs)) => inputs.last.tick,
                         _ => Tick(0),
                     };
-                    let vitals = mine
-                        .filter(|a| a.state.role == Role::Hider && a.state.status.in_play())
-                        .map(|a| a.vitals);
-                    let arrows = mine.map_or(0, |a| a.arrows);
+                    let vitals = mine.filter(|a| a.state.status.in_play()).map(|a| a.vitals);
+                    let arms = mine.and_then(|a| a.arms);
                     let flights = if blind {
                         Vec::new()
                     } else {
-                        r.flights.iter().map(|f| f.arrow).collect()
+                        r.flights.iter().map(|f| f.shot).collect()
                     };
-                    (avatars, ack, vitals, arrows, flights)
+                    (avatars, ack, vitals, arms, flights)
                 }
             };
             let msg = ServerMsg::Snapshot {
@@ -766,8 +777,8 @@ impl Room {
                 food,
                 vitals,
                 flasks,
-                bows,
-                arrows,
+                racks,
+                arms,
                 flights,
             };
             step.push(To::One(conn), &msg);
@@ -853,93 +864,118 @@ impl Round {
         }
     }
 
-    /// An active player out of arrows takes the bow it stands on, then each
-    /// taken bow may come back.
+    /// An active player standing on a stocked rack takes its weapon if its
+    /// hands are empty or the rack's outranks what it holds, then each
+    /// emptied rack may restock.
     fn arm(&mut self, rng: &mut Rng) {
         let Round {
             world,
-            bows,
+            racks,
             avatars,
             ..
         } = self;
         for a in avatars.values_mut() {
             let s = a.state;
-            if s.status != Status::Active || a.arrows > 0 {
+            if s.status != Status::Active {
                 continue;
             }
-            for (i, &at) in world.bows.iter().enumerate().take(MAX_BOWS) {
+            for (i, rack) in world.racks.iter().enumerate().take(MAX_RACKS) {
                 let bit = 1u8 << i;
-                if *bows & bit != 0 && reaches(s.body, at) {
-                    *bows &= !bit;
-                    a.arrows = BOW_ARROWS;
+                if *racks & bit != 0 && reaches(s.body, rack.at) && Arms::takes(a.arms, rack.weapon)
+                {
+                    *racks &= !bit;
+                    a.arms = Some(Arms::full(rack.weapon));
                     break;
                 }
             }
         }
-        let refill = 1.0 / secs(BOW_REFILL_SECS) as f32;
-        for i in 0..world.bows.len().min(MAX_BOWS) {
+        let refill = 1.0 / secs(RACK_REFILL_SECS) as f32;
+        for i in 0..world.racks.len().min(MAX_RACKS) {
             let bit = 1u8 << i;
-            if *bows & bit == 0 && rng.chance(refill) {
-                *bows |= bit;
+            if *racks & bit == 0 && rng.chance(refill) {
+                *racks |= bit;
             }
         }
     }
 
-    /// Arrows that landed last tick are gone and the rest fly on, in loose
-    /// order. Then every player free to move that pressed Shoot this tick
-    /// with an arrow left, in id order, looses one from its eye along its
-    /// yaw, which flies its first tick at once: one struck before its turn
-    /// looses nothing.
+    /// Shots that landed last tick are gone and the rest fly on, in firing
+    /// order. Then every armed player free to move, in id order, fires one
+    /// from its eye along its yaw if Shoot went down this tick, or if it
+    /// holds an automatic weapon down and its next round is due. A shot
+    /// flies its first tick at once: one struck before its turn fires
+    /// nothing.
     fn shoot(&mut self, now: Tick, step: &mut Step) {
-        self.flights.retain(|f| !f.arrow.landed);
+        self.flights.retain(|f| !f.shot.landed);
         for i in 0..self.flights.len() {
             self.fly(i, now, step);
         }
         let phase = self.clock.phase();
-        let loosed: Vec<PlayerId> = self
+        let firing: Vec<PlayerId> = self
             .avatars
             .values()
-            .filter(|a| a.loosed)
+            .filter(|a| a.drew)
             .map(|a| a.state.id)
             .collect();
-        for by in loosed {
-            let Some(archer) = self.avatars.get_mut(&by).filter(|a| {
-                a.arrows > 0
-                    && mobility(phase, a.state.role, a.state.status, None, self.tuning).is_some()
-            }) else {
+        for by in firing {
+            let tuning = self.tuning;
+            let Some(shooter) = self
+                .avatars
+                .get_mut(&by)
+                .filter(|a| mobility(phase, a.state.role, a.state.status, None, tuning).is_some())
+            else {
                 continue;
             };
-            archer.arrows -= 1;
-            let body = archer.state.body;
+            let Some(arms) = shooter.arms else {
+                continue;
+            };
+            let spec = arms.weapon.spec();
+            let due = match spec.auto {
+                Some(_) => shooter.pressed || now >= shooter.refire,
+                None => shooter.pressed,
+            };
+            if !due {
+                continue;
+            }
+            shooter.arms = arms.spent();
+            shooter.refire = now.plus(spec.auto.unwrap_or(0));
+            let body = shooter.state.body;
             let from = eye(body);
             self.flights.push(Flight {
-                arrow: Arrow {
-                    id: self.next_arrow,
+                shot: Projectile {
+                    id: self.next_shot,
                     by,
+                    weapon: arms.weapon,
                     from,
                     at: from,
                     yaw: body.yaw,
                     landed: false,
                 },
-                role: archer.state.role,
-                left: self.tuning.catch_dist * ARROW_REACH,
+                role: shooter.state.role,
+                flown: 0.0,
+                left: spec.range(tuning),
             });
-            self.next_arrow = self.next_arrow.wrapping_add(1);
+            self.next_shot = self.next_shot.wrapping_add(1);
             step.push(To::All, &ServerMsg::Shot { by });
             self.fly(self.flights.len() - 1, now, step);
         }
     }
 
     /// Flight `i` flies one tick and strikes whom it reaches first. A
-    /// seeker's arrow catches a hider in play. A hider's puts any other
+    /// seeker's shot catches a hider in play. A hider's puts any other
     /// active player down. Others it passes through, as it does its own
-    /// archer.
+    /// shooter.
     fn fly(&mut self, i: usize, now: Tick, step: &mut Step) {
-        let Some(&Flight { arrow, role, left }) = self.flights.get(i) else {
+        let Some(&Flight {
+            shot,
+            role,
+            flown,
+            left,
+        }) = self.flights.get(i)
+        else {
             return;
         };
         let target = |a: &&Avatar| {
-            a.state.id != arrow.by
+            a.state.id != shot.by
                 && match role {
                     Role::Seeker => a.state.role == Role::Hider && a.state.status.in_play(),
                     Role::Hider => a.state.status == Status::Active,
@@ -950,11 +986,19 @@ impl Round {
             .values()
             .filter(target)
             .map(|a| (a.state.id, a.state.body));
-        let flight = rules::fly(arrow.at, arrow.yaw, left, &self.world, bodies);
+        let aim = Aim {
+            at: shot.at,
+            yaw: shot.yaw,
+            flown,
+            left,
+        };
+        let flight = rules::fly(shot.weapon, aim, &self.world, bodies);
+        let stride = shot.weapon.spec().step();
         if let Some(f) = self.flights.get_mut(i) {
-            f.arrow.at = flight.to;
-            f.arrow.landed = flight.end.is_some();
-            f.left = left - ARROW_SPEED * DT;
+            f.shot.at = flight.to;
+            f.shot.landed = flight.end.is_some();
+            f.flown = flown + stride;
+            f.left = left - stride;
         }
         let Some(Landing::Hit(id)) = flight.end else {
             return;
@@ -962,7 +1006,7 @@ impl Round {
         let Some(struck) = self.avatars.get_mut(&id) else {
             return;
         };
-        let by = arrow.by;
+        let by = shot.by;
         match role {
             Role::Seeker => {
                 struck.capture(self.mode, now);
@@ -991,9 +1035,10 @@ impl Round {
         zone_at(&self.world, self.clock.phase(), self.seek, now)
     }
 
-    /// Hunger, thirst, eating, drinking, and the danger zone, for every
-    /// hider in play in id order, then food regrowth. A hider that is down
-    /// neither eats nor picks up a flask.
+    /// Hunger, thirst, eating, drinking, potions, and the danger zone, for
+    /// every player in play in id order, then food regrowth. One that is
+    /// down neither eats nor picks up a flask. Only hiders die of thirst or
+    /// the zone.
     fn sustain(&mut self, now: Tick, rng: &mut Rng, step: &mut Step) {
         let zone = self.zone(now);
         let Round {
@@ -1006,7 +1051,7 @@ impl Round {
         let per_tick = |s: u32| 1.0 / secs(s) as f32;
         for a in avatars.values_mut() {
             let (s, v) = (&mut a.state, &mut a.vitals);
-            if s.role != Role::Hider || !s.status.in_play() {
+            if !s.status.in_play() {
                 continue;
             }
             let free = s.status == Status::Active;
@@ -1062,12 +1107,14 @@ impl Round {
                     });
                 }
             }
-            v.danger = if zone.contains(body) {
+            v.danger = if s.role == Role::Seeker || zone.contains(body) {
                 0
             } else {
                 v.danger.saturating_add(1)
             };
-            let cause = if v.water <= 0.0 {
+            let cause = if s.role == Role::Seeker {
+                None
+            } else if v.water <= 0.0 {
                 Some(Cause::Thirst)
             } else if u32::from(v.danger) > secs(DANGER_SECS) {
                 Some(Cause::Zone)
@@ -1098,14 +1145,14 @@ impl Round {
     /// Moves every avatar one step. Bots decide from the state at the start
     /// of the tick, so avatar order does not change what they see.
     fn simulate(&mut self, now: Tick, rng: &mut Rng) {
-        let before: Vec<AvatarState> = self.avatars.values().map(|a| a.state).collect();
-        // What a seeker bot may see: no veiled hider.
-        let unveiled: Vec<AvatarState> = self
-            .avatars
-            .values()
-            .filter(|a| !a.vitals.veiled())
-            .map(|a| a.state)
-            .collect();
+        let seen_by = |role: Role| -> Vec<AvatarState> {
+            self.avatars
+                .values()
+                .filter(|a| a.visible_to(role))
+                .map(|a| a.state)
+                .collect()
+        };
+        let (by_seekers, by_hiders) = (seen_by(Role::Seeker), seen_by(Role::Hider));
         let zone = self.zone(now);
         for a in self.avatars.values_mut() {
             let input = match &mut a.driver {
@@ -1115,27 +1162,26 @@ impl Round {
                         me: a.state,
                         now,
                         phase: self.clock.phase(),
-                        avatars: if a.state.role == Role::Seeker {
-                            &unveiled
-                        } else {
-                            &before
+                        avatars: match a.state.role {
+                            Role::Seeker => &by_seekers,
+                            Role::Hider => &by_hiders,
                         },
                         world: &self.world,
                         nav: &self.nav,
                         zone,
-                        vitals: (a.state.role == Role::Hider).then_some(a.vitals),
+                        vitals: Some(a.vitals),
                         food: self.food,
                         tuning: self.tuning,
-                        arrows: a.arrows,
+                        arms: a.arms,
                     };
                     brain.think(&senses, rng).clamped()
                 }
             };
             a.eating = input.eat;
-            a.loosed = input.shoot && !a.drew;
+            a.pressed = input.shoot && !a.drew;
             a.drew = input.shoot;
             let s = &mut a.state;
-            let vitals = (s.role == Role::Hider).then_some(a.vitals);
+            let vitals = Some(a.vitals);
             s.body = match mobility(self.clock.phase(), s.role, s.status, vitals, self.tuning) {
                 Some(speed) => physics::step(s.body, &input, speed, &self.world),
                 None => physics::fall(s.body, &self.world),

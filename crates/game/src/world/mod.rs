@@ -15,7 +15,8 @@ use crate::geom::{Aabb2, Footprint, Vec2, Vec3, clip, finite};
 use crate::model::SceneKind;
 use crate::physics::{GRAVITY, launch_speed};
 use crate::rng::Rng;
-use crate::rules::{MAX_BOWS, MAX_FLASKS, MAX_FOOD, ZONE_FINAL_HALF};
+use crate::rules::{MAX_FLASKS, MAX_FOOD, MAX_RACKS, ZONE_FINAL_HALF};
+use crate::weapon::Weapon;
 use nav::NavGrid;
 
 /// Half the side of the square play area.
@@ -161,7 +162,7 @@ pub struct Food {
 pub enum Potion {
     /// Run faster.
     Swift,
-    /// The seeker cannot see you.
+    /// The other side cannot see you.
     Veil,
     /// Jump far higher.
     Leap,
@@ -177,6 +178,24 @@ pub struct Flask {
     pub at: Vec3,
     pub potion: Potion,
 }
+
+/// A spot where a `weapon` lies on the ground at `at`.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rack {
+    pub at: Vec3,
+    pub weapon: Weapon,
+}
+
+/// What every world's racks hold, in some seeded order: each kind once, and
+/// daggers twice.
+const RACKS: [Weapon; MAX_RACKS] = [
+    Weapon::Daggers,
+    Weapon::Daggers,
+    Weapon::Bow,
+    Weapon::Pistol,
+    Weapon::Rifle,
+    Weapon::MachineGun,
+];
 
 /// A shallow pool on the ground. A hider standing in it drinks.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -207,8 +226,9 @@ pub struct World {
     /// The safe zone's starting ceiling, above anywhere one can stand.
     #[serde(deserialize_with = "finite")]
     pub ceiling: f32,
-    /// Where bows lie, at most `MAX_BOWS`. Which are there is round state.
-    pub bows: Vec<Vec3>,
+    /// Where weapons lie, at most `MAX_RACKS`. Which are stocked is round
+    /// state.
+    pub racks: Vec<Rack>,
 }
 
 impl World {
@@ -225,7 +245,7 @@ impl World {
             food: Vec::new(),
             flasks: Vec::new(),
             ceiling: 10.0,
-            bows: Vec::new(),
+            racks: Vec::new(),
         }
     }
 
@@ -290,7 +310,7 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             food: Vec::new(),
             flasks: Vec::new(),
             ceiling: 0.0,
-            bows: Vec::new(),
+            racks: Vec::new(),
         };
         world.ceiling = ceiling(&world);
         let grid = NavGrid::new(&world);
@@ -328,7 +348,7 @@ fn ceiling(world: &World) -> f32 {
 }
 
 /// Places the springs, each drawn as a pool, the food spots, a flask of
-/// each potion, and the bows, on open reachable ground clear of spawns and
+/// each potion, and the weapon racks, on open reachable ground clear of spawns and
 /// pads.
 fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
     let final_half = HALF_EXTENT * ZONE_FINAL_HALF;
@@ -384,9 +404,17 @@ fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
     food.extend(rest);
     let flasks = nav::spread(rng, &ground, MAX_FLASKS, &food);
     let taken: Vec<Vec2> = food.iter().chain(&flasks).copied().collect();
-    world.bows = nav::spread(rng, &ground, MAX_BOWS, &taken)
+    let mut kinds = RACKS;
+    for i in (1..kinds.len()).rev() {
+        kinds.swap(i, rng.below(i + 1));
+    }
+    world.racks = nav::spread(rng, &ground, MAX_RACKS, &taken)
         .into_iter()
-        .map(|p| Vec3::new(p.x, 0.0, p.y))
+        .zip(kinds)
+        .map(|(p, weapon)| Rack {
+            at: Vec3::new(p.x, 0.0, p.y),
+            weapon,
+        })
         .collect();
     world.flasks = flasks
         .into_iter()
@@ -781,30 +809,38 @@ mod tests {
     }
 
     #[test]
-    fn every_world_lays_its_bows_on_reachable_ground_away_from_food_and_flasks() {
+    fn every_world_racks_every_weapon_on_reachable_ground_away_from_food_and_flasks() {
+        let mut orders = std::collections::BTreeSet::new();
         for kind in SceneKind::ALL {
             for seed in 0..50 {
                 let w = World::generate(kind, seed);
                 let grid = NavGrid::new(&w);
-                assert_eq!(w.bows.len(), MAX_BOWS, "{kind:?} {seed}");
+                assert_eq!(w.racks.len(), MAX_RACKS, "{kind:?} {seed}");
+                let mut held: Vec<Weapon> = w.racks.iter().map(|r| r.weapon).collect();
+                orders.insert(held.clone());
+                held.sort();
+                assert_eq!(held, RACKS, "{kind:?} {seed}: every kind, daggers twice");
                 let flat = |v: Vec3| Vec2::new(v.x, v.z);
-                for &b in &w.bows {
-                    assert!(grid.in_largest(flat(b)), "{kind:?} {seed}: bow reachable");
+                for (i, r) in w.racks.iter().enumerate() {
+                    let b = r.at;
+                    assert!(grid.in_largest(flat(b)), "{kind:?} {seed}: rack reachable");
                     let others = w
                         .food
                         .iter()
                         .map(|f| f.at)
-                        .chain(w.flasks.iter().map(|f| f.at));
+                        .chain(w.flasks.iter().map(|f| f.at))
+                        .chain(w.racks.iter().take(i).map(|r| r.at));
                     for o in others {
                         assert!(
                             flat(o).distance(flat(b)) > 1.0,
-                            "{kind:?} {seed}: bow {b:?} on top of {o:?}"
+                            "{kind:?} {seed}: rack {b:?} on top of {o:?}"
                         );
                     }
                 }
-                assert_eq!(w.bows, World::generate(kind, seed).bows, "deterministic");
+                assert_eq!(w.racks, World::generate(kind, seed).racks, "deterministic");
             }
         }
+        assert!(orders.len() > 10, "the seed shuffles which kind lies where");
     }
 
     #[test]

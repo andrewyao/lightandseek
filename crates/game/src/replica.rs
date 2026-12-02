@@ -16,13 +16,14 @@ use std::collections::VecDeque;
 
 use crate::geom::{Vec2, Vec3};
 use crate::model::{
-    Arrow, AvatarState, Body, Cause, Control, Input, LobbyConfig, Member, Phase, PlayerId, Refusal,
-    Role, Status, Tick,
+    AvatarState, Body, Cause, Control, Input, LobbyConfig, Member, Phase, PlayerId, Projectile,
+    Refusal, Role, Status, Tick,
 };
 use crate::physics;
-use crate::rules::{MAX_BOWS, MAX_FLASKS, MAX_FOOD, TICK_HZ, Tuning, Vitals, Zone, mobility};
+use crate::rules::{MAX_FLASKS, MAX_FOOD, MAX_RACKS, TICK_HZ, Tuning, Vitals, Zone, mobility};
+use crate::weapon::{Arms, Weapon};
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
-use crate::world::{Flask, Food, World};
+use crate::world::{Flask, Food, Rack, World};
 
 const TICK_MS: f64 = 1000.0 / TICK_HZ as f64;
 /// Other avatars render this far behind the newest snapshot.
@@ -56,12 +57,12 @@ pub enum Event {
         hider: PlayerId,
         by: PlayerId,
     },
-    /// `by` loosed an arrow. Whom it strikes, if anyone, comes later as
+    /// `by` fired a shot. Whom it strikes, if anyone, comes later as
     /// `Caught` or `Downed`.
     Shot {
         by: PlayerId,
     },
-    /// A hider's arrow from `by` put `player` down.
+    /// A hider's shot from `by` put `player` down.
     Downed {
         player: PlayerId,
         by: PlayerId,
@@ -76,8 +77,8 @@ pub struct AvatarView {
     pub role: Role,
     pub status: Status,
     pub control: Control,
-    /// Holds a bow with an arrow left.
-    pub armed: bool,
+    /// The weapon in hand, with a shot left.
+    pub armed: Option<Weapon>,
 }
 
 /// Everything the engine and HUD read for one frame.
@@ -104,18 +105,19 @@ pub struct ViewState<'a> {
     pub food: Vec<Food>,
     /// Full flasks.
     pub flasks: Vec<Flask>,
-    /// Where bows lie now.
-    pub bows: Vec<Vec3>,
-    /// Your arrows left.
-    pub arrows: u8,
-    /// Arrows in flight, interpolated like `others`, and those that just
+    /// Stocked racks.
+    pub racks: Vec<Rack>,
+    /// What you hold.
+    pub arms: Option<Arms>,
+    /// Shots in flight, interpolated like `others`, and those that just
     /// landed, where they did.
-    pub flights: Vec<Arrow>,
-    /// Seconds until you can move again, while an arrow has you down.
+    pub flights: Vec<Projectile>,
+    /// Seconds until you can move again, while a shot has you down.
     pub down_left: Option<f32>,
-    /// Your meters, while you are a living hider.
+    /// Your meters, while you are in play.
     pub vitals: Option<Vitals>,
-    /// Your predicted avatar stands in the danger zone during the seek.
+    /// Your predicted avatar is a hider standing in the danger zone during
+    /// the seek.
     pub danger: bool,
     /// The numbers the lobby's balance sets, as prediction runs them.
     pub tuning: Tuning,
@@ -133,7 +135,7 @@ impl ViewState<'_> {
 struct Snapshot {
     tick: Tick,
     avatars: Vec<AvatarState>,
-    flights: Vec<Arrow>,
+    flights: Vec<Projectile>,
 }
 
 #[derive(Debug)]
@@ -162,8 +164,8 @@ pub struct Replica {
     zone: Zone,
     food: u64,
     flasks: u8,
-    bows: u8,
-    arrows: u8,
+    racks: u8,
+    arms: Option<Arms>,
     vitals: Option<Vitals>,
 }
 
@@ -216,8 +218,8 @@ impl Replica {
             zone: Zone::EVERYWHERE,
             food: 0,
             flasks: 0,
-            bows: 0,
-            arrows: 0,
+            racks: 0,
+            arms: None,
             vitals: None,
         })
     }
@@ -262,8 +264,8 @@ impl Replica {
                 food,
                 vitals,
                 flasks,
-                bows,
-                arrows,
+                racks,
+                arms,
                 flights,
             } => {
                 self.observe_clock(tick, now_ms);
@@ -271,8 +273,8 @@ impl Replica {
                 self.zone = zone;
                 self.food = food;
                 self.flasks = flasks;
-                self.bows = bows;
-                self.arrows = arrows;
+                self.racks = racks;
+                self.arms = arms;
                 self.vitals = vitals;
                 if phase == Phase::Lobby {
                     self.round = None;
@@ -446,19 +448,19 @@ impl Replica {
                 .map(|(_, f)| *f)
                 .collect()
         });
-        let bows = self.round.as_ref().map_or_else(Vec::new, |r| {
+        let racks = self.round.as_ref().map_or_else(Vec::new, |r| {
             r.world
-                .bows
+                .racks
                 .iter()
-                .take(MAX_BOWS)
+                .take(MAX_RACKS)
                 .enumerate()
-                .filter(|(i, _)| self.bows & (1u8 << i) != 0)
+                .filter(|(i, _)| self.racks & (1u8 << i) != 0)
                 .map(|(_, b)| *b)
                 .collect()
         });
         let danger = matches!(self.phase, Phase::Seeking { .. })
             && self.vitals.is_some()
-            && me.is_some_and(|m| !self.zone.contains(m.body));
+            && me.is_some_and(|m| m.role == Role::Hider && !self.zone.contains(m.body));
         ViewState {
             you: self.you,
             host: self.host,
@@ -474,8 +476,8 @@ impl Replica {
             zone,
             food,
             flasks,
-            bows,
-            arrows: self.arrows,
+            racks,
+            arms: self.arms,
             flights: self.flights(at),
             down_left,
             vitals: self.vitals,
@@ -503,11 +505,11 @@ impl Replica {
         later.map_or(newest.body, |(_, b)| b)
     }
 
-    /// The arrows at server time `at`: each in the last snapshot at or
-    /// before it moves toward where the next has it, and one loosed in
-    /// between flies out from its archer's eye. Before the oldest kept
+    /// The shots at server time `at`: each in the last snapshot at or
+    /// before it moves toward where the next has it, and one fired in
+    /// between flies out from its shooter's eye. Before the oldest kept
     /// snapshot, that snapshot's.
-    fn flights(&self, at: f64) -> Vec<Arrow> {
+    fn flights(&self, at: f64) -> Vec<Projectile> {
         let Some(base) = self
             .snapshots
             .iter()
@@ -524,12 +526,12 @@ impl Replica {
         };
         let (t0, t1) = (f64::from(now.tick.0), f64::from(next.tick.0));
         let t = ((at - t0) / (t1 - t0).max(1.0)).clamp(0.0, 1.0) as f32;
-        let toward = |a: Arrow, from: Vec3, to: Vec3| Arrow {
+        let toward = |a: Projectile, from: Vec3, to: Vec3| Projectile {
             at: lerp3(from, to, t),
             landed: false,
             ..a
         };
-        let mut out: Vec<Arrow> = now
+        let mut out: Vec<Projectile> = now
             .flights
             .iter()
             .map(|&a| match next.flights.iter().find(|b| b.id == a.id) {
@@ -571,10 +573,11 @@ mod tests {
     use super::*;
     use crate::model::Mode;
 
-    fn arrow(id: u32, z: f32, landed: bool) -> Arrow {
-        Arrow {
+    fn arrow(id: u32, z: f32, landed: bool) -> Projectile {
+        Projectile {
             id,
             by: PlayerId(2),
+            weapon: Weapon::Bow,
             from: Vec3::new(0.0, 0.6, 0.0),
             at: Vec3::new(0.0, 0.6, z),
             yaw: 0.0,
@@ -582,7 +585,7 @@ mod tests {
         }
     }
 
-    fn snapshot(tick: u32, flights: Vec<Arrow>) -> Vec<u8> {
+    fn snapshot(tick: u32, flights: Vec<Projectile>) -> Vec<u8> {
         wire::encode(&ServerMsg::Snapshot {
             tick: Tick(tick),
             phase: Phase::Seeking { until: Tick(999) },
@@ -592,8 +595,8 @@ mod tests {
             food: 0,
             vitals: None,
             flasks: 0,
-            bows: 0,
-            arrows: 0,
+            racks: 0,
+            arms: None,
             flights,
         })
     }

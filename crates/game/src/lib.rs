@@ -6,7 +6,8 @@
 //! - `rng`        a seeded PCG32. The only source of randomness.
 //! - `world`      scene generators, `World`, `ray_hit`, the server-only nav grid.
 //! - `physics`    one fixed step, shared by server, bots, and prediction.
-//! - `rules`      speeds, the catch test, phase lengths, limits.
+//! - `rules`      speeds, the catch test, shots in flight, phase lengths, limits.
+//! - `weapon`     the weapon kinds and their one table of numbers.
 //! - `bots`       seeker and hider brains that emit `Input`s.
 //! - `authority`  the server half. `Room`: lobby, membership, rounds, ticks.
 //! - `replica`    the client half. Prediction, reconciliation, interpolation.
@@ -25,16 +26,20 @@ pub mod physics;
 mod replica;
 mod rng;
 pub mod rules;
+mod weapon;
 mod wire;
 mod world;
 
 pub use authority::{Room, Step, To};
 pub use geom::{Aabb2, Footprint, Vec2, Vec3};
 pub use model::{
-    Arrow, AvatarState, Body, Cause, ConnId, Control, Input, Link, LobbyConfig, Member, Mode,
-    Phase, PlayerId, Refusal, Role, SceneKind, Seat, Status, Tick,
+    AvatarState, Body, Cause, ConnId, Control, Input, Link, LobbyConfig, Member, Mode, Phase,
+    PlayerId, Projectile, Refusal, Role, SceneKind, Seat, Status, Tick,
 };
 pub use replica::{AvatarView, Event, Replica, ViewState};
 pub use rules::{Vitals, Zone};
+pub use weapon::{Arms, Spec, Weapon};
 pub use wire::{Frame, WireError};
-pub use world::{Dish, Flask, Food, Material, Pad, Potion, Prop, Shape, Solid, Spring, World};
+pub use world::{
+    Dish, Flask, Food, Material, Pad, Potion, Prop, Rack, Shape, Solid, Spring, World,
+};
