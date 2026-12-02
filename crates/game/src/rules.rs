@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Vec2, Vec3, facing, finite};
-use crate::model::{Body, Phase, PlayerId, Role, Status, Tick};
+use crate::model::{AvatarState, Body, Mode, Phase, PlayerId, Role, Status, Tick};
+use crate::rng::Rng;
 use crate::physics::{JUMP_APEX, Stride};
 use crate::weapon::Weapon;
 use crate::world::{Dish, Flask, Food, Potion, World};
@@ -95,6 +96,7 @@ pub fn secs(s: u32) -> u32 {
 /// held still. Its `vitals` slow it when its food is low and carry its
 /// potion.
 pub fn mobility(
+    mode: Mode,
     phase: Phase,
     role: Role,
     status: Status,
@@ -104,10 +106,17 @@ pub fn mobility(
     if status != Status::Active {
         return None;
     }
-    let moving = matches!(
-        (phase, role),
-        (Phase::Hiding { .. }, Role::Hider) | (Phase::Seeking { .. }, _)
-    );
+    // In a combat mode both sides scatter while the seeker would hide,
+    // and both run at a hider's pace.
+    let (role, moving) = if mode.combat() {
+        (Role::Hider, matches!(phase, Phase::Hiding { .. } | Phase::Seeking { .. }))
+    } else {
+        let moving = matches!(
+            (phase, role),
+            (Phase::Hiding { .. }, Role::Hider) | (Phase::Seeking { .. }, _)
+        );
+        (role, moving)
+    };
     if !moving {
         return None;
     }
@@ -175,6 +184,15 @@ pub const MAX_RACKS: usize = 6;
 pub const BODY_TOP: f32 = 1.0;
 /// The mean time an emptied rack takes to restock.
 pub const RACK_REFILL_SECS: u32 = 60;
+/// And in a combat mode, where everyone needs one.
+pub const COMBAT_RACK_REFILL_SECS: u32 = 10;
+/// Hits that put a player out in a combat mode, or knock it out in an
+/// arena.
+pub const COMBAT_HITS: u8 = 3;
+/// How long a player knocked out in `Mode::Arena` waits to come back.
+pub const RESPAWN_SECS: u32 = 3;
+/// A royale's zone closes to this share of the world's half widths.
+pub const ROYALE_FINAL_HALF: f32 = 0.25;
 /// How long a hider's shot keeps whoever it strikes down.
 pub const DOWN_SECS: u32 = 10;
 
@@ -266,6 +284,8 @@ pub struct Vitals {
     pub chew: f32,
     /// The potion at work, if any.
     pub effect: Option<Effect>,
+    /// Hits taken in a combat mode; `COMBAT_HITS` of them and it is out.
+    pub wounds: u8,
 }
 
 impl Vitals {
@@ -275,6 +295,7 @@ impl Vitals {
         danger: 0,
         chew: 0.0,
         effect: None,
+        wounds: 0,
     };
 
     /// Whether the other side cannot see this player now.
@@ -328,21 +349,67 @@ impl Zone {
     }
 }
 
-/// The zone `progress` of the way through the seek, 0 to 1. It shrinks
-/// slowly at first and faster toward the end.
-pub fn zone(world: &World, progress: f32) -> Zone {
-    let p = progress.clamp(0.0, 1.0);
-    let p = p * p;
-    let shrink = |from: f32, share: f32| from * (1.0 - p * (1.0 - share));
-    let whole = (world.bounds.max - world.bounds.min) * 0.5;
-    Zone {
-        center: world.bounds.center(),
-        half: Vec2::new(
-            shrink(whole.x, ZONE_FINAL_HALF),
-            shrink(whole.y, ZONE_FINAL_HALF),
-        ),
-        ceiling: shrink(world.ceiling, ZONE_FINAL_CEILING),
+/// How the safe zone closes over a round: from one box to another.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Closing {
+    pub from: Zone,
+    pub to: Zone,
+}
+
+impl Closing {
+    /// The usual close: the whole world down to `ZONE_FINAL_HALF` of it,
+    /// about its middle.
+    pub fn standard(world: &World) -> Closing {
+        let whole = (world.bounds.max - world.bounds.min) * 0.5;
+        let center = world.bounds.center();
+        Closing {
+            from: Zone {
+                center,
+                half: whole,
+                ceiling: world.ceiling,
+            },
+            to: Zone {
+                center,
+                half: whole * ZONE_FINAL_HALF,
+                ceiling: world.ceiling * ZONE_FINAL_CEILING,
+            },
+        }
     }
+
+    /// A royale's close: the whole world down to `ROYALE_FINAL_HALF` of it
+    /// around a seeded spot, the final box still wholly inside the world.
+    pub(crate) fn royale(world: &World, rng: &mut Rng) -> Closing {
+        let standard = Closing::standard(world);
+        let half = standard.from.half * ROYALE_FINAL_HALF;
+        let (lo, hi) = (world.bounds.min + half, world.bounds.max - half);
+        let center = Vec2::new(rng.range(lo.x, hi.x), rng.range(lo.y, hi.y));
+        Closing {
+            to: Zone {
+                center,
+                half,
+                ..standard.to
+            },
+            ..standard
+        }
+    }
+
+    /// The zone `progress` of the way through the close, 0 to 1. It
+    /// shrinks slowly at first and faster toward the end.
+    pub fn at(self, progress: f32) -> Zone {
+        let p = progress.clamp(0.0, 1.0);
+        let p = p * p;
+        let (a, b) = (self.from, self.to);
+        Zone {
+            center: a.center + (b.center - a.center) * p,
+            half: a.half + (b.half - a.half) * p,
+            ceiling: a.ceiling + (b.ceiling - a.ceiling) * p,
+        }
+    }
+}
+
+/// The usual zone `progress` of the way through the seek, 0 to 1.
+pub fn zone(world: &World, progress: f32) -> Zone {
+    Closing::standard(world).at(progress)
 }
 
 /// The share of the seek the zone takes to close; it holds at its final
@@ -352,14 +419,32 @@ pub const ZONE_CLOSES_AT: f32 = 0.6;
 /// The zone at `now` in `phase` of a seek `seek_ticks` long. Whole outside
 /// the seek.
 pub fn zone_at(world: &World, phase: Phase, seek_ticks: u32, now: Tick) -> Zone {
+    closing_at(Closing::standard(world), phase, seek_ticks, now)
+}
+
+/// `closing`'s zone at `now` in `phase` of a seek `seek_ticks` long. Whole
+/// outside the seek.
+pub fn closing_at(closing: Closing, phase: Phase, seek_ticks: u32, now: Tick) -> Zone {
     match phase {
         Phase::Seeking { until } if seek_ticks > 0 => {
             let left = now.until(until).min(seek_ticks);
             let gone = 1.0 - left as f32 / seek_ticks as f32;
-            zone(world, gone / ZONE_CLOSES_AT)
+            closing.at(gone / ZONE_CLOSES_AT)
         }
-        _ => zone(world, 0.0),
+        _ => closing.at(0.0),
     }
+}
+
+/// Whether `a` and `b` are rivals in `mode`: anyone else in a
+/// free-for-all, the other side otherwise.
+pub fn hostile(mode: Mode, a: &AvatarState, b: &AvatarState) -> bool {
+    rivals(mode, (a.id, a.role), (b.id, b.role))
+}
+
+/// `hostile` for a player and role each side, as a shot in flight knows
+/// its shooter.
+pub fn rivals(mode: Mode, a: (PlayerId, Role), b: (PlayerId, Role)) -> bool {
+    a.0 != b.0 && (mode.free_for_all() || a.1 != b.1)
 }
 
 /// Where `body` sees from: chest height above its feet.
@@ -595,7 +680,7 @@ mod tests {
                 food,
                 ..Vitals::FULL
             };
-            mobility(seek, Role::Hider, status, Some(v), Tuning::default()).map(|s| s.speed)
+            mobility(Mode::Classic, seek, Role::Hider, status, Some(v), Tuning::default()).map(|s| s.speed)
         };
         assert_eq!(hider(Status::Active, 1.0), Some(HIDER_SPEED));
         assert_eq!(hider(Status::Active, HUNGRY), Some(HIDER_SPEED));
@@ -607,7 +692,7 @@ mod tests {
         assert_eq!(hider(Status::Caught, 1.0), None);
         assert_eq!(hider(Status::Died(crate::model::Cause::Thirst), 1.0), None);
         assert_eq!(
-            mobility(seek, Role::Seeker, Status::Active, None, Tuning::default()),
+            mobility(Mode::Classic, seek, Role::Seeker, Status::Active, None, Tuning::default()),
             Some(Stride::walk(SEEKER_SPEED))
         );
     }
@@ -621,6 +706,7 @@ mod tests {
                 ..Vitals::FULL
             };
             mobility(
+                Mode::Classic,
                 seek,
                 Role::Hider,
                 Status::Active,
@@ -659,7 +745,7 @@ mod tests {
         }
 
         let seek = Phase::Seeking { until: Tick(9) };
-        let stride = |role, t| mobility(seek, role, Status::Active, None, t).map(|s| s.speed);
+        let stride = |role, t| mobility(Mode::Classic, seek, role, Status::Active, None, t).map(|s| s.speed);
         assert_eq!(stride(Role::Seeker, seekers), Some(seekers.seeker_speed));
         assert_eq!(stride(Role::Hider, seekers), Some(HIDER_SPEED));
 

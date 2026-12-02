@@ -10,7 +10,7 @@ use engine::{
 };
 use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE, Tuning};
 use game::{
-    AvatarView, Body, Flask, Food, PlayerId, Projectile, Rack, Role, SceneKind, Status, Vec2,
+    AvatarView, Body, Flask, Food, Mode, PlayerId, Projectile, Rack, Role, SceneKind, Status, Vec2,
     ViewState, Weapon, World, Zone,
 };
 use glam::{Mat3, Mat4, Quat, Vec3};
@@ -67,6 +67,9 @@ const EDGE_WIDTH: f32 = 0.15;
 const PAD_RINGS: usize = 3;
 const RING_MS: f64 = 1200.0;
 const RING_RISE: f32 = 2.5;
+
+/// A war's hider side.
+const SIDE: [f32; 3] = [0.2, 0.42, 0.95];
 
 /// Hider colours, none of them close to the seeker's red.
 const PALETTE: [[f32; 3]; 8] = [
@@ -479,6 +482,22 @@ impl Scene {
     pub fn with_reach(mut self, catch_dist: f32) -> Scene {
         for w in self.wedges.iter_mut().filter(|w| w.color == WEDGE) {
             w.radius = catch_dist;
+        }
+        self
+    }
+
+    /// Fits the scene to `mode`. Nobody catches by hand in a combat mode,
+    /// so no catch wedges. In a war every hider wears its side's blue
+    /// against the seekers' red.
+    pub fn with_mode(mut self, mode: Mode) -> Scene {
+        if mode.combat() {
+            self.wedges.retain(|w| w.color != WEDGE);
+        }
+        if mode == Mode::Warfront {
+            let red = [SEEKER, SEEKER.map(|c| c * DOWN_SHADE)];
+            for f in self.figures.iter_mut().filter(|f| !red.contains(&f.color)) {
+                f.color = SIDE;
+            }
         }
         self
     }

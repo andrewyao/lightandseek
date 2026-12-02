@@ -18,7 +18,7 @@ use crate::rules::{Vitals, Zone};
 use crate::weapon::Arms;
 use crate::world::World;
 
-pub(crate) const VERSION: u8 = 11;
+pub(crate) const VERSION: u8 = 12;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,6 +104,8 @@ pub(crate) enum ServerMsg {
     },
     RoundEnd {
         winner: Role,
+        /// In a free-for-all, the one player who won, if anyone did.
+        champion: Option<PlayerId>,
     },
     Refused(Refusal),
     /// Sent to a socket whose player a newer socket resumed, just before it
@@ -125,9 +127,16 @@ pub(crate) enum ServerMsg {
         by: PlayerId,
     },
     /// A hider's shot from `by` put `player` down for `rules::DOWN_SECS`.
+    /// In `Mode::Arena`, `by` knocked `player` out.
     Downed {
         player: PlayerId,
         by: PlayerId,
+    },
+    /// In a combat mode, `by` struck `player`, who can take `left` more.
+    Wounded {
+        player: PlayerId,
+        by: PlayerId,
+        left: u8,
     },
 }
 
@@ -300,6 +309,7 @@ mod tests {
                     potion: crate::world::Potion::Leap,
                     left: 7,
                 }),
+                wounds: 2,
             }),
             flasks: 0b10,
             racks: 0b10_0001,

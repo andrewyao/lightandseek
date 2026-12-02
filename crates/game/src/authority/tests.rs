@@ -6,6 +6,7 @@ use crate::rules::{
     DOWN_SECS, FLASK_REFILL_SECS, HUNGRY_PACE, RACK_REFILL_SECS, STARVING_PACE, TURN_SECS,
     shot_hits,
 };
+use crate::weapon::Arms;
 use crate::weapon::Weapon;
 use crate::world::Potion;
 
@@ -146,7 +147,7 @@ fn round_starts(msgs: &[ServerMsg]) -> usize {
 fn round_ends(msgs: &[ServerMsg]) -> Vec<Role> {
     msgs.iter()
         .filter_map(|m| match m {
-            ServerMsg::RoundEnd { winner } => Some(*winner),
+            ServerMsg::RoundEnd { winner, .. } => Some(*winner),
             _ => None,
         })
         .collect()
@@ -1048,6 +1049,7 @@ fn going_to_the_lobby_from_the_results_stops_the_next_round() {
     round(&mut net).clock = Clock::Results {
         until: net.room.now().plus(5),
         winner: Role::Hider,
+        champion: None,
     };
     net.send(1, &ClientMsg::ToLobby);
     net.ticks(20);
@@ -1210,9 +1212,18 @@ fn a_veiled_seeker_is_left_out_of_the_hiders_snapshots_and_senses() {
     };
     assert!(!sees(&mut net, a, seeker), "a hider can't");
     assert!(sees(&mut net, seeker, seeker), "the seeker sees itself");
-    let veiled = &round(&mut net).avatars[&seeker];
-    assert!(!veiled.visible_to(Role::Hider), "nor can hider bots");
-    assert!(veiled.visible_to(Role::Seeker));
+    let r = round(&mut net);
+    let veiled = &r.avatars[&seeker];
+    let viewer = |role| AvatarState {
+        id: PlayerId(999),
+        role,
+        ..veiled.state
+    };
+    assert!(
+        !veiled.visible_to(&viewer(Role::Hider), Mode::Classic),
+        "nor can hider bots"
+    );
+    assert!(veiled.visible_to(&viewer(Role::Seeker), Mode::Classic));
     net.ticks(secs(Potion::Veil.secs()));
     assert!(sees(&mut net, a, seeker), "until it wears off");
 }
@@ -2109,4 +2120,185 @@ fn a_player_struck_earlier_in_the_tick_looses_no_arrow() {
         "b was down before its turn"
     );
     assert_eq!(arrows(&mut net, b), bow(), "and kept its arrow");
+}
+
+/// A room of one idle human and `bots` bots playing `mode` to the end.
+fn combat_round(mode: Mode, scene: SceneKind, seed: u64, bots: u8) -> (Net, Vec<ServerMsg>) {
+    let mut net = Net::new(seed);
+    net.join(1, None);
+    net.configure(
+        1,
+        LobbyConfig {
+            scene: Some(scene),
+            seed: Some(seed),
+            hide_secs: 15,
+            seek_secs: 150,
+            mode,
+            ..config(1, bots)
+        },
+    );
+    net.send(1, &ClientMsg::Start);
+    let mut seen = Vec::new();
+    for _ in 0..20 * 170 {
+        if matches!(net.room.phase(), Phase::Results { .. }) {
+            break;
+        }
+        net.tick();
+        seen.extend(net.take(1));
+    }
+    assert!(
+        matches!(net.room.phase(), Phase::Results { .. }),
+        "{mode:?} on {scene:?} ends"
+    );
+    (net, seen)
+}
+
+fn hits(msgs: &[ServerMsg]) -> Vec<(PlayerId, PlayerId)> {
+    msgs.iter()
+        .filter_map(|m| match m {
+            ServerMsg::Caught { hider, by } => Some((*hider, *by)),
+            ServerMsg::Downed { player, by } => Some((*player, *by)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn combat_bots_arm_themselves_and_fight_to_a_result_in_every_combat_mode() {
+    for (mode, scene) in [
+        (Mode::Arena, SceneKind::City),
+        (Mode::Royale, SceneKind::Forest),
+        (Mode::Warfront, SceneKind::Park),
+    ] {
+        let (mut net, seen) = combat_round(mode, scene, 3, 7);
+        let struck = hits(&seen);
+        assert!(
+            seen.iter().any(|m| matches!(m, ServerMsg::Shot { .. })),
+            "{mode:?}: bots fire"
+        );
+        assert!(!struck.is_empty(), "{mode:?}: bots hit someone");
+        let roles: BTreeMap<PlayerId, Role> = round(&mut net)
+            .avatars
+            .values()
+            .map(|a| (a.state.id, a.state.role))
+            .collect();
+        let end = seen
+            .iter()
+            .find_map(|m| match m {
+                ServerMsg::RoundEnd { winner, champion } => Some((*winner, *champion)),
+                _ => None,
+            })
+            .expect("a round end");
+        match mode {
+            Mode::Warfront => {
+                assert!(
+                    struck.iter().all(|(a, b)| roles[a] != roles[b]),
+                    "no side strikes its own"
+                );
+                assert_eq!(end.1, None, "a side wins, not a player");
+            }
+            Mode::Arena => assert!(end.1.is_some(), "the top tagger wins the arena"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_war_splits_the_room_into_two_sides_at_opposite_ends() {
+    let mut net = Net::new(5);
+    net.join(1, None);
+    net.configure(
+        1,
+        LobbyConfig {
+            mode: Mode::Warfront,
+            ..config(1, 7)
+        },
+    );
+    net.send(1, &ClientMsg::Start);
+    net.tick();
+    let avatars = net.room.avatars();
+    let side = |role: Role| -> Vec<f32> {
+        avatars
+            .iter()
+            .filter(|a| a.role == role)
+            .map(|a| a.body.pos.x)
+            .collect()
+    };
+    let (seekers, hiders) = (side(Role::Seeker), side(Role::Hider));
+    assert_eq!((seekers.len(), hiders.len()), (4, 4));
+    let far_seeker = seekers.iter().copied().fold(f32::MIN, f32::max);
+    let near_hider = hiders.iter().copied().fold(f32::MAX, f32::min);
+    assert!(far_seeker < near_hider, "seekers start west of every hider");
+    let seeker = avatars.iter().find(|a| a.role == Role::Seeker).expect("a seeker");
+    let phase = net.room.phase();
+    assert!(matches!(phase, Phase::Hiding { .. }));
+    assert!(
+        mobility(Mode::Warfront, phase, seeker.role, seeker.status, None, Tuning::default())
+            .is_some(),
+        "both sides scatter while hiding"
+    );
+}
+
+#[test]
+fn a_royale_zone_closes_off_centre_and_takes_anyone_left_outside() {
+    let mut net = Net::new(8);
+    let a = net.join(1, None);
+    net.join(2, None);
+    net.configure(
+        1,
+        LobbyConfig {
+            mode: Mode::Royale,
+            hide_secs: 1,
+            seek_secs: 600,
+            ..config(2, 0)
+        },
+    );
+    net.send(1, &ClientMsg::Start);
+    net.tick_until(100, |p| matches!(p, Phase::Seeking { .. }));
+    let closing = round(&mut net).closing;
+    let middle = round(&mut net).world.bounds.center();
+    assert!(closing.to.center.distance(middle) > 0.5, "off the middle");
+    assert!(closing.to.half.x < closing.from.half.x * 0.3);
+    late_in_the_seek(&mut net, 60);
+    let to = closing.to;
+    let outside = cell_where(&mut net, |p| !to.covers(p, 1.0));
+    put(&mut net, a, outside);
+    net.take(1);
+    net.ticks(secs(DANGER_SECS) + 1);
+    assert_eq!(status(&net, a), Status::Died(Cause::Zone), "no one is spared");
+}
+
+#[test]
+fn an_arena_knockout_comes_back_fresh_and_empty_handed_away_from_rivals() {
+    let mut net = Net::new(9);
+    let a = net.join(1, None);
+    let b = net.join(2, None);
+    net.configure(
+        1,
+        LobbyConfig {
+            mode: Mode::Arena,
+            hide_secs: 1,
+            seek_secs: 600,
+            ..config(2, 0)
+        },
+    );
+    net.send(1, &ClientMsg::Start);
+    net.tick_until(100, |p| matches!(p, Phase::Seeking { .. }));
+    let now = net.room.now();
+    let rival = round(&mut net).avatars[&b].state.body.pos;
+    {
+        let me = hider_mut(&mut net, a);
+        me.arms = Some(Arms::full(Weapon::Pistol));
+        me.vitals.water = 0.2;
+        me.capture(Mode::Arena, now);
+    }
+    assert!(matches!(status(&net, a), Status::Down { .. }));
+    net.ticks(secs(RESPAWN_SECS) + 1);
+    let r = round(&mut net);
+    let me = &r.avatars[&a];
+    assert_eq!(me.state.status, Status::Active);
+    assert!(me.arms.is_none() && me.vitals.water > 0.9);
+    assert!(r.world.spawns.contains(&me.state.body.pos));
+    assert!(me.state.body.pos.distance(rival) > 8.0, "away from its rival");
+    assert!(matches!(net.room.phase(), Phase::Seeking { .. }), "the arena plays on");
 }

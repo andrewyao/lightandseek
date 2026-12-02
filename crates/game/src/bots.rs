@@ -5,12 +5,12 @@ use std::collections::BTreeSet;
 
 use crate::geom::{Vec2, facing, yaw_toward};
 use crate::model::Body;
-use crate::model::{AvatarState, Input, Phase, PlayerId, Role, Status, Tick};
+use crate::model::{AvatarState, Input, Mode, Phase, PlayerId, Role, Status, Tick};
 use crate::physics::{GRAVITY, JUMP_APEX, RADIUS, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
-    CATCH_HEIGHT, DT, FOOD_REACH, MAX_FOOD, Tuning, Vitals, Zone, can_catch, in_sight, mobility,
-    shot_hits, zone,
+    CATCH_HEIGHT, DT, FOOD_REACH, MAX_FOOD, MAX_RACKS, Tuning, Vitals, Zone, can_catch, hostile,
+    in_sight, mobility, shot_hits,
 };
 use crate::weapon::Arms;
 use crate::world::PAD_RADIUS;
@@ -50,6 +50,11 @@ pub(crate) struct Senses<'a> {
     pub nav: &'a NavGrid,
     /// The safe zone now.
     pub zone: Zone,
+    /// The safe zone once it has closed.
+    pub safe: Zone,
+    /// Bit `i` set while `world.racks[i]` is stocked.
+    pub racks: u8,
+    pub mode: Mode,
     /// The brain's own meters.
     pub vitals: Option<Vitals>,
     /// Bit `i` set while `world.food[i]` is ripe.
@@ -91,6 +96,21 @@ enum Mind {
         snack: Option<usize>,
     },
     Hider(Hide),
+    /// In a combat mode: arms itself, then hunts its nearest rival.
+    Fighter {
+        visited: BTreeSet<usize>,
+        errand: Option<Duty>,
+    },
+}
+
+/// What a fighter is off to do when no rival is in its sights.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Duty {
+    /// Back inside the safe zone.
+    Shelter,
+    Drink,
+    /// Take the weapon off `world.racks[i]`.
+    Arm(usize),
 }
 
 /// A seeker on its way up to a hider out of jumping reach: walking to the
@@ -133,9 +153,13 @@ enum Need {
 }
 
 impl Brain {
-    pub fn new(role: Role) -> Brain {
+    pub fn new(role: Role, mode: Mode) -> Brain {
         Brain {
             mind: match role {
+                _ if mode.combat() => Mind::Fighter {
+                    visited: BTreeSet::new(),
+                    errand: None,
+                },
                 Role::Seeker => Mind::Seeker {
                     visited: BTreeSet::new(),
                     chasing: None,
@@ -288,11 +312,89 @@ impl Brain {
                 let hungry = hunger(s, *snack);
                 if hungry != *snack {
                     self.path = hungry
-                        .and_then(|i| errand(s, Need::Eat(i)))
+                        .and_then(|i| errand_path(s, Need::Eat(i)))
                         .unwrap_or_default();
                     *snack = hungry;
                 }
                 if self.path.is_empty() {
+                    self.path = explore(s, visited, rng).unwrap_or_default();
+                }
+            }
+            Mind::Fighter { visited, errand } => {
+                let pos = me.body.pos;
+                if let Some(r) = region(s.world, pos) {
+                    visited.insert(r);
+                }
+                let water = s.vitals.map_or(1.0, |v| v.water);
+                let outside = !s.zone.contains(me.body);
+                let parched = water < PARCHED;
+                // An arena brawls with anyone in sight. With one life to
+                // lose, a fighter takes on only rivals already in its range.
+                let reach = |arms: Arms| match s.mode {
+                    Mode::Arena => VIEW_DIST,
+                    _ => arms.weapon.spec().range(s.tuning).min(VIEW_DIST),
+                };
+                if let Some(arms) = s.arms
+                    && !outside
+                    && !parched
+                    && let Some(t) = s
+                        .avatars
+                        .iter()
+                        .filter(|a| a.status == Status::Active && hostile(s.mode, &me, a))
+                        .filter(|a| s.sees(a.body, reach(arms), None))
+                        .min_by(|a, b| {
+                            a.body.pos.distance(pos).total_cmp(&b.body.pos.distance(pos))
+                        })
+                {
+                    *errand = None;
+                    self.path.clear();
+                    let range = arms.weapon.spec().range(s.tuning);
+                    return if t.body.pos.distance(pos) > range * 0.7 {
+                        toward(pos, t.body.pos)
+                    } else {
+                        still(yaw_toward(t.body.pos - pos))
+                    };
+                }
+                let drinking = *errand == Some(Duty::Drink) && water < QUENCHED;
+                let stocked = |i: usize| i < MAX_RACKS && s.racks & (1u8 << i) != 0;
+                let wanted = if outside {
+                    Some(Duty::Shelter)
+                } else if water < THIRSTY || drinking {
+                    Some(Duty::Drink)
+                } else if s.arms.is_none() {
+                    s.world
+                        .racks
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| stocked(*i))
+                        .min_by(|a, b| {
+                            let d = |r: &crate::world::Rack| ground(r.at).distance(pos);
+                            d(a.1).total_cmp(&d(b.1))
+                        })
+                        .map(|(i, _)| Duty::Arm(i))
+                } else {
+                    None
+                };
+                if wanted != *errand {
+                    self.path = match wanted {
+                        Some(Duty::Shelter) => s
+                            .nav
+                            .nearest_walkable(s.zone.center)
+                            .and_then(|c| s.nav.path(pos, c)),
+                        Some(Duty::Drink) => errand_path(s, Need::Drink),
+                        Some(Duty::Arm(i)) => s.world.racks.get(i).and_then(|r| {
+                            let at = ground(r.at);
+                            let c = s.nav.nearest_walkable(at)?;
+                            let mut path = s.nav.path(pos, c)?;
+                            path.push(at);
+                            Some(path)
+                        }),
+                        None => None,
+                    }
+                    .unwrap_or_default();
+                    *errand = wanted;
+                }
+                if self.path.is_empty() && errand.is_none() {
                     self.path = explore(s, visited, rng).unwrap_or_default();
                 }
             }
@@ -328,7 +430,7 @@ impl Brain {
                     (_, None) => match (*hide, need(s, *hide)) {
                         (Hide::Errand(was), Some(now)) if was == now => {}
                         (_, Some(now)) => {
-                            self.path = errand(s, now).unwrap_or_default();
+                            self.path = errand_path(s, now).unwrap_or_default();
                             *hide = Hide::Errand(now);
                         }
                         (Hide::Rescue(was), None) if frozen.is_some_and(|f| f.id == was) => {}
@@ -344,7 +446,7 @@ impl Brain {
                         }
                         (Hide::Fleeing { .. }, None) => *hide = Hide::Covered,
                         (Hide::Covered, None) => {
-                            let safe = zone(s.world, 1.0);
+                            let safe = s.safe;
                             if self.path.is_empty() && !safe.contains(me.body) {
                                 *hide = Hide::Choosing;
                             }
@@ -356,7 +458,7 @@ impl Brain {
         let eating = match self.mind {
             Mind::Hider(Hide::Errand(Need::Eat(i))) => Some(i),
             Mind::Seeker { snack, .. } => snack,
-            Mind::Hider(_) => None,
+            Mind::Hider(_) | Mind::Fighter { .. } => None,
         };
         if let Some(i) = eating
             && s.world
@@ -390,11 +492,12 @@ impl Brain {
 /// The yaw to fire along this tick, if a bot free to move with a weapon
 /// has a mark. A seeker shoots along `yaw`, the way it is heading, at a
 /// hider in play out of hand's reach, since catching by hand costs nothing.
-/// A hider turns on an active seeker in reach, never a teammate.
+/// A hider turns on an active seeker in reach, never a teammate. In a
+/// combat mode, once the seek is on, anyone turns on any active rival.
 fn aim(s: &Senses, yaw: f32) -> Option<f32> {
     let me = s.me;
     let arms = s.arms?;
-    mobility(s.phase, me.role, me.status, None, s.tuning)?;
+    mobility(s.mode, s.phase, me.role, me.status, None, s.tuning)?;
     let hits = |yaw: f32, a: &AvatarState| {
         shot_hits(
             Body { yaw, ..me.body },
@@ -404,6 +507,18 @@ fn aim(s: &Senses, yaw: f32) -> Option<f32> {
             s.tuning,
         )
     };
+    if s.mode.combat() {
+        if !matches!(s.phase, Phase::Seeking { .. }) {
+            return None;
+        }
+        return s
+            .avatars
+            .iter()
+            .filter(|a| a.status == Status::Active && hostile(s.mode, &me, a))
+            .map(|a| (yaw_toward(a.body.pos - me.body.pos), a))
+            .find(|(yaw, a)| hits(*yaw, a))
+            .map(|(yaw, _)| yaw);
+    }
     match me.role {
         Role::Seeker => s
             .avatars
@@ -600,7 +715,7 @@ fn ground(p: crate::geom::Vec3) -> Vec2 {
 }
 
 /// A path onto the nearest spring, or onto the food spot.
-fn errand(s: &Senses, need: Need) -> Option<Vec<Vec2>> {
+fn errand_path(s: &Senses, need: Need) -> Option<Vec<Vec2>> {
     let me = s.me.body.pos;
     let goal = match need {
         Need::Drink => s
@@ -631,7 +746,7 @@ fn cover(s: &Senses, seeker: Vec2, rng: &mut Rng) -> Option<Vec<Vec2>> {
         _ => 0,
     };
     let reach = (left as f32 * s.tuning.hider_speed * DT * 0.6).max(3.0);
-    let safe = zone(s.world, 1.0);
+    let safe = s.safe;
     let mut best: Option<(f32, usize)> = None;
     for _ in 0..40 {
         let c = s.nav.random_reachable(rng)?;
@@ -707,7 +822,7 @@ mod tests {
             (3, Vec2::new(0.0, -6.0)),
         ] {
             let mut rng = Rng::new(seed);
-            let mut brain = Brain::new(Role::Seeker);
+            let mut brain = Brain::new(Role::Seeker, Mode::Classic);
             let mut seeker = avatar(1, Role::Seeker, Vec2::ZERO);
             let hider = avatar(2, Role::Hider, hider_at);
             let phase = Phase::Seeking {
@@ -723,6 +838,9 @@ mod tests {
                     world: &world,
                     nav: &nav,
                     zone: Zone::EVERYWHERE,
+                    safe: crate::rules::zone(&world, 1.0),
+                    racks: 0,
+                    mode: Mode::Classic,
                     vitals: None,
                     food: 0,
                     tuning: Tuning::default(),
@@ -760,7 +878,7 @@ mod tests {
         });
         let nav = NavGrid::new(&world);
         let mut rng = Rng::new(4);
-        let mut brain = Brain::new(Role::Seeker);
+        let mut brain = Brain::new(Role::Seeker, Mode::Classic);
         let mut seeker = avatar(1, Role::Seeker, Vec2::new(0.0, -6.0));
         let mut hider = avatar(2, Role::Hider, Vec2::new(0.0, 6.8));
         hider.body.y = 9.0;
@@ -777,6 +895,9 @@ mod tests {
                 world: &world,
                 nav: &nav,
                 zone: Zone::EVERYWHERE,
+                safe: crate::rules::zone(&world, 1.0),
+                racks: 0,
+                mode: Mode::Classic,
                 vitals: None,
                 food: 0,
                 tuning: Tuning::default(),
@@ -814,7 +935,7 @@ mod tests {
     ) -> (Option<u32>, u32) {
         let nav = NavGrid::new(world);
         let mut rng = Rng::new(4);
-        let mut brain = Brain::new(Role::Seeker);
+        let mut brain = Brain::new(Role::Seeker, Mode::Classic);
         let phase = Phase::Seeking {
             until: Tick(10_000),
         };
@@ -829,6 +950,9 @@ mod tests {
                 world,
                 nav: &nav,
                 zone: Zone::EVERYWHERE,
+                safe: crate::rules::zone(world, 1.0),
+                racks: 0,
+                mode: Mode::Classic,
                 vitals: None,
                 food: 0,
                 tuning: Tuning::default(),
@@ -920,7 +1044,7 @@ mod tests {
     fn a_bot_seeker_waits_while_hiders_hide() {
         let world = World::open(SceneKind::Park);
         let nav = NavGrid::new(&world);
-        let mut brain = Brain::new(Role::Seeker);
+        let mut brain = Brain::new(Role::Seeker, Mode::Classic);
         let seeker = avatar(1, Role::Seeker, Vec2::ZERO);
         let avatars = [seeker, avatar(2, Role::Hider, Vec2::new(0.0, 1.0))];
         let senses = Senses {
@@ -931,6 +1055,9 @@ mod tests {
             world: &world,
             nav: &nav,
             zone: Zone::EVERYWHERE,
+            safe: crate::rules::zone(&world, 1.0),
+            racks: 0,
+            mode: Mode::Classic,
             vitals: None,
             food: 0,
             tuning: Tuning::default(),
@@ -944,7 +1071,7 @@ mod tests {
     fn volley(me: AvatarState, others: &[AvatarState], arms: Option<Weapon>) -> [bool; 3] {
         let world = World::open(SceneKind::Park);
         let nav = NavGrid::new(&world);
-        let mut brain = Brain::new(me.role);
+        let mut brain = Brain::new(me.role, Mode::Classic);
         let mut rng = Rng::new(1);
         let avatars: Vec<AvatarState> = std::iter::once(me).chain(others.iter().copied()).collect();
         [0, 1, 2].map(|t| {
@@ -958,6 +1085,9 @@ mod tests {
                 world: &world,
                 nav: &nav,
                 zone: Zone::EVERYWHERE,
+                safe: crate::rules::zone(&world, 1.0),
+                racks: 0,
+                mode: Mode::Classic,
                 vitals: Some(Vitals::FULL),
                 food: 0,
                 tuning: Tuning::default(),
@@ -1015,7 +1145,7 @@ mod tests {
             dish: crate::world::Dish::Apple,
         });
         let nav = NavGrid::new(&world);
-        let mut brain = Brain::new(Role::Seeker);
+        let mut brain = Brain::new(Role::Seeker, Mode::Classic);
         let mut rng = Rng::new(1);
         let mut me = avatar(1, Role::Seeker, Vec2::ZERO);
         let speed = crate::physics::Stride::walk(SEEKER_SPEED);
@@ -1036,6 +1166,9 @@ mod tests {
                 world: &world,
                 nav: &nav,
                 zone: Zone::EVERYWHERE,
+                safe: crate::rules::zone(&world, 1.0),
+                racks: 0,
+                mode: Mode::Classic,
                 vitals: Some(hungry),
                 food: 1,
                 tuning: Tuning::default(),

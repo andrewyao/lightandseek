@@ -45,6 +45,7 @@ pub enum Event {
     },
     RoundEnd {
         winner: Role,
+        champion: Option<PlayerId>,
     },
     Refused(Refusal),
     /// A newer socket resumed this player; this one is about to close.
@@ -62,10 +63,17 @@ pub enum Event {
     Shot {
         by: PlayerId,
     },
-    /// A hider's shot from `by` put `player` down.
+    /// A hider's shot from `by` put `player` down. In `Mode::Arena`, `by`
+    /// knocked `player` out.
     Downed {
         player: PlayerId,
         by: PlayerId,
+    },
+    /// In a combat mode, `by` struck `player`, who can take `left` more.
+    Wounded {
+        player: PlayerId,
+        by: PlayerId,
+        left: u8,
     },
 }
 
@@ -124,9 +132,11 @@ pub struct ViewState<'a> {
 }
 
 impl ViewState<'_> {
-    /// The seeker's screen stays black while hiders hide.
+    /// The seeker's screen stays black while hiders hide, except in a
+    /// combat mode, where both sides scatter.
     pub fn blind(&self) -> bool {
         matches!(self.phase, Phase::Hiding { .. })
+            && !self.config.mode.combat()
             && self.me.is_some_and(|m| m.role == Role::Seeker)
     }
 }
@@ -291,13 +301,18 @@ impl Replica {
                 None
             }
             ServerMsg::Caught { hider, by } => Some(Event::Caught { hider, by }),
-            ServerMsg::RoundEnd { winner } => Some(Event::RoundEnd { winner }),
+            ServerMsg::RoundEnd { winner, champion } => {
+                Some(Event::RoundEnd { winner, champion })
+            }
             ServerMsg::Refused(why) => Some(Event::Refused(why)),
             ServerMsg::Replaced => Some(Event::Replaced),
             ServerMsg::Died { hider, cause } => Some(Event::Died { hider, cause }),
             ServerMsg::Thawed { hider, by } => Some(Event::Thawed { hider, by }),
             ServerMsg::Shot { by } => Some(Event::Shot { by }),
             ServerMsg::Downed { player, by } => Some(Event::Downed { player, by }),
+            ServerMsg::Wounded { player, by, left } => {
+                Some(Event::Wounded { player, by, left })
+            }
         })
     }
 
@@ -326,7 +341,8 @@ impl Replica {
         .clamped();
         self.next_input += 1;
         let tuning = Tuning::new(self.config.balance);
-        let body = match mobility(self.phase, me.role, me.status, self.vitals, tuning) {
+        let mode = self.config.mode;
+        let body = match mobility(mode, self.phase, me.role, me.status, self.vitals, tuning) {
             Some(speed) => physics::step(me.body, &input, speed, world),
             None => physics::fall(me.body, world),
         };
@@ -351,7 +367,14 @@ impl Replica {
         };
         let mut body = server.body;
         let tuning = Tuning::new(self.config.balance);
-        let speed = mobility(self.phase, server.role, server.status, self.vitals, tuning);
+        let speed = mobility(
+            self.config.mode,
+            self.phase,
+            server.role,
+            server.status,
+            self.vitals,
+            tuning,
+        );
         for input in &self.pending {
             body = match speed {
                 Some(speed) => physics::step(body, input, speed, &round.world),
@@ -460,7 +483,9 @@ impl Replica {
         });
         let danger = matches!(self.phase, Phase::Seeking { .. })
             && self.vitals.is_some()
-            && me.is_some_and(|m| m.role == Role::Hider && !self.zone.contains(m.body));
+            && me.is_some_and(|m| {
+                (m.role == Role::Hider || self.config.mode.combat()) && !self.zone.contains(m.body)
+            });
         ViewState {
             you: self.you,
             host: self.host,

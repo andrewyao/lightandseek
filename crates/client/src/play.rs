@@ -14,7 +14,7 @@ use client::gait::Gaits;
 use client::input::{Controls, Ticker};
 use client::touch::Touches;
 use client::ui::{self, Camera, Hud, Screen};
-use game::{Event, LobbyConfig, Phase};
+use game::{Event, LobbyConfig, Mode, Phase};
 use leptos::prelude::*;
 use web_sys::HtmlCanvasElement;
 
@@ -56,7 +56,7 @@ pub struct Ui {
     /// The room's last refusal, cleared by the next roster change.
     pub refused: RwSignal<Option<String>>,
     pub hud: RwSignal<Option<Hud>>,
-    pub winner: RwSignal<Option<&'static str>>,
+    pub winner: RwSignal<Option<String>>,
     pub toasts: RwSignal<Vec<Toast>>,
     /// The touch stick's centre and knob, in CSS pixels, while held.
     pub stick: RwSignal<Option<([f64; 2], [f64; 2])>>,
@@ -176,10 +176,25 @@ impl Play {
             }
             Some(Event::Shot { by }) => self.gaits.draws.shot(by, now),
             Some(Event::Downed { player, by }) => {
+                let (roster, mode) = self.session.replica().map_or_else(Default::default, |r| {
+                    let v = r.view(now);
+                    (v.roster.to_vec(), v.config.mode)
+                });
+                let (player, by) = (ui::name_of(&roster, player), ui::name_of(&roster, by));
+                self.toasts.push(Toast {
+                    text: if mode == Mode::Arena {
+                        ui::knocked_out(&player, &by)
+                    } else {
+                        ui::downed(&player, &by)
+                    },
+                    until_ms: now + TOAST_MS,
+                });
+            }
+            Some(Event::Wounded { player, by, left }) => {
                 let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
                 let roster = roster.unwrap_or_default();
                 self.toasts.push(Toast {
-                    text: ui::downed(&ui::name_of(&roster, player), &ui::name_of(&roster, by)),
+                    text: ui::wounded(&ui::name_of(&roster, player), &ui::name_of(&roster, by), left),
                     until_ms: now + TOAST_MS,
                 });
             }
@@ -265,6 +280,7 @@ impl Play {
         let mut scene = scene
             .with_supplies(view.zone, &view.food, &view.flasks, &view.racks)
             .with_reach(view.tuning.catch_dist)
+            .with_mode(view.config.mode)
             .with_flights(&view.flights);
         if let Some(arms) = view.arms
             && let Some(me) = view.me.filter(|m| m.status == game::Status::Active)
@@ -335,7 +351,9 @@ pub fn sync(sh: &Shared) {
                 blocked: ui::start_blocked(view.config, view.roster).map(ui::refusal),
             };
             let winner = match view.phase {
-                Phase::Results { winner, .. } => Some(ui::winner(winner, view.config.mode)),
+                Phase::Results {
+                    winner, champion, ..
+                } => Some(ui::winner(winner, view.config.mode, champion, view.roster)),
                 _ => None,
             };
             (

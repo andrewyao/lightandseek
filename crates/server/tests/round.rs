@@ -162,7 +162,8 @@ async fn a_seeker_that_reaches_and_faces_a_hider_catches_it() {
         };
         assert!(c.events.contains(&caught), "{:?}", c.events);
         assert!(c.events.contains(&Event::RoundEnd {
-            winner: Role::Seeker
+            winner: Role::Seeker,
+            champion: None,
         }));
     }
     server.shutdown().await.unwrap();

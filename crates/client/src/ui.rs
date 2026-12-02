@@ -188,6 +188,11 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
             status: Status::Died(Cause::Zone),
             ..
         }) => "Lost to the zone, spectating".into(),
+        Some(_) if view.config.mode.free_for_all() => "Every rival is a target".into(),
+        Some(m) if view.config.mode == Mode::Warfront => match m.role {
+            Role::Seeker => "Red side".into(),
+            Role::Hider => "Blue side".into(),
+        },
         Some(m) if m.role == Role::Seeker => "Seeker".into(),
         Some(_) => "Hider".into(),
         None => "Spectating".into(),
@@ -245,13 +250,23 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
 }
 
 /// The results' headline. In `Mode::Zombie` the caught join the seeker,
-/// so a seeker win is theirs too.
-pub fn winner(role: Role, mode: Mode) -> &'static str {
+/// so a seeker win is theirs too. A war is won by a side, a free-for-all
+/// by `champion`, named from `roster`.
+pub fn winner(role: Role, mode: Mode, champion: Option<PlayerId>, roster: &[Member]) -> String {
+    if mode.free_for_all() {
+        return match champion {
+            Some(id) => format!("{} wins", name_of(roster, id)),
+            None => "No one wins".into(),
+        };
+    }
     match (role, mode) {
+        (Role::Seeker, Mode::Warfront) => "The red side wins",
+        (Role::Hider, Mode::Warfront) => "The blue side wins",
         (Role::Seeker, Mode::Zombie) => "The seekers win",
         (Role::Seeker, _) => "The seeker wins",
         (Role::Hider, _) => "The hiders win",
     }
+    .into()
 }
 
 pub fn mode_name(mode: Mode) -> &'static str {
@@ -259,6 +274,9 @@ pub fn mode_name(mode: Mode) -> &'static str {
         Mode::Classic => "Classic",
         Mode::Freeze => "Freeze",
         Mode::Zombie => "Zombie",
+        Mode::Arena => "Arena",
+        Mode::Royale => "Royale",
+        Mode::Warfront => "Warfront",
     }
 }
 
@@ -268,6 +286,9 @@ pub fn mode_note(mode: Mode) -> &'static str {
         Mode::Classic => "Caught hiders are out.",
         Mode::Freeze => "Caught hiders freeze until a teammate touches them.",
         Mode::Zombie => "Caught hiders turn into seekers.",
+        Mode::Arena => "Everyone for themselves: grab a weapon, most knockouts wins.",
+        Mode::Royale => "Everyone for themselves, one life, a closing zone: last one standing wins.",
+        Mode::Warfront => "Two sides, one life each: wipe out the other side.",
     }
 }
 
@@ -277,7 +298,19 @@ pub fn caught(name: &str, mode: Mode) -> String {
         Mode::Classic => format!("{name} was caught"),
         Mode::Freeze => format!("{name} was frozen"),
         Mode::Zombie => format!("{name} is turning into a seeker"),
+        Mode::Arena | Mode::Royale | Mode::Warfront => format!("{name} is out"),
     }
+}
+
+/// The toast when `by` knocks `name` out of an arena for a while.
+pub fn knocked_out(name: &str, by: &str) -> String {
+    format!("{by} knocked out {name}")
+}
+
+/// The toast when `by` wounds `name`, who can take `left` more hits.
+pub fn wounded(name: &str, by: &str, left: u8) -> String {
+    let hits = if left == 1 { "hit" } else { "hits" };
+    format!("{by} hit {name}: {left} more {hits} and out")
 }
 
 /// The toast when a hider's shot from `by` puts `name` down.
@@ -508,6 +541,7 @@ mod tests {
         let results = Phase::Results {
             until: Tick(9),
             winner: Role::Hider,
+            champion: None,
         };
         assert_eq!(at(results), Screen::Results);
     }
@@ -540,10 +574,21 @@ mod tests {
         assert_eq!(caught("Ann", Mode::Freeze), "Ann was frozen");
         assert_eq!(caught("Ann", Mode::Zombie), "Ann is turning into a seeker");
         assert_eq!(thawed("Ann", "Bo"), "Bo thawed Ann");
-        assert_eq!(winner(Role::Seeker, Mode::Classic), "The seeker wins");
-        assert_eq!(winner(Role::Seeker, Mode::Freeze), "The seeker wins");
-        assert_eq!(winner(Role::Seeker, Mode::Zombie), "The seekers win");
-        assert_eq!(winner(Role::Hider, Mode::Zombie), "The hiders win");
+        let won = |role, mode| winner(role, mode, None, &[]);
+        assert_eq!(won(Role::Seeker, Mode::Classic), "The seeker wins");
+        assert_eq!(won(Role::Seeker, Mode::Freeze), "The seeker wins");
+        assert_eq!(won(Role::Seeker, Mode::Zombie), "The seekers win");
+        assert_eq!(won(Role::Hider, Mode::Zombie), "The hiders win");
+        assert_eq!(won(Role::Seeker, Mode::Warfront), "The red side wins");
+        assert_eq!(won(Role::Hider, Mode::Royale), "No one wins");
+        let mut ann = member(4, Control::Human, Link::Online);
+        ann.name = "Ann".into();
+        assert_eq!(
+            winner(Role::Hider, Mode::Arena, Some(PlayerId(4)), &[ann]),
+            "Ann wins"
+        );
+        assert_eq!(caught("Ann", Mode::Royale), "Ann is out");
+        assert_eq!(wounded("Ann", "Bo", 1), "Bo hit Ann: 1 more hit and out");
     }
 
     #[test]
@@ -727,6 +772,7 @@ mod tests {
             danger: 0,
             chew: 0.0,
             effect: None,
+            wounds: 0,
         });
         let h = hud(&v, Camera::Follow);
         assert_eq!(

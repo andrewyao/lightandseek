@@ -81,10 +81,38 @@ pub enum Mode {
     Freeze,
     /// The hider turns into a seeker.
     Zombie,
+    /// Everyone against everyone, starting empty-handed. A hit knocks a
+    /// player out to come back elsewhere; most hits when time runs out
+    /// wins.
+    Arena,
+    /// Everyone against everyone, one life each, in a zone that closes on
+    /// a spot off the middle. The last one standing wins.
+    Royale,
+    /// Two sides at war: seekers against hiders, both armed, one life each.
+    /// The side still standing wins, or the larger one when time runs out.
+    Warfront,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Classic, Mode::Freeze, Mode::Zombie];
+    pub const ALL: [Mode; 6] = [
+        Mode::Classic,
+        Mode::Freeze,
+        Mode::Zombie,
+        Mode::Arena,
+        Mode::Royale,
+        Mode::Warfront,
+    ];
+
+    /// Everyone fights with what they find: no catching by hand, no blind
+    /// seeker, and the zone and thirst spare no one.
+    pub fn combat(self) -> bool {
+        matches!(self, Mode::Arena | Mode::Royale | Mode::Warfront)
+    }
+
+    /// Every player is everyone else's rival.
+    pub fn free_for_all(self) -> bool {
+        matches!(self, Mode::Arena | Mode::Royale)
+    }
 }
 
 /// What killed a hider who was not caught.
@@ -161,6 +189,8 @@ pub enum Phase {
     Results {
         until: Tick,
         winner: Role,
+        /// In a free-for-all, the one player who won, if anyone did.
+        champion: Option<PlayerId>,
     },
 }
 
