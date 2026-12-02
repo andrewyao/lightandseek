@@ -219,6 +219,10 @@ impl Dish {
             Dish::Donut => (0.55, 3.0),
             Dish::Sandwich => (0.75, 4.0),
             Dish::Cookie => (0.8, 4.0),
+            Dish::Nuts => (0.3, 1.2),
+            Dish::Popcorn => (0.35, 1.5),
+            Dish::CandyApple => (0.5, 2.5),
+            Dish::CornDog => (0.7, 3.5),
         }
     }
 

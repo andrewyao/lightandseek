@@ -661,6 +661,86 @@ pub fn dish(d: Dish) -> Vec<Instance> {
             }
             parts
         }
+        Dish::Popcorn => {
+            // A striped paper tub heaped with kernels.
+            let mut parts = vec![
+                at(Cone, [0.0, 0.11, 0.0], [0.26, 0.22, 0.26], [0.95, 0.94, 0.9]),
+                at(Cylinder, [0.0, 0.12, 0.0], [0.2, 0.24, 0.2], [0.95, 0.94, 0.9]),
+            ];
+            for k in 0..6 {
+                let a = k as f32 / 6.0 * std::f32::consts::TAU;
+                parts.push(spun(
+                    Box,
+                    [a.sin() * 0.1, 0.12, a.cos() * 0.1],
+                    [0.035, 0.235, 0.004],
+                    a,
+                    [0.85, 0.15, 0.15],
+                ));
+            }
+            for (x, y, z) in [
+                (0.0, 0.27, 0.0),
+                (0.06, 0.255, 0.03),
+                (-0.05, 0.26, 0.04),
+                (0.03, 0.26, -0.06),
+                (-0.04, 0.25, -0.04),
+                (0.0, 0.3, 0.03),
+                (0.02, 0.29, -0.02),
+            ] {
+                parts.push(spun(
+                    Blob,
+                    [x, y, z],
+                    [0.06, 0.05, 0.055],
+                    x * 31.0,
+                    [0.99, 0.93, 0.7],
+                ));
+            }
+            parts
+        }
+        Dish::CandyApple => vec![
+            at(Sphere, [0.0, 0.14, 0.0], [0.28, 0.26, 0.28], [0.75, 0.04, 0.06])
+                .with_material(Material::Metal),
+            at(Cylinder, [0.0, 0.015, 0.0], [0.3, 0.03, 0.3], [0.8, 0.1, 0.1])
+                .with_material(Material::Metal),
+            at(Cylinder, [0.0, 0.34, 0.0], [0.02, 0.24, 0.02], [0.82, 0.68, 0.48])
+                .with_material(Material::Wood),
+        ],
+        Dish::CornDog => vec![
+            Instance {
+                model: Mat4::from_scale_rotation_translation(
+                    Vec3::new(0.1, 0.3, 0.1),
+                    Quat::from_rotation_z(1.3),
+                    Vec3::new(0.0, 0.07, 0.0),
+                ),
+                ..at(Capsule, [0.0; 3], [1.0; 3], [0.78, 0.5, 0.18])
+            },
+            Instance {
+                model: Mat4::from_scale_rotation_translation(
+                    Vec3::new(0.018, 0.16, 0.018),
+                    Quat::from_rotation_z(1.3),
+                    Vec3::new(0.2, 0.1, 0.0),
+                ),
+                ..at(Cylinder, [0.0; 3], [1.0; 3], [0.86, 0.74, 0.54])
+            }
+            .with_material(Material::Wood),
+            spun(Box, [-0.02, 0.125, 0.0], [0.16, 0.012, 0.03], 0.1, [0.95, 0.8, 0.1]),
+        ],
+        Dish::Nuts => {
+            // Acorns and a hazelnut in a nest of leaves.
+            let shell = [0.55, 0.36, 0.16];
+            let cap = [0.42, 0.32, 0.2];
+            let mut parts = vec![leafy(at(
+                Blob,
+                [0.0, 0.015, 0.0],
+                [0.34, 0.03, 0.3],
+                [0.55, 0.45, 0.2],
+            ))];
+            for (x, z, s) in [(0.06, 0.02, 1.0), (-0.06, 0.04, 0.9), (0.0, -0.07, 0.85)] {
+                parts.push(at(Sphere, [x, 0.06 * s, z], [0.09 * s, 0.11 * s, 0.09 * s], shell));
+                parts.push(at(Sphere, [x, 0.1 * s, z], [0.1 * s, 0.05 * s, 0.1 * s], cap));
+            }
+            parts.push(at(Sphere, [-0.1, 0.05, -0.08], [0.08, 0.08, 0.08], [0.62, 0.42, 0.2]));
+            parts
+        }
     }
 }
 
@@ -674,19 +754,7 @@ mod tests {
 
     #[test]
     fn every_dish_and_bottle_stands_on_its_spot_within_a_hands_breadth() {
-        let dishes = [
-            Dish::Berries,
-            Dish::Apple,
-            Dish::Mushroom,
-            Dish::Pretzel,
-            Dish::Sandwich,
-            Dish::Donut,
-            Dish::Crumb,
-            Dish::Grape,
-            Dish::Cheese,
-            Dish::Cookie,
-        ];
-        let models = dishes
+        let models = Dish::ALL
             .iter()
             .map(|&d| (format!("{d:?}"), dish(d)))
             .chain(Potion::ALL.iter().map(|&p| (format!("{p:?}"), bottle(p))));

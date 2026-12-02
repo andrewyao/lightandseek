@@ -57,8 +57,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         top.pitch = 1.4;
         top.distance = 62.0;
         let seeker = avatars[0].body;
+        let mut wide = OrbitCamera::new(Vec3::new(0.0, 2.0, 0.0));
+        wide.yaw = 0.7;
+        wide.pitch = 0.32;
+        wide.distance = 46.0;
         for (name, view) in [
             ("top", top.view(off.aspect())),
+            ("wide", wide.view(off.aspect())),
             (
                 "follow",
                 draw::clipped(&world, draw::follow(seeker, seeker.yaw), off.aspect()),
@@ -220,6 +225,89 @@ fn scenery(off: &mut Offscreen, kind: SceneKind) -> Vec<u8> {
             );
         }
         SceneKind::Kitchen => {}
+        SceneKind::Carnival => {
+            add(
+                S::Cylinder,
+                [4.0, 1.4, -4.0],
+                [6.0, 2.8, 6.0],
+                [210, 50, 50],
+                M::Fabric,
+            );
+            add(
+                S::Cylinder,
+                [-4.0, 2.225, -2.5],
+                [4.4, 0.25, 4.4],
+                [60, 110, 200],
+                M::Fabric,
+            );
+            for (x, h) in [(-0.5, 0.85), (0.7, 1.7), (1.9, 2.55)] {
+                add(
+                    S::Box,
+                    [x, h / 2.0, -5.0],
+                    [1.2, h, 2.6],
+                    [150, 140, 128],
+                    M::Stone,
+                );
+            }
+            add(
+                S::Box,
+                [0.0, 6.5, -9.0],
+                [11.0, 11.0, 0.3],
+                [235, 235, 240],
+                M::Metal,
+            );
+            add(
+                S::Box,
+                [1.9, 1.82, -9.0],
+                [1.4, 0.12, 1.2],
+                [250, 200, 60],
+                M::Fabric,
+            );
+        }
+        SceneKind::Forest => {
+            add(
+                S::Cylinder,
+                [2.5, 0.75, -1.5],
+                [0.5, 1.5, 0.5],
+                [96, 70, 50],
+                M::Wood,
+            );
+            add(
+                S::Cylinder,
+                [2.5, 3.75, -1.5],
+                [2.4, 4.5, 2.4],
+                [34, 82, 52],
+                M::Foliage,
+            );
+            add(
+                S::Box,
+                [-2.5, 0.3, -2.0],
+                [4.0, 0.6, 0.6],
+                [104, 80, 58],
+                M::Wood,
+            );
+            add(
+                S::Cylinder,
+                [-1.0, 0.6, -4.5],
+                [2.2, 1.2, 2.2],
+                [128, 124, 118],
+                M::Stone,
+            );
+            add(
+                S::Box,
+                [-6.0, 1.2, -4.0],
+                [4.0, 2.4, 2.8],
+                [136, 128, 118],
+                M::Stone,
+            );
+            add(
+                S::Cylinder,
+                [10.0, 15.0, -60.0],
+                [50.0, 30.0, 50.0],
+                [112, 116, 124],
+                M::Stone,
+            );
+        }
     }
     world.pads.push(game::Pad {
         center: game::Vec2::new(1.2, 2.2),
@@ -243,7 +331,10 @@ fn scenery(off: &mut Offscreen, kind: SceneKind) -> Vec<u8> {
     let mut cam = OrbitCamera::new(Vec3::new(-0.5, 0.8, 0.0));
     cam.yaw = 0.35;
     cam.pitch = 0.32;
-    cam.distance = if kind == SceneKind::City { 15.0 } else { 9.0 };
+    cam.distance = match kind {
+        SceneKind::City | SceneKind::Carnival => 15.0,
+        _ => 9.0,
+    };
     off.render(&cam.view(off.aspect()), &scene.draw())
 }
 

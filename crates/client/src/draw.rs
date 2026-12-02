@@ -376,6 +376,22 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground_material: Material::Concrete,
             fog: [60.0, 140.0],
         },
+        SceneKind::Carnival => Environment {
+            // A warm, late afternoon.
+            sky: [0.7, 0.8, 0.94],
+            ground: [0.34, 0.47, 0.22],
+            sun: Vec3::new(-0.6, 0.75, 0.4),
+            ground_material: Material::Grass,
+            fog: [35.0, 110.0],
+        },
+        SceneKind::Forest => Environment {
+            // Cool mountain air, clear enough to see the peaks.
+            sky: [0.58, 0.7, 0.84],
+            ground: [0.22, 0.3, 0.16],
+            sun: Vec3::new(0.55, 0.85, -0.3),
+            ground_material: Material::Grass,
+            fog: [30.0, 150.0],
+        },
     }
 }
 
@@ -393,6 +409,7 @@ pub(crate) fn material(m: game::Material) -> Material {
         game::Material::Fabric => Material::Fabric,
         game::Material::Metal => Material::Metal,
         game::Material::Water => Material::Water,
+        game::Material::Stone => Material::Stone,
     }
 }
 
@@ -1179,8 +1196,12 @@ mod tests {
 
     #[test]
     fn each_scene_has_its_own_environment() {
-        let [p, c, k] = SceneKind::ALL.map(environment);
-        assert!(p != c && c != k && p != k);
+        let all = SceneKind::ALL.map(environment);
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert!(a != b, "every scene has its own look");
+            }
+        }
     }
 
     #[test]

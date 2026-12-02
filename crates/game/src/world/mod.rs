@@ -4,7 +4,9 @@
 //! `RoundStart`. Clients never run the generators, so native and wasm float
 //! or RNG drift cannot desync the scene.
 
+mod carnival;
 mod city;
+mod forest;
 mod kitchen;
 pub(crate) mod nav;
 mod park;
@@ -72,6 +74,8 @@ pub enum Material {
     Fabric,
     Metal,
     Water,
+    /// Rock: boulders, cliffs, climbing walls.
+    Stone,
 }
 
 /// One drawable. `center` and `size` are world space with Y up. A cylinder's
@@ -145,15 +149,38 @@ pub enum Dish {
     Grape,
     Cheese,
     Cookie,
+    Popcorn,
+    CandyApple,
+    CornDog,
+    Nuts,
 }
 
 impl Dish {
+    pub const ALL: [Dish; 14] = [
+        Dish::Berries,
+        Dish::Apple,
+        Dish::Mushroom,
+        Dish::Pretzel,
+        Dish::Sandwich,
+        Dish::Donut,
+        Dish::Crumb,
+        Dish::Grape,
+        Dish::Cheese,
+        Dish::Cookie,
+        Dish::Popcorn,
+        Dish::CandyApple,
+        Dish::CornDog,
+        Dish::Nuts,
+    ];
+
     /// What grows in a world of `kind`.
     pub fn menu(kind: SceneKind) -> &'static [Dish] {
         match kind {
             SceneKind::Park => &[Dish::Berries, Dish::Apple, Dish::Mushroom],
             SceneKind::City => &[Dish::Pretzel, Dish::Sandwich, Dish::Donut],
             SceneKind::Kitchen => &[Dish::Crumb, Dish::Grape, Dish::Cheese, Dish::Cookie],
+            SceneKind::Carnival => &[Dish::Popcorn, Dish::CandyApple, Dish::CornDog],
+            SceneKind::Forest => &[Dish::Berries, Dish::Mushroom, Dish::Nuts],
         }
     }
 }
@@ -351,6 +378,8 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             SceneKind::Park => park::build(&mut b),
             SceneKind::City => city::build(&mut b),
             SceneKind::Kitchen => kitchen::build(&mut b),
+            SceneKind::Carnival => carnival::build(&mut b),
+            SceneKind::Forest => forest::build(&mut b),
         }
         let (bounds, solids, props, pads) = (b.bounds, b.solids, b.props, b.pads);
         let mut world = World {

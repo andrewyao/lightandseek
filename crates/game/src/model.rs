@@ -169,10 +169,20 @@ pub enum SceneKind {
     Park,
     City,
     Kitchen,
+    /// Big tops, a great wheel, and climbing walls.
+    Carnival,
+    /// Dense woods under mountains.
+    Forest,
 }
 
 impl SceneKind {
-    pub const ALL: [SceneKind; 3] = [SceneKind::Park, SceneKind::City, SceneKind::Kitchen];
+    pub const ALL: [SceneKind; 5] = [
+        SceneKind::Park,
+        SceneKind::City,
+        SceneKind::Kitchen,
+        SceneKind::Carnival,
+        SceneKind::Forest,
+    ];
 }
 
 /// What the host sets in the lobby. `seed`, `hide_secs`, and `seek_secs` are

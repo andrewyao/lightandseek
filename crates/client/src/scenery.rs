@@ -104,11 +104,33 @@ pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>) {
     let mut dice = Dice::at(c);
     let d = &mut dice;
     match (p.shape, p.material, kind) {
+        (game::Shape::Cylinder, M::Foliage, _) if base > 0.5 && size.y > 1.5 * size.x => {
+            pine(c, size, color, d, out)
+        }
         (game::Shape::Cylinder, M::Foliage, _) if base > 0.5 => crown(c, size, color, d, out),
         (game::Shape::Cylinder, M::Foliage, _) => bush(c, size, color, d, out),
         (game::Shape::Box, M::Foliage, _) => hedge(c, size, color, d, out),
-        (game::Shape::Cylinder, M::Wood, SceneKind::Park) if size.x < 1.0 && base < 0.1 => {
+        (game::Shape::Cylinder, M::Wood, SceneKind::Park | SceneKind::Forest)
+            if size.x < 1.0 && base < 0.1 =>
+        {
             trunk(c, size, d, out)
+        }
+        (game::Shape::Box, M::Wood, SceneKind::Forest) if size.y < 1.0 && base < 0.1 => {
+            log(c, size, d, out)
+        }
+        (game::Shape::Cylinder, M::Stone, _) if size.x > PEAK_WIDE => peak(c, size, color, d, out),
+        (game::Shape::Cylinder, M::Stone, _) => boulder(c, size, color, d, out),
+        (game::Shape::Box, M::Stone, SceneKind::Carnival) => holds(c, size, color, d, out),
+        (game::Shape::Box, M::Stone, _) => rock_face(c, size, color, d, out),
+        (game::Shape::Cylinder, M::Fabric, SceneKind::Carnival) if base < 0.1 => {
+            big_top(c, size, color, d, out)
+        }
+        (game::Shape::Cylinder, M::Fabric, SceneKind::Carnival) => canopy(c, size, color, out),
+        (game::Shape::Box, M::Metal, SceneKind::Carnival) if size.y > 4.0 => {
+            great_wheel(c, size, out)
+        }
+        (game::Shape::Box, M::Fabric, SceneKind::Carnival) if base > 0.5 && size.y < 0.5 => {
+            gondola(c, size, color, out)
         }
         (game::Shape::Cylinder, M::Water, _) => pool(kind, c, size, color, d, out),
         (game::Shape::Box, M::Brick | M::Plaster | M::Concrete, SceneKind::City)
@@ -297,6 +319,10 @@ fn trunk(c: Vec3, size: Vec3, d: &mut Dice, out: &mut Vec<Instance>) {
         bark,
         Material::Bark,
     ));
+    // A slender trunk carries a pine's tiers, which hide no limbs.
+    if w < 0.55 {
+        return;
+    }
     let fork = Vec3::new(c.x, h * 0.72, c.z);
     out.push(along(
         Shape::Cone,
@@ -356,7 +382,7 @@ fn pool(
                 out.push(water(at, w, size.y * 0.8));
             }
         }
-        SceneKind::City => {
+        SceneKind::City | SceneKind::Carnival => {
             out.push(water(c, size.x, size.y));
             let n = (((TAU * r) / 0.5).ceil() as usize).min(MAX_REPEAT);
             for i in 0..n {
@@ -374,7 +400,7 @@ fn pool(
                 ));
             }
         }
-        SceneKind::Park => {
+        SceneKind::Park | SceneKind::Forest => {
             out.push(shape(
                 Shape::Cylinder,
                 Vec3::new(c.x, 0.008, c.z),
@@ -530,6 +556,409 @@ fn wall(c: Vec3, size: Vec3, color: [f32; 3], m: game::Material, out: &mut Vec<I
             }
         }
     }
+}
+
+/// A stone drum wider than this is a mountain on the horizon, not a rock.
+const PEAK_WIDE: f32 = 12.0;
+const SNOW: [f32; 3] = [0.94, 0.95, 0.98];
+const MOSS: [f32; 3] = [0.3, 0.42, 0.2];
+const HOLD: [[f32; 3]; 5] = [
+    [0.95, 0.3, 0.25],
+    [0.98, 0.8, 0.2],
+    [0.25, 0.6, 0.95],
+    [0.3, 0.8, 0.4],
+    [0.75, 0.35, 0.85],
+];
+const TRIM: [f32; 3] = [0.97, 0.95, 0.9];
+const STEEL: [f32; 3] = [0.9, 0.9, 0.93];
+const BULB: [[f32; 3]; 3] = [[1.0, 0.85, 0.4], [1.0, 0.45, 0.5], [0.5, 0.8, 1.0]];
+
+/// A conifer's crown filling the tall drum `size` across centred on `c`:
+/// tiers of cones narrowing to a point at its top.
+fn pine(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
+    const TIERS: usize = 4;
+    let (w, h) = (size.x, size.y);
+    let y0 = c.y - h / 2.0;
+    let tier = h / (TIERS as f32 * 0.72 + 0.28);
+    for i in 0..TIERS {
+        let k = 1.0 - i as f32 / TIERS as f32 * 0.62;
+        let bottom = y0 + i as f32 * tier * 0.72;
+        out.push(shape(
+            Shape::Cone,
+            Vec3::new(c.x, bottom + tier / 2.0, c.z),
+            Vec3::new(w * k, tier, w * k),
+            d.range(0.0, TAU),
+            scale(color, d.range(0.88, 1.1)),
+            Material::Foliage,
+        ));
+    }
+}
+
+/// A fallen trunk along the long side of `size`, its cut ends paler,
+/// moss along its back.
+fn log(c: Vec3, size: Vec3, d: &mut Dice, out: &mut Vec<Instance>) {
+    let long_x = size.x >= size.z;
+    let (length, thick) = if long_x {
+        (size.x, size.z.min(size.y))
+    } else {
+        (size.z, size.x.min(size.y))
+    };
+    let axis = if long_x { Vec3::X } else { Vec3::Z };
+    let mid = Vec3::new(c.x, c.y - size.y / 2.0 + thick / 2.0, c.z);
+    let (a, b) = (mid - axis * (length / 2.0), mid + axis * (length / 2.0));
+    let bark = scale(BARK, d.range(0.8, 1.0));
+    out.push(along(Shape::Cylinder, a, b, thick, bark, Material::Bark));
+    for end in [a, b] {
+        let inward = (mid - end).normalize_or(Vec3::Y) * 0.02;
+        out.push(along(
+            Shape::Cylinder,
+            end,
+            end + inward,
+            thick * 0.92,
+            [0.78, 0.64, 0.45],
+            Material::Wood,
+        ));
+    }
+    out.push(along(
+        Shape::Cylinder,
+        a.lerp(b, 0.2) + Vec3::Y * (thick * 0.38),
+        a.lerp(b, 0.75) + Vec3::Y * (thick * 0.38),
+        thick * 0.5,
+        MOSS,
+        Material::Foliage,
+    ));
+}
+
+/// A boulder filling the drum `size` across: one big rock and a smaller
+/// one leaning on it.
+fn boulder(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
+    let (w, h) = (size.x, size.y);
+    let y0 = c.y - h / 2.0;
+    out.push(shape(
+        Shape::Blob,
+        Vec3::new(c.x, y0 + h * 0.5, c.z),
+        Vec3::new(w * 1.05, h * 1.1, w * 0.95),
+        d.range(0.0, TAU),
+        color,
+        Material::Stone,
+    ));
+    let a = d.range(0.0, TAU);
+    let s = w * d.range(0.35, 0.5);
+    out.push(shape(
+        Shape::Blob,
+        Vec3::new(c.x + a.sin() * w * 0.4, y0 + s * 0.3, c.z + a.cos() * w * 0.4),
+        Vec3::new(s, s * 0.7, s),
+        d.range(0.0, TAU),
+        scale(color, d.range(0.85, 1.1)),
+        Material::Stone,
+    ));
+}
+
+/// A mountain on the horizon: a broad stone cone under a cap of snow, with
+/// shoulders to either side.
+fn peak(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
+    let (w, h) = (size.x, size.y);
+    let y0 = c.y - h / 2.0;
+    let cone = |at: Vec3, w: f32, h: f32, color, m| shape(Shape::Cone, at, Vec3::new(w, h, w), 0.0, color, m);
+    out.push(cone(
+        Vec3::new(c.x, y0 + h / 2.0, c.z),
+        w,
+        h,
+        color,
+        Material::Stone,
+    ));
+    // The top share of the same cone, a hair larger, in snow.
+    let cap = 0.3;
+    out.push(cone(
+        Vec3::new(c.x, y0 + h * (1.0 - cap / 2.0), c.z),
+        w * cap * 1.02,
+        h * cap,
+        SNOW,
+        Material::Plain,
+    ));
+    let turn = d.range(0.0, TAU);
+    for side in [0.0, std::f32::consts::PI] {
+        let a = turn + side + d.range(-0.4, 0.4);
+        let sw = w * d.range(0.45, 0.6);
+        let sh = h * d.range(0.45, 0.6);
+        let at = Vec3::new(c.x + a.sin() * w * 0.35, y0 + sh / 2.0, c.z + a.cos() * w * 0.35);
+        out.push(cone(at, sw, sh, scale(color, 0.9), Material::Stone));
+    }
+}
+
+/// A climbing wall's block, studded with bright holds on every side.
+fn holds(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
+    out.push(shape(Shape::Box, c, size, 0.0, color, Material::Stone));
+    let y0 = c.y - size.y / 2.0;
+    for (normal, width) in [
+        (Vec3::X, size.z),
+        (Vec3::NEG_X, size.z),
+        (Vec3::Z, size.x),
+        (Vec3::NEG_Z, size.x),
+    ] {
+        let across = Vec3::Y.cross(normal);
+        let half = normal.abs().dot(size) / 2.0;
+        let n = ((width * size.y * 1.5) as usize).clamp(1, MAX_REPEAT);
+        for _ in 0..n {
+            let at = c + normal * half
+                + across * (d.range(-0.45, 0.45) * width)
+                + Vec3::Y * (y0 + d.range(0.1, 0.92) * size.y - c.y);
+            let s = d.range(0.09, 0.15);
+            let tint = HOLD[(d.next() * HOLD.len() as f32) as usize % HOLD.len()];
+            out.push(shape(
+                Shape::Blob,
+                at,
+                Vec3::new(s, s * 0.8, s * 0.7),
+                d.range(0.0, TAU),
+                tint,
+                Material::Plain,
+            ));
+        }
+    }
+}
+
+/// A rocky block: the box itself in stone, and rough rocks broken along
+/// its top so its outline is not ruled straight.
+fn rock_face(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
+    out.push(shape(Shape::Box, c, size, 0.0, color, Material::Stone));
+    let long_x = size.x >= size.z;
+    let (length, across) = if long_x {
+        (size.x, size.z)
+    } else {
+        (size.z, size.x)
+    };
+    let axis = if long_x { Vec3::X } else { Vec3::Z };
+    let n = ((length / 1.6).ceil().max(1.0) as usize).min(MAX_REPEAT);
+    let step = length / n as f32;
+    let top = c.y + size.y / 2.0;
+    for i in 0..n {
+        let t = -length / 2.0 + (i as f32 + d.range(0.3, 0.7)) * step;
+        let s = step * d.range(0.9, 1.3);
+        let rock = Vec3::new(s, d.range(0.25, 0.5), across * d.range(0.9, 1.2));
+        let dims = if long_x {
+            rock
+        } else {
+            Vec3::new(rock.z, rock.y, rock.x)
+        };
+        out.push(shape(
+            Shape::Blob,
+            c + axis * t + Vec3::Y * (top - c.y - 0.05),
+            dims,
+            if d.chance(0.5) {
+                0.0
+            } else {
+                std::f32::consts::PI
+            },
+            scale(color, d.range(0.85, 1.12)),
+            Material::Stone,
+        ));
+    }
+}
+
+/// A big top: its drum walled in its colour with a door, a striped cone of
+/// a roof, a scalloped trim, and a pennant on a pole.
+fn big_top(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
+    let (w, h) = (size.x, size.y);
+    let y0 = c.y - h / 2.0;
+    out.push(shape(Shape::Cylinder, c, size, 0.0, color, Material::Fabric));
+    let roof = w * 0.42;
+    out.push(shape(
+        Shape::Cone,
+        Vec3::new(c.x, y0 + h + roof / 2.0, c.z),
+        Vec3::new(w * 1.06, roof, w * 1.06),
+        0.0,
+        color,
+        Material::Fabric,
+    ));
+    // White panels down the roof between coloured ones.
+    let panels = 8;
+    for k in 0..panels {
+        let a = k as f32 / panels as f32 * TAU;
+        let rim = Vec3::new(c.x + a.sin() * w * 0.52, y0 + h + 0.02, c.z + a.cos() * w * 0.52);
+        let tip = Vec3::new(c.x, y0 + h + roof, c.z);
+        out.push(along(Shape::Prism, rim, tip, w * 0.12, TRIM, Material::Fabric));
+    }
+    out.push(shape(
+        Shape::Torus,
+        Vec3::new(c.x, y0 + h, c.z),
+        Vec3::new(w * 1.08, 0.5, w * 1.08),
+        0.0,
+        TRIM,
+        Material::Fabric,
+    ));
+    let door = d.range(0.0, TAU);
+    out.push(shape(
+        Shape::Box,
+        Vec3::new(c.x + door.sin() * w * 0.5, y0 + 0.9, c.z + door.cos() * w * 0.5),
+        Vec3::new(1.2, 1.8, 0.06),
+        door,
+        [0.08, 0.06, 0.06],
+        Material::Fabric,
+    ));
+    let pole = Vec3::new(c.x, y0 + h + roof, c.z);
+    out.push(along(
+        Shape::Cylinder,
+        pole,
+        pole + Vec3::Y * 1.2,
+        0.05,
+        STEEL,
+        Material::Metal,
+    ));
+    out.push(shape(
+        Shape::Prism,
+        pole + Vec3::new(0.3, 1.0, 0.0),
+        Vec3::new(0.25, 0.6, 0.02),
+        0.0,
+        HOLD[(d.next() * HOLD.len() as f32) as usize % HOLD.len()],
+        Material::Fabric,
+    ));
+}
+
+/// A canopy over a pavilion or carousel: the drum `size` across, a low
+/// cone of a roof over it, a scalloped hem, and a gold finial.
+fn canopy(c: Vec3, size: Vec3, color: [f32; 3], out: &mut Vec<Instance>) {
+    let (w, h) = (size.x, size.y);
+    let top = c.y + h / 2.0;
+    out.push(shape(Shape::Cylinder, c, size, 0.0, color, Material::Fabric));
+    let roof = w * 0.28;
+    out.push(shape(
+        Shape::Cone,
+        Vec3::new(c.x, top + roof / 2.0, c.z),
+        Vec3::new(w * 1.04, roof, w * 1.04),
+        0.0,
+        color,
+        Material::Fabric,
+    ));
+    out.push(shape(
+        Shape::Torus,
+        Vec3::new(c.x, c.y - h / 2.0, c.z),
+        Vec3::new(w * 1.02, 0.4, w * 1.02),
+        0.0,
+        TRIM,
+        Material::Fabric,
+    ));
+    out.push(shape(
+        Shape::Sphere,
+        Vec3::new(c.x, top + roof + 0.08, c.z),
+        Vec3::splat(0.2),
+        0.0,
+        [0.95, 0.78, 0.3],
+        Material::Metal,
+    ));
+}
+
+/// A great wheel standing in the plane of the box `size` (thin along X or
+/// Z): twin rims, spokes from the hub, struts down to the ground, and
+/// bulbs around the rim.
+fn great_wheel(c: Vec3, size: Vec3, out: &mut Vec<Instance>) {
+    let in_x = size.z <= size.x;
+    let r = (size.y / 2.0 - 0.5).max(0.5);
+    // `u` runs along the wheel's plane, `v` through its axle.
+    let (u, v) = if in_x {
+        (Vec3::X, Vec3::Z)
+    } else {
+        (Vec3::Z, Vec3::X)
+    };
+    // Rims as runs of short tubes: a scaled `Ring` would thicken with its
+    // diameter.
+    const ARCS: usize = 32;
+    let on_rim = |radius: f32, k: usize| {
+        let a = k as f32 / ARCS as f32 * TAU;
+        u * (a.sin() * radius) - Vec3::Y * (a.cos() * radius)
+    };
+    for side in [-0.35, 0.35] {
+        for (radius, tube) in [(r, 0.14), (r * 0.55, 0.09)] {
+            for k in 0..ARCS {
+                out.push(along(
+                    Shape::Cylinder,
+                    c + v * side + on_rim(radius, k),
+                    c + v * side + on_rim(radius, k + 1),
+                    tube,
+                    STEEL,
+                    Material::Metal,
+                ));
+            }
+        }
+    }
+    out.push(along(
+        Shape::Cylinder,
+        c - v * 0.6,
+        c + v * 0.6,
+        0.5,
+        STEEL,
+        Material::Metal,
+    ));
+    const SPOKES: usize = 16;
+    for k in 0..SPOKES {
+        let a = k as f32 / SPOKES as f32 * TAU;
+        let rim = u * (a.sin() * r) - Vec3::Y * (a.cos() * r);
+        for side in [-0.35, 0.35] {
+            out.push(along(
+                Shape::Cylinder,
+                c + v * side,
+                c + v * side + rim,
+                0.06,
+                STEEL,
+                Material::Metal,
+            ));
+        }
+        out.push(shape(
+            Shape::Sphere,
+            c + rim * 1.0 + v * 0.42,
+            Vec3::splat(0.16),
+            0.0,
+            BULB[k % BULB.len()],
+            Material::Glow,
+        ));
+    }
+    let ground = Vec3::new(c.x, 0.0, c.z);
+    for side in [-1.0, 1.0] {
+        for lean in [-1.0, 1.0] {
+            out.push(along(
+                Shape::Cylinder,
+                c + v * (side * 0.6),
+                ground + v * (side * 1.6) + u * (lean * r * 0.45),
+                0.18,
+                STEEL,
+                Material::Metal,
+            ));
+        }
+    }
+}
+
+/// A gondola cabin on its floor `size` across: rails at knee height and a
+/// roof on corner posts, high enough to stand under.
+fn gondola(c: Vec3, size: Vec3, color: [f32; 3], out: &mut Vec<Instance>) {
+    out.push(shape(Shape::Box, c, size, 0.0, color, Material::Metal));
+    let floor = c.y + size.y / 2.0;
+    let (hx, hz) = (size.x / 2.0 - 0.04, size.z / 2.0 - 0.04);
+    for (dx, dz) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+        let at = Vec3::new(c.x + dx * hx, floor, c.z + dz * hz);
+        out.push(along(
+            Shape::Cylinder,
+            at,
+            at + Vec3::Y * 1.45,
+            0.05,
+            STEEL,
+            Material::Metal,
+        ));
+    }
+    for (center, dims) in [
+        (Vec3::new(c.x, floor + 0.4, c.z + hz), Vec3::new(size.x, 0.05, 0.05)),
+        (Vec3::new(c.x, floor + 0.4, c.z - hz), Vec3::new(size.x, 0.05, 0.05)),
+        (Vec3::new(c.x + hx, floor + 0.4, c.z), Vec3::new(0.05, 0.05, size.z)),
+        (Vec3::new(c.x - hx, floor + 0.4, c.z), Vec3::new(0.05, 0.05, size.z)),
+    ] {
+        out.push(shape(Shape::Box, center, dims, 0.0, STEEL, Material::Metal));
+    }
+    out.push(shape(
+        Shape::Box,
+        Vec3::new(c.x, floor + 1.5, c.z),
+        Vec3::new(size.x + 0.12, 0.1, size.z + 0.12),
+        0.0,
+        color,
+        Material::Fabric,
+    ));
 }
 
 const PAD_BASE: [f32; 3] = [0.2, 0.21, 0.23];
@@ -783,6 +1212,90 @@ mod tests {
                 .iter()
                 .all(|i| i.color != GLASS)
         );
+    }
+
+    #[test]
+    fn a_tall_crown_is_a_pine_of_cones_inside_its_drum() {
+        let p = prop(
+            game::Shape::Cylinder,
+            [0.0, 3.75, 0.0],
+            [2.4, 4.5, 2.4],
+            game::Material::Foliage,
+        );
+        let tiers = dressed(SceneKind::Forest, &p);
+        assert!(tiers.len() >= 3);
+        for i in &tiers {
+            assert_eq!(i.shape, Shape::Cone);
+            let c = centre(i);
+            let flat = c.x.hypot(c.z) + i.model.x_axis.truncate().length() / 2.0;
+            let top = reach(i).1;
+            assert!(flat <= 1.2 + 1e-4, "{flat} within the drum");
+            assert!(top <= 6.0 + 1e-4, "{top} under the drum's top");
+        }
+        let trunk = prop(
+            game::Shape::Cylinder,
+            [0.0, 0.75, 0.0],
+            [0.5, 1.5, 0.5],
+            game::Material::Wood,
+        );
+        assert!(
+            dressed(SceneKind::Forest, &trunk)
+                .iter()
+                .all(|i| centre(i).y < 1.0),
+            "a pine's trunk grows no limbs"
+        );
+    }
+
+    #[test]
+    fn the_great_wheel_stands_in_its_plane_around_its_hub() {
+        for (size, thin_x) in [([11.0, 11.0, 0.3], false), ([0.3, 11.0, 11.0], true)] {
+            let p = prop(game::Shape::Box, [2.0, 6.5, -3.0], size, game::Material::Metal);
+            let parts = dressed(SceneKind::Carnival, &p);
+            assert!(parts.len() > 30, "rims, spokes, and bulbs");
+            for i in parts.iter().filter(|i| i.material == Material::Glow) {
+                let c = centre(i) - Vec3::new(2.0, 6.5, -3.0);
+                let (across, inplane) = if thin_x { (c.x, c.z) } else { (c.z, c.x) };
+                assert!(across.abs() < 0.6, "{c}: bulbs on the rim's plane");
+                assert!((inplane.hypot(c.y) - 5.0).abs() < 0.1, "{c}: on the rim");
+            }
+            assert!(
+                parts.iter().all(|i| centre(i).y > -0.01),
+                "nothing below the ground"
+            );
+        }
+    }
+
+    #[test]
+    fn a_big_tops_roof_and_canopies_rise_only_above_their_drums() {
+        let tent = prop(
+            game::Shape::Cylinder,
+            [0.0, 1.4, 0.0],
+            [6.0, 2.8, 6.0],
+            game::Material::Fabric,
+        );
+        let parts = dressed(SceneKind::Carnival, &tent);
+        assert!(parts.iter().any(|i| i.shape == Shape::Cone), "a roof");
+        for i in &parts {
+            assert!(reach(i).0 < 3.6, "{:?} stays over the tent", i.shape);
+        }
+        let canopy = prop(
+            game::Shape::Cylinder,
+            [0.0, 2.225, 0.0],
+            [4.4, 0.25, 4.4],
+            game::Material::Fabric,
+        );
+        let parts = dressed(SceneKind::Carnival, &canopy);
+        // How far below its centre each unit shape reaches.
+        let below = |s: Shape| match s {
+            Shape::Torus => 0.15,
+            Shape::Ring => 0.04,
+            _ => 0.5,
+        };
+        let lowest = parts
+            .iter()
+            .map(|i| i.model.transform_point3(Vec3::new(0.0, -below(i.shape), 0.0)).y)
+            .fold(f32::MAX, f32::min);
+        assert!(lowest > 1.9, "{lowest}: room to hide underneath");
     }
 
     #[test]

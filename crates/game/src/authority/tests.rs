@@ -1434,7 +1434,7 @@ fn bot_rounds_finish_in_every_mode_and_freeze_bots_thaw_each_other() {
             net.configure(
                 1,
                 LobbyConfig {
-                    scene: Some(SceneKind::ALL[seed as usize % 3]),
+                    scene: Some(SceneKind::ALL[seed as usize % SceneKind::ALL.len()]),
                     seed: Some(seed),
                     seek_secs: 90,
                     mode,
