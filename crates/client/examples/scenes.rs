@@ -53,14 +53,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_supplies(Some(zone), &world.food, &world.flasks, &world.racks)
             .with_aim(avatars[0].body, Weapon::Rifle, Tuning::default());
 
-        let mut top = OrbitCamera::new(Vec3::ZERO);
+        // A world bigger than the square is seen from farther off.
+        let span = world.bounds.max - world.bounds.min;
+        let reach = (span.x.max(span.y) / 40.0).max(1.0);
+        let middle = world.bounds.center();
+        let mut top = OrbitCamera::new(Vec3::new(middle.x, 0.0, middle.y));
         top.pitch = 1.4;
-        top.distance = 62.0;
+        top.distance = 62.0 * reach;
         let seeker = avatars[0].body;
         let mut wide = OrbitCamera::new(Vec3::new(0.0, 2.0, 0.0));
         wide.yaw = 0.7;
         wide.pitch = 0.32;
-        wide.distance = 46.0;
+        wide.distance = 46.0 * reach.sqrt();
         for (name, view) in [
             ("top", top.view(off.aspect())),
             ("wide", wide.view(off.aspect())),
@@ -438,6 +442,46 @@ fn scenery(off: &mut Offscreen, kind: SceneKind) -> Vec<u8> {
                 center: game::Vec2::new(1.5, 2.5),
                 radius: 4.0,
             });
+        }
+        SceneKind::Arena => {
+            // A column, a walkway deck on posts, a slab, and a crate.
+            add(
+                S::Cylinder,
+                [3.0, 2.1, -2.0],
+                [1.1, 4.2, 1.1],
+                [150, 146, 140],
+                M::Concrete,
+            );
+            add(
+                S::Box,
+                [-3.0, 2.45, 9.0],
+                [8.0, 0.2, 3.0],
+                [96, 104, 116],
+                M::Metal,
+            );
+            for x in [-6.5, -3.0, 0.5] {
+                add(
+                    S::Cylinder,
+                    [x, 1.175, 7.85],
+                    [0.5, 2.35, 0.5],
+                    [150, 146, 140],
+                    M::Concrete,
+                );
+            }
+            add(
+                S::Box,
+                [-5.0, 1.1, 3.5],
+                [4.0, 2.2, 0.6],
+                [122, 118, 122],
+                M::Concrete,
+            );
+            add(
+                S::Box,
+                [2.5, 0.55, 2.5],
+                [1.4, 1.1, 1.4],
+                [120, 128, 92],
+                M::Metal,
+            );
         }
     }
     world.pads.push(game::Pad {

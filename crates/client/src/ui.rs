@@ -140,6 +140,7 @@ pub fn dish_name(dish: Dish) -> &'static str {
         Dish::Nuts => "nuts",
         Dish::Banana => "banana",
         Dish::Mango => "mango",
+        Dish::EnergyBar => "energy bar",
     }
 }
 

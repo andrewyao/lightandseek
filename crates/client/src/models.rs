@@ -830,6 +830,33 @@ pub fn dish(d: Dish) -> Vec<Instance> {
             ));
             parts
         }
+        Dish::EnergyBar => {
+            // A foil-wrapped bar with crimped ends, a stripe across its
+            // middle.
+            let foil = [0.78, 0.8, 0.84];
+            let band = [0.92, 0.42, 0.12];
+            vec![
+                spun(Box, [0.0, 0.05, 0.0], [0.4, 0.1, 0.16], 0.4, foil)
+                    .with_material(Material::Metal),
+                spun(Box, [0.0, 0.052, 0.0], [0.14, 0.106, 0.165], 0.4, band),
+                spun(
+                    Box,
+                    [0.2 * 0.921, 0.05, -0.2 * 0.389],
+                    [0.04, 0.06, 0.18],
+                    0.4,
+                    foil,
+                )
+                .with_material(Material::Metal),
+                spun(
+                    Box,
+                    [-0.2 * 0.921, 0.05, 0.2 * 0.389],
+                    [0.04, 0.06, 0.18],
+                    0.4,
+                    foil,
+                )
+                .with_material(Material::Metal),
+            ]
+        }
         Dish::Mango => vec![
             leafy(spun(Blob, [0.0, 0.01, 0.0], [0.34, 0.02, 0.18], 0.9, LEAF)),
             // Kidney-shaped, green at the stem and blushing red to gold.

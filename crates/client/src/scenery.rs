@@ -143,6 +143,12 @@ pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>) {
         (game::Shape::Box, M::Fabric, SceneKind::Carnival) if base > 0.5 && size.y < 0.5 => {
             gondola(c, size, color, out)
         }
+        (game::Shape::Cylinder, M::Concrete, SceneKind::Arena) if base < 0.1 => {
+            column(c, size, color, out)
+        }
+        (game::Shape::Box, M::Metal, SceneKind::Arena) if base < 0.1 && size.y < 1.5 => {
+            crate_box(c, size, color, out)
+        }
         (game::Shape::Cylinder, M::Water, _) => pool(kind, c, size, color, d, out),
         (game::Shape::Box, M::Brick | M::Plaster | M::Concrete, SceneKind::City)
             if size.y >= 1.0 && base < 0.1 =>
@@ -393,7 +399,7 @@ fn pool(
                 out.push(water(at, w, size.y * 0.8));
             }
         }
-        SceneKind::City | SceneKind::Carnival => {
+        SceneKind::City | SceneKind::Carnival | SceneKind::Arena => {
             out.push(water(c, size.x, size.y));
             let n = (((TAU * r) / 0.5).ceil() as usize).min(MAX_REPEAT);
             for i in 0..n {
@@ -711,6 +717,70 @@ fn thatch(c: Vec3, size: Vec3, color: [f32; 3], out: &mut Vec<Instance>) {
         Material::Fabric,
     ));
 }
+
+/// An arena column: a shaft on a square plinth under a capital, a band
+/// of light round its neck.
+fn column(c: Vec3, size: Vec3, color: [f32; 3], out: &mut Vec<Instance>) {
+    let (w, h) = (size.x, size.y);
+    let y0 = c.y - h / 2.0;
+    out.push(shape(
+        Shape::Cylinder,
+        c,
+        size,
+        0.0,
+        color,
+        Material::Concrete,
+    ));
+    let collar = (w * 0.3).min(0.25);
+    for (y, k) in [(y0 + collar / 2.0, 0.8), (y0 + h - collar / 2.0, 0.9)] {
+        out.push(shape(
+            Shape::Box,
+            Vec3::new(c.x, y, c.z),
+            Vec3::new(w * 1.12, collar, w * 1.12),
+            0.0,
+            scale(color, k),
+            Material::Concrete,
+        ));
+    }
+    out.push(shape(
+        Shape::Cylinder,
+        Vec3::new(c.x, y0 + h - collar * 1.8, c.z),
+        Vec3::new(w * 1.02, 0.08, w * 1.02),
+        0.0,
+        ARENA_GLOW,
+        Material::Glow,
+    ));
+}
+
+/// A steel crate: a box with darker bands along every edge.
+fn crate_box(c: Vec3, size: Vec3, color: [f32; 3], out: &mut Vec<Instance>) {
+    out.push(shape(Shape::Box, c, size, 0.0, color, Material::Metal));
+    let band = scale(color, 0.62);
+    let t = 0.08;
+    let half = size / 2.0;
+    for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        out.push(shape(
+            Shape::Box,
+            c + Vec3::new(sx * (half.x - t / 2.0), 0.0, sz * (half.z - t / 2.0)),
+            Vec3::new(t + 0.02, size.y, t + 0.02),
+            0.0,
+            band,
+            Material::Metal,
+        ));
+    }
+    for y in [-1.0, 1.0] {
+        out.push(shape(
+            Shape::Box,
+            c + Vec3::Y * (y * (half.y - t / 2.0)),
+            Vec3::new(size.x + 0.02, t, size.z + 0.02),
+            0.0,
+            band,
+            Material::Metal,
+        ));
+    }
+}
+
+const ARENA_GLOW: [f32; 3] = [1.0, 0.55, 0.2];
 
 /// Open water at ground level: each circle a muddy bank under a water
 /// surface, rippling in the shader.

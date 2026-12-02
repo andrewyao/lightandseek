@@ -18,7 +18,7 @@ use crate::rules::{Vitals, Zone};
 use crate::weapon::Arms;
 use crate::world::World;
 
-pub(crate) const VERSION: u8 = 13;
+pub(crate) const VERSION: u8 = 14;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]

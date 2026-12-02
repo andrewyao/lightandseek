@@ -260,6 +260,7 @@ impl Dish {
             Dish::Nuts => (0.3, 1.2),
             Dish::Banana => (0.35, 1.5),
             Dish::Mango => (0.45, 2.0),
+            Dish::EnergyBar => (0.5, 1.5),
             Dish::Popcorn => (0.35, 1.5),
             Dish::CandyApple => (0.5, 2.5),
             Dish::CornDog => (0.7, 3.5),

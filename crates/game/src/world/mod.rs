@@ -4,6 +4,7 @@
 //! `RoundStart`. Clients never run the generators, so native and wasm float
 //! or RNG drift cannot desync the scene.
 
+mod arena;
 mod carnival;
 mod city;
 mod forest;
@@ -157,10 +158,11 @@ pub enum Dish {
     Nuts,
     Banana,
     Mango,
+    EnergyBar,
 }
 
 impl Dish {
-    pub const ALL: [Dish; 16] = [
+    pub const ALL: [Dish; 17] = [
         Dish::Berries,
         Dish::Apple,
         Dish::Mushroom,
@@ -177,6 +179,7 @@ impl Dish {
         Dish::Nuts,
         Dish::Banana,
         Dish::Mango,
+        Dish::EnergyBar,
     ];
 
     /// What grows in a world of `kind`.
@@ -188,6 +191,7 @@ impl Dish {
             SceneKind::Carnival => &[Dish::Popcorn, Dish::CandyApple, Dish::CornDog],
             SceneKind::Forest => &[Dish::Berries, Dish::Mushroom, Dish::Nuts],
             SceneKind::River => &[Dish::Banana, Dish::Mango, Dish::Nuts],
+            SceneKind::Arena => &[Dish::EnergyBar, Dish::Pretzel, Dish::Sandwich],
         }
     }
 }
@@ -410,6 +414,7 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             SceneKind::Carnival => carnival::build(&mut b),
             SceneKind::Forest => forest::build(&mut b),
             SceneKind::River => river::build(&mut b),
+            SceneKind::Arena => arena::build(&mut b),
         }
         let (bounds, solids, props, pads, water) = (b.bounds, b.solids, b.props, b.pads, b.water);
         let mut world = World {

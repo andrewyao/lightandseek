@@ -245,16 +245,20 @@ pub enum SceneKind {
     /// A wide jungle river: banks, stilt huts, a ruined temple. Four
     /// times the others' ground.
     River,
+    /// A walled deathmatch arena: walkways over alcoves, bastions, and an
+    /// atrium round a spire.
+    Arena,
 }
 
 impl SceneKind {
-    pub const ALL: [SceneKind; 6] = [
+    pub const ALL: [SceneKind; 7] = [
         SceneKind::Park,
         SceneKind::City,
         SceneKind::Kitchen,
         SceneKind::Carnival,
         SceneKind::Forest,
         SceneKind::River,
+        SceneKind::Arena,
     ];
 }
 

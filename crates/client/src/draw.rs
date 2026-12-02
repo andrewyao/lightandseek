@@ -663,6 +663,14 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground_material: Material::Grass,
             fog: [28.0, 120.0],
         },
+        SceneKind::Arena => Environment {
+            // Floodlit dusk over dark slate.
+            sky: [0.5, 0.52, 0.64],
+            ground: [0.36, 0.36, 0.38],
+            sun: Vec3::new(-0.35, 0.9, -0.5),
+            ground_material: Material::Concrete,
+            fog: [40.0, 120.0],
+        },
     }
 }
 
