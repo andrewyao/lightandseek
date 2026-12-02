@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::bots::{Brain, Senses};
+use crate::bots::{Brain, INTEL_TICKS, Intel, Senses};
 use crate::geom::Vec2;
 use crate::model::{
     AvatarState, Body, Cause, ConnId, Control, Costume, Input, Link, LobbyConfig, Member, Mode,
@@ -102,6 +102,8 @@ struct Round {
     /// Rivals each player has struck down this round, for a free-for-all's
     /// champion.
     tags: BTreeMap<PlayerId, u32>,
+    /// What bots have told their sides.
+    intel: Intel,
 }
 
 /// A shot the room is flying.
@@ -652,6 +654,7 @@ impl Room {
             next_shot: 0,
             closing,
             tags: BTreeMap::new(),
+            intel: Intel::new(),
         }));
         let msg = ServerMsg::RoundStart {
             world: sent,
@@ -1360,6 +1363,7 @@ impl Round {
             .collect();
         let zone = self.zone(now);
         let safe = self.closing.to;
+        let mut told = Intel::new();
         for a in self.avatars.values_mut() {
             let input = match &mut a.driver {
                 Driver::Human(inputs) => inputs.next(),
@@ -1385,8 +1389,11 @@ impl Round {
                         tuning: self.tuning,
                         arms: a.arms,
                         mode,
+                        intel: &self.intel,
                     };
-                    brain.think(&senses, rng).clamped()
+                    let input = brain.think(&senses, rng).clamped();
+                    brain.tell(&senses, &mut told);
+                    input
                 }
             };
             a.eating = input.eat;
@@ -1407,6 +1414,8 @@ impl Round {
                 None => physics::fall(s.body, &self.world),
             };
         }
+        self.intel.extend(told);
+        self.intel.retain(|_, (_, at)| at.plus(INTEL_TICKS) > now);
     }
 }
 
