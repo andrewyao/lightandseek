@@ -94,22 +94,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         write_png(&path, SIZE, &archers(&mut off, yaw))?;
         println!("wrote {}", path.display());
     }
-    for (name, yaw, at, distance) in [
-        ("side", 2.2, 0.0, 8.0),
-        ("back", 3.6, 0.0, 8.0),
-        ("people", 2.6, -2.6, 3.2),
-        ("crocodile", 2.4, 4.55, 2.6),
+    for (name, yaw, at, distance, fallen) in [
+        ("side", 2.2, 0.0, 8.0, 0.0),
+        ("back", 3.6, 0.0, 8.0, 0.0),
+        ("people", 2.6, -2.6, 3.2, 0.0),
+        ("crocodile", 2.4, 4.55, 2.6, 0.0),
+        ("toppling", 2.2, 0.0, 8.0, 0.4),
+        ("fallen", 2.2, 0.0, 8.0, 1.0),
+        ("fallen-people", 2.6, -2.6, 3.6, 1.0),
     ] {
         let path = dir.join(format!("scene-costumes-{name}.png"));
-        write_png(&path, SIZE, &costumes(&mut off, yaw, at, distance))?;
+        write_png(&path, SIZE, &costumes(&mut off, yaw, at, distance, fallen))?;
         println!("wrote {}", path.display());
     }
     Ok(())
 }
 
-/// Every costume in a row facing +Z, walking: a person, a hunter with a
-/// rifle, a river warrior with a bow, the four animals, and a crocodile.
-fn costumes(off: &mut Offscreen, yaw: f32, at: f32, distance: f32) -> Vec<u8> {
+/// Every costume in a row facing +Z: a person, a hunter with a rifle, a
+/// river warrior with a bow, the four animals, and a crocodile. Walking,
+/// or dead and `fallen` that far to the ground.
+fn costumes(off: &mut Offscreen, yaw: f32, at: f32, distance: f32, fallen: f32) -> Vec<u8> {
     use game::{Beast, Costume};
     let world = World::open(SceneKind::Forest);
     let row = [
@@ -133,7 +137,11 @@ fn costumes(off: &mut Offscreen, yaw: f32, at: f32, distance: f32) -> Vec<u8> {
                 ..Body::default()
             },
             role: if i == 1 { Role::Seeker } else { Role::Hider },
-            status: Status::Active,
+            status: if fallen > 0.0 {
+                Status::Died(game::Cause::Zone)
+            } else {
+                Status::Active
+            },
             control: Control::Human,
             armed,
             costume,
@@ -144,10 +152,17 @@ fn costumes(off: &mut Offscreen, yaw: f32, at: f32, distance: f32) -> Vec<u8> {
         .map(|a| {
             (
                 a.id,
-                Pose {
-                    phase: 0.3,
-                    speed: 1.2,
-                    ..Pose::default()
+                if fallen > 0.0 {
+                    Pose {
+                        fallen,
+                        ..Pose::default()
+                    }
+                } else {
+                    Pose {
+                        phase: 0.3,
+                        speed: 1.2,
+                        ..Pose::default()
+                    }
                 },
             )
         })

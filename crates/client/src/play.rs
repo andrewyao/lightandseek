@@ -264,7 +264,7 @@ impl Play {
             return;
         }
         let avatars = draw::avatars(&view);
-        self.gaits.update(&avatars, now);
+        self.gaits.update(&avatars, view.config.mode, now);
         let mode = self.camera.resolve(&view);
         let cam = match mode {
             Camera::Follow => view.me.map(|me| engine::FollowCamera {

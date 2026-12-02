@@ -69,6 +69,16 @@ impl Status {
     pub fn in_play(self) -> bool {
         matches!(self, Status::Active | Status::Down { .. })
     }
+
+    /// Lying on the ground in `mode`: down for a while, or dead. A combat
+    /// mode's catch is a kill; elsewhere the caught just leave.
+    pub fn fallen(self, mode: Mode) -> bool {
+        match self {
+            Status::Down { .. } | Status::Died(_) => true,
+            Status::Caught => mode.combat(),
+            Status::Active | Status::Frozen | Status::Turning { .. } => false,
+        }
+    }
 }
 
 /// What a catch does to a hider.

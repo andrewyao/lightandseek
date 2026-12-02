@@ -4,7 +4,7 @@
 //!
 //! `game::Vec2(x, y)` is world `(x, 0, y)`; both crates put yaw 0 on +Z.
 
-use engine::figure::{self, Character, Figure, Joint};
+use engine::figure::{self, Character, Figure, Joint, Pose};
 use engine::{
     Environment, FollowCamera, Instance, Material, SceneDraw, Shape, View, Wedge, facing,
 };
@@ -577,6 +577,40 @@ pub fn feet(body: Body) -> Vec3 {
 
 /// How deep a crocodile lies in water.
 const SUNK: f32 = 0.22;
+/// A dead crocodile rolls belly-up about its middle, this high off its
+/// feet, so its back comes to rest on the ground.
+const CROC_MIDDLE: f32 = 0.18;
+/// How high off the ground a dropped weapon's grip lies.
+const DROPPED: f32 = 0.05;
+
+/// How a crocodile at `at` facing `yaw` rolls as it falls: `fallen` 1 is
+/// belly-up.
+fn belly_up(at: Vec3, yaw: f32, fallen: f32) -> Mat4 {
+    let pivot = at + Vec3::Y * CROC_MIDDLE;
+    let angle = fallen.clamp(0.0, 1.0) * std::f32::consts::PI;
+    Mat4::from_translation(pivot)
+        * Mat4::from_axis_angle(facing(yaw), angle)
+        * Mat4::from_translation(-pivot)
+}
+
+/// Where a weapon held by `figure` standing goes as it falls by `fallen`:
+/// out of its hand, rolled flat onto the ground where the hand was.
+fn dropped(figure: &Figure, fallen: f32) -> Mat4 {
+    let fallen = fallen.clamp(0.0, 1.0);
+    let hand = joint_at(figure, Joint::RightHand);
+    let ground = Vec3::new(hand.x, figure.feet.y + DROPPED, hand.z);
+    Mat4::from_translation(hand.lerp(ground, fallen))
+        * Mat4::from_axis_angle(facing(figure.yaw), fallen * std::f32::consts::FRAC_PI_2)
+        * Mat4::from_translation(-hand)
+}
+
+/// `instances`, each carried by `by`.
+fn moved(instances: Vec<Instance>, by: Mat4) -> impl Iterator<Item = Instance> {
+    instances.into_iter().map(move |i| Instance {
+        model: by * i.model,
+        ..i
+    })
+}
 
 pub fn environment(kind: SceneKind) -> Environment {
     let sun = Vec3::new(0.45, 1.0, 0.3);
@@ -820,9 +854,10 @@ pub fn avatars(view: &ViewState<'_>) -> Vec<AvatarView> {
 }
 
 /// `world` with `avatars` standing in it, each mid-stride as `gaits` has
-/// it. Caught and dead players are not drawn, and neither is `hidden`'s
-/// figure, though a seeker's wedge still is. Frozen hiders stand in ice,
-/// and only seekers on the hunt carry a wedge.
+/// it. The downed and dead lie where they fell; the caught who left are not
+/// drawn, and neither is `hidden`'s figure, though a seeker's wedge still
+/// is. Frozen hiders stand in ice, and only seekers on the hunt carry a
+/// wedge.
 pub fn scene(
     world: &World,
     avatars: &[AvatarView],
@@ -841,7 +876,11 @@ pub fn scene(
         wedges.extend(pad_rings(at, d.radius, gaits.at_ms()));
     }
     let mut figures = Vec::new();
-    for a in avatars.iter().filter(|a| !a.status.is_out()) {
+    for a in avatars {
+        let pose = gaits.pose(a.id);
+        if a.status.is_out() && pose.fallen == 0.0 {
+            continue;
+        }
         let feet = feet(a.body);
         if hidden != Some(a.id) && a.costume == Costume::Crocodile {
             // In water only its back and eyes show.
@@ -851,7 +890,8 @@ pub fn scene(
                 0.0
             };
             let at = feet - Vec3::Y * sunk;
-            instances.extend(crocodile(at, a.body.yaw, gaits.pose(a.id)));
+            let roll = belly_up(at, a.body.yaw, pose.fallen);
+            instances.extend(moved(crocodile(at, a.body.yaw, pose), roll));
         } else if hidden != Some(a.id) {
             let figure = Figure {
                 character: character(a.id, a.costume),
@@ -862,12 +902,22 @@ pub fn scene(
                     Status::Down { .. } => color(a.id, a.role).map(|c| c * DOWN_SHADE),
                     _ => color(a.id, a.role),
                 },
-                pose: gaits.pose(a.id),
+                pose,
             };
+            // What it wears is placed on it standing, then falls with it.
+            let upright = Figure {
+                pose: Pose {
+                    fallen: 0.0,
+                    ..pose
+                },
+                ..figure
+            };
+            let fall = Mat4::from(figure::toppled(&figure));
             if let Some(weapon) = a.armed {
-                instances.extend(held(&figure, weapon));
+                let drop = dropped(&upright, pose.fallen);
+                instances.extend(moved(held(&upright, weapon), drop));
             }
-            instances.extend(gear(&figure, a.costume));
+            instances.extend(moved(gear(&upright, a.costume), fall));
             figures.push(figure);
         }
         if a.role == Role::Seeker && a.status == Status::Active {
@@ -1040,7 +1090,7 @@ mod tests {
             boost: 10.0,
         });
         let mut gaits = Gaits::default();
-        gaits.update(&[], 400.0);
+        gaits.update(&[], game::Mode::Classic, 400.0);
         let s = scene(&world, &[], None, &gaits);
         assert!(
             s.instances
@@ -1056,9 +1106,35 @@ mod tests {
             rings.windows(2).all(|w| w[0].color[3] > w[1].color[3]),
             "higher rings are fainter"
         );
-        gaits.update(&[], 700.0);
+        gaits.update(&[], game::Mode::Classic, 700.0);
         let later = scene(&world, &[], None, &gaits);
         assert_ne!(later.wedges[0].center.y, s.wedges[0].center.y, "they move");
+    }
+
+    #[test]
+    fn the_dead_lie_where_they_fell_with_what_they_carried() {
+        let world = World::open(SceneKind::City);
+        let props = scene(&world, &[], None, &Gaits::default()).instances.len();
+        let at = Vec2::new(-5.0, 0.0);
+        let mut dead = avatar(3, Role::Hider, Status::Died(game::Cause::Zone), at);
+        dead.armed = Some(Weapon::Rifle);
+        dead.costume = Costume::Hunter;
+        let mut croc = avatar(4, Role::Seeker, Status::Caught, Vec2::new(5.0, 0.0));
+        croc.costume = Costume::Crocodile;
+        let mut gaits = Gaits::default();
+        gaits.update(&[dead, croc], game::Mode::Royale, 0.0);
+        let s = scene(&world, &[dead, croc], None, &gaits);
+        assert_eq!(s.figures.len(), 1, "the dead hunter is drawn");
+        assert_eq!(s.figures[0].pose.fallen, 1.0);
+        let carried = &s.instances[props..];
+        assert!(!carried.is_empty(), "rifle, gear, and crocodile");
+        for i in carried {
+            let y = i.model.w_axis.y;
+            assert!(y < 0.45, "lying low, not {:?} at {y}", i.shape);
+        }
+        gaits.update(&[], game::Mode::Royale, 100.0);
+        let gone = scene(&world, &[dead, croc], None, &gaits);
+        assert!(gone.figures.is_empty(), "the caught who left are not drawn");
     }
 
     #[test]

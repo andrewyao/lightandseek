@@ -119,6 +119,9 @@ pub struct Pose {
     /// arm straight ahead and the string hand at the cheek. The legs keep
     /// to the gait.
     pub aim: f32,
+    /// 0 standing, 1 lying on the ground: a person on its back, an animal
+    /// on its side. In between it is toppling about its feet.
+    pub fallen: f32,
 }
 
 /// A joint other code may place things at.
@@ -146,6 +149,12 @@ pub fn joint(figure: &Figure, joint: Joint) -> Option<Affine3A> {
         (_, None) => return None,
     };
     f.world(figure).get(j).copied()
+}
+
+/// Takes `figure` standing upright to where its `Pose::fallen` puts it, so
+/// what it carries can fall with it.
+pub fn toppled(figure: &Figure) -> Affine3A {
+    family(figure.character).toppled(figure)
 }
 
 /// How far the chest turns at full draw, side-on to the shot: negative
@@ -306,6 +315,9 @@ pub(crate) struct Body {
     /// the air the figure rises by this much, so on take-off and landing
     /// its feet don't dip into the ground.
     lift: f32,
+    /// How far lying flat at rest would sink below its feet: a fallen
+    /// figure rises by this much, so its back rests on the ground.
+    lie: f32,
 }
 
 /// The joints of one arm, shoulder to wrist.
@@ -623,6 +635,8 @@ impl Figures {
         for &c in characters {
             let lift = f.lowest_in_the_air(c);
             f.bodies[c.slot()].lift = lift;
+            let lie = f.lowest_lying(c);
+            f.bodies[c.slot()].lie = lie;
         }
         Ok(f)
     }
@@ -685,6 +699,7 @@ impl Figures {
             retarget,
             stride,
             lift: 0.0,
+            lie: 0.0,
         })
     }
 
@@ -716,6 +731,48 @@ impl Figures {
             })
             .fold(0.0, f32::min);
         -lowest
+    }
+
+    /// The lowest a figure lying at rest reaches below its feet, as a
+    /// positive distance.
+    fn lowest_lying(&self, character: Character) -> f32 {
+        let figure = Figure {
+            character,
+            feet: Vec3::ZERO,
+            yaw: 0.0,
+            color: [0.0; 3],
+            pose: Pose {
+                fallen: 1.0,
+                ..Pose::default()
+            },
+        };
+        let lowest = self
+            .skin(character, &self.palette(&figure))
+            .map(|p| p.y)
+            .fold(0.0, f32::min);
+        -lowest
+    }
+
+    /// Takes `figure` standing upright to where its fall puts it: turned
+    /// about its feet, onto its back or side, and raised to rest on the
+    /// ground.
+    fn toppled(&self, figure: &Figure) -> Affine3A {
+        let fallen = figure.pose.fallen.clamp(0.0, 1.0);
+        if fallen == 0.0 {
+            return Affine3A::IDENTITY;
+        }
+        let body = self.body(figure.character);
+        let angle = fallen * std::f32::consts::FRAC_PI_2;
+        // +Z is ahead, +X its left: a person tips back, an animal rolls.
+        let tip = if self.rig.is_some() {
+            Quat::from_rotation_x(-angle)
+        } else {
+            Quat::from_rotation_z(angle)
+        };
+        let turn = Quat::from_rotation_y(figure.yaw);
+        Affine3A::from_translation(figure.feet + Vec3::Y * body.lie * fallen)
+            * Affine3A::from_quat(turn * tip * turn.inverse())
+            * Affine3A::from_translation(-figure.feet)
     }
 
     /// Every vertex of `character` as `palette` places it, as the GPU does.
@@ -879,10 +936,11 @@ impl Figures {
     /// Each joint's transform in the world for `figure`.
     fn world(&self, figure: &Figure) -> [Affine3A; JOINTS] {
         let body = self.body(figure.character);
-        let place = Affine3A::from_rotation_translation(
-            Quat::from_rotation_y(figure.yaw),
-            figure.feet + Vec3::Y * body.lift * figure.pose.air.clamp(0.0, 1.0),
-        );
+        let place = self.toppled(figure)
+            * Affine3A::from_rotation_translation(
+                Quat::from_rotation_y(figure.yaw),
+                figure.feet + Vec3::Y * body.lift * figure.pose.air.clamp(0.0, 1.0),
+            );
         self.posed(&self.locals(body, figure.pose), place)
     }
 
@@ -1434,6 +1492,49 @@ mod tests {
         assert!(!Character::Fox.has_hands() && Character::Man.has_hands());
         let foreign = Figures::parse_beasts(&BEAST_ASSET[..BEAST_ASSET.len() - 1]);
         assert_eq!(foreign.unwrap_err(), BadAsset::Truncated);
+    }
+
+    #[test]
+    fn a_fallen_figure_lies_on_the_ground_by_its_feet() {
+        let feet = Vec3::new(1.0, 2.0, -3.0);
+        for c in Character::ALL {
+            for yaw in [0.0, 1.0, -2.5] {
+                let standing = figure(c, feet, yaw, Pose::default());
+                let lying = figure(
+                    c,
+                    feet,
+                    yaw,
+                    Pose {
+                        fallen: 1.0,
+                        ..Pose::default()
+                    },
+                );
+                let points = beast_skin(&lying);
+                let (lo, hi) = (low(&points), high(&points));
+                assert!((lo - feet.y).abs() < 0.02, "{c:?} yaw {yaw}: rests at {lo}");
+                let tall = high(&beast_skin(&standing)) - feet.y;
+                assert!(
+                    hi - feet.y < 0.6 * tall,
+                    "{c:?} yaw {yaw}: {} of {tall} up",
+                    hi - feet.y
+                );
+                let head = Vec3::from(joint(&lying, Joint::Head).unwrap().translation) - feet;
+                let flat = Vec3::new(head.x, 0.0, head.z);
+                let back = flat.dot(facing(yaw));
+                let side = flat.dot(Vec3::Y.cross(facing(yaw)));
+                if c.has_hands() {
+                    assert!(
+                        back < -0.5 * tall,
+                        "{c:?} yaw {yaw}: head {back} ahead, on its back"
+                    );
+                } else {
+                    assert!(
+                        side < -0.3 * tall,
+                        "{c:?} yaw {yaw}: head {side} left, on its side"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
