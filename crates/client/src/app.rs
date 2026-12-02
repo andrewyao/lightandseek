@@ -364,10 +364,11 @@ fn scene_name(scene: Option<SceneKind>) -> &'static str {
         Some(SceneKind::River) => "River",
         Some(SceneKind::Arena) => "Arena",
         Some(SceneKind::Royale) => "Island",
+        Some(SceneKind::Warfront) => "Battlefield",
     }
 }
 
-const SCENES: [Option<SceneKind>; 9] = [
+const SCENES: [Option<SceneKind>; 10] = [
     None,
     Some(SceneKind::Park),
     Some(SceneKind::City),
@@ -377,6 +378,7 @@ const SCENES: [Option<SceneKind>; 9] = [
     Some(SceneKind::River),
     Some(SceneKind::Arena),
     Some(SceneKind::Royale),
+    Some(SceneKind::Warfront),
 ];
 
 #[component]

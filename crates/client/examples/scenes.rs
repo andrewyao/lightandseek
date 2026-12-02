@@ -522,6 +522,37 @@ fn scenery(off: &mut Offscreen, kind: SceneKind) -> Vec<u8> {
                 max: game::Vec2::new(12.0, 12.0),
             }));
         }
+        SceneKind::Warfront => {
+            // A sandbag wall, a wrecked tank, a hedgehog, and a dead tree.
+            add(
+                S::Box,
+                [-3.0, 0.5, 3.0],
+                [5.0, 1.0, 0.8],
+                [176, 156, 112],
+                M::Fabric,
+            );
+            add(
+                S::Box,
+                [4.0, 0.65, -4.0],
+                [2.4, 1.3, 4.6],
+                [86, 92, 66],
+                M::Metal,
+            );
+            add(
+                S::Box,
+                [-1.5, 0.45, -3.5],
+                [1.2, 0.9, 1.2],
+                [70, 70, 74],
+                M::Metal,
+            );
+            add(
+                S::Cylinder,
+                [-5.0, 1.6, -2.0],
+                [0.6, 3.2, 0.6],
+                [84, 72, 60],
+                M::Wood,
+            );
+        }
     }
     world.pads.push(game::Pad {
         center: game::Vec2::new(1.2, 2.2),

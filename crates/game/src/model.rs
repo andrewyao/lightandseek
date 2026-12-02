@@ -251,10 +251,13 @@ pub enum SceneKind {
     /// An island ringed by sea: villages, farms, woods, and a lookout.
     /// Big, like the river.
     Royale,
+    /// A battlefield between two fortified camps, one at each end, where
+    /// a war's sides start.
+    Warfront,
 }
 
 impl SceneKind {
-    pub const ALL: [SceneKind; 8] = [
+    pub const ALL: [SceneKind; 9] = [
         SceneKind::Park,
         SceneKind::City,
         SceneKind::Kitchen,
@@ -263,6 +266,7 @@ impl SceneKind {
         SceneKind::River,
         SceneKind::Arena,
         SceneKind::Royale,
+        SceneKind::Warfront,
     ];
 
     /// A big world: more spawns, more bots, and more seekers.

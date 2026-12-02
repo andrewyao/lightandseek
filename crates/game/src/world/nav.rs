@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
-use crate::geom::Vec2;
+use crate::geom::{Aabb2, Vec2};
 use crate::physics::{STEP_UP, blocks};
 use crate::rng::Rng;
 use crate::world::World;
@@ -268,7 +268,11 @@ impl NavGrid {
     /// `SEEKER_SHARE`, so it keeps a wider margin than any other pair.
     /// Cells with open ground around them come first, since sampling alone
     /// would start everyone pressed into a corner.
-    pub fn spawns(&self, rng: &mut Rng, k: usize) -> Vec<Vec2> {
+    ///
+    /// With `camps`, the spawns are shared out among them in turn, each
+    /// camp's drawn only from cells inside it and spread from all drawn
+    /// before.
+    pub fn spawns(&self, rng: &mut Rng, k: usize, camps: &[Aabb2]) -> Vec<Vec2> {
         let open: Vec<usize> = self
             .reachable()
             .filter(|&i| self.cover(i, 1) == 0)
@@ -278,24 +282,60 @@ impl NavGrid {
         } else {
             self.reachable().map(|i| self.center(i)).collect()
         };
-        if cells.is_empty() {
-            return Vec::new();
-        }
-        let mut gap = vec![f32::INFINITY; cells.len()];
-        let mut next = rng.below(cells.len());
         let mut out = Vec::with_capacity(k);
-        while out.len() < k.min(cells.len()) {
-            let p = cells[next];
-            let share = if out.is_empty() { SEEKER_SHARE } else { 1.0 };
-            out.push(p);
-            for (g, c) in gap.iter_mut().zip(&cells) {
-                *g = g.min(c.distance(p) * share);
-            }
-            next = (0..cells.len())
-                .max_by(|&a, &b| gap[a].total_cmp(&gap[b]))
-                .expect("cells is not empty");
+        if camps.is_empty() {
+            sample(rng, &cells, k, &mut out);
+        }
+        for (i, camp) in camps.iter().enumerate() {
+            let quota = k / camps.len() + usize::from(i < k % camps.len());
+            let inside: Vec<Vec2> = cells
+                .iter()
+                .copied()
+                .filter(|&c| camp.contains(c))
+                .collect();
+            sample(rng, &inside, out.len() + quota, &mut out);
         }
         out
+    }
+}
+
+/// Farthest-point sampling of `cells` until `out` holds `k`: each the cell
+/// farthest from all of `out`, distances to the seeker's, `out[0]`,
+/// counting for `SEEKER_SHARE`. Starts from a random cell when `out` is
+/// empty.
+fn sample(rng: &mut Rng, cells: &[Vec2], k: usize, out: &mut Vec<Vec2>) {
+    if cells.is_empty() {
+        return;
+    }
+    let share = |i: usize| if i == 0 { SEEKER_SHARE } else { 1.0 };
+    let mut gap: Vec<f32> = cells
+        .iter()
+        .map(|c| {
+            out.iter()
+                .enumerate()
+                .map(|(i, p)| c.distance(*p) * share(i))
+                .fold(f32::INFINITY, f32::min)
+        })
+        .collect();
+    let farthest = |gap: &[f32]| {
+        (0..gap.len())
+            .max_by(|&a, &b| gap[a].total_cmp(&gap[b]))
+            .expect("cells is not empty")
+    };
+    let mut next = if out.is_empty() {
+        rng.below(cells.len())
+    } else {
+        farthest(&gap)
+    };
+    let end = k.min(out.len() + cells.len());
+    while out.len() < end {
+        let p = cells[next];
+        let s = share(out.len());
+        out.push(p);
+        for (g, c) in gap.iter_mut().zip(cells) {
+            *g = g.min(c.distance(p) * s);
+        }
+        next = farthest(&gap);
     }
 }
 

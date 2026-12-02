@@ -830,6 +830,20 @@ pub fn dish(d: Dish) -> Vec<Instance> {
             ));
             parts
         }
+        Dish::Ration => {
+            // An olive tin with a rolled rim and a key on its lid.
+            let tin = [0.42, 0.46, 0.28];
+            let rim = [0.62, 0.64, 0.6];
+            vec![
+                at(Cylinder, [0.0, 0.08, 0.0], [0.3, 0.16, 0.3], tin)
+                    .with_material(Material::Metal),
+                at(Torus, [0.0, 0.16, 0.0], [0.31, 0.12, 0.31], rim).with_material(Material::Metal),
+                at(Torus, [0.0, 0.005, 0.0], [0.31, 0.12, 0.31], rim)
+                    .with_material(Material::Metal),
+                spun(Box, [0.05, 0.17, 0.0], [0.14, 0.015, 0.03], 0.6, rim)
+                    .with_material(Material::Metal),
+            ]
+        }
         Dish::Bread => {
             // A round country loaf, its top scored in a cross.
             let mut parts = vec![

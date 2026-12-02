@@ -116,7 +116,7 @@ pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>) {
         (
             game::Shape::Cylinder,
             M::Wood,
-            SceneKind::Park | SceneKind::Forest | SceneKind::River,
+            SceneKind::Park | SceneKind::Forest | SceneKind::River | SceneKind::Warfront,
         ) if size.x < 1.5 && base < 0.1 => trunk(c, size, d, out),
         (game::Shape::Box, M::Wood, SceneKind::River) if size.y < HULL_HIGH && base < 0.1 => {
             hull(c, size, color, out)
@@ -151,6 +151,13 @@ pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>) {
         (game::Shape::Box, M::Metal, SceneKind::Arena) if base < 0.1 && size.y < 1.5 => {
             crate_box(c, size, color, out)
         }
+        (game::Shape::Box, M::Fabric, SceneKind::Warfront) if base < 0.1 => {
+            sandbags(c, size, color, d, out)
+        }
+        (game::Shape::Box, M::Metal, SceneKind::Warfront) if size.x * size.z > 4.0 => {
+            tank(c, size, color, d, out)
+        }
+        (game::Shape::Box, M::Metal, SceneKind::Warfront) => hedgehog(c, size, color, out),
         (game::Shape::Cylinder, M::Water, _) => pool(kind, c, size, color, d, out),
         (game::Shape::Box, M::Brick | M::Plaster | M::Concrete, SceneKind::City)
             if size.y >= 1.0 && base < 0.1 =>
@@ -419,7 +426,11 @@ fn pool(
                 ));
             }
         }
-        SceneKind::Park | SceneKind::Forest | SceneKind::River | SceneKind::Royale => {
+        SceneKind::Park
+        | SceneKind::Forest
+        | SceneKind::River
+        | SceneKind::Royale
+        | SceneKind::Warfront => {
             out.push(shape(
                 Shape::Cylinder,
                 Vec3::new(c.x, 0.008, c.z),
@@ -783,6 +794,140 @@ fn crate_box(c: Vec3, size: Vec3, color: [f32; 3], out: &mut Vec<Instance>) {
 }
 
 const ARENA_GLOW: [f32; 3] = [1.0, 0.55, 0.2];
+
+/// A wall of sandbags: courses of plump bags along its long side, each
+/// course offset half a bag from the one below.
+fn sandbags(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
+    let long_x = size.x >= size.z;
+    let (length, thick) = if long_x {
+        (size.x, size.z)
+    } else {
+        (size.z, size.x)
+    };
+    let (axis, across) = if long_x {
+        (Vec3::X, Vec3::Z)
+    } else {
+        (Vec3::Z, Vec3::X)
+    };
+    let y0 = c.y - size.y / 2.0;
+    let courses = ((size.y / 0.24).round().max(1.0) as usize).min(MAX_ROWS);
+    let rise = size.y / courses as f32;
+    let per = ((length / 0.62).round().max(1.0) as usize).min(MAX_REPEAT);
+    let bag = length / per as f32;
+    for k in 0..courses {
+        let y = y0 + (k as f32 + 0.5) * rise;
+        let offset = if k % 2 == 0 { 0.0 } else { bag / 2.0 };
+        let n = if k % 2 == 0 {
+            per
+        } else {
+            per.saturating_sub(1).max(1)
+        };
+        // Two rows of bags through the wall's thickness.
+        for (i, row) in (0..n).flat_map(|i| [(i, -1.0), (i, 1.0)]) {
+            let t = -length / 2.0 + offset + (i as f32 + 0.5) * bag;
+            let at = Vec3::new(c.x, y, c.z) + axis * t + across * (row * thick / 4.0);
+            let dims = Vec3::new(bag * 1.04, rise * 1.2, thick * 0.5);
+            let dims = if long_x {
+                dims
+            } else {
+                Vec3::new(dims.z, dims.y, dims.x)
+            };
+            out.push(shape(
+                Shape::Blob,
+                at,
+                dims,
+                if d.chance(0.5) {
+                    0.0
+                } else {
+                    std::f32::consts::PI
+                },
+                scale(color, d.range(0.86, 1.06)),
+                Material::Fabric,
+            ));
+        }
+    }
+}
+
+/// A wrecked tank: a hull between two tracks, a turret knocked askew, and
+/// its gun drooping.
+fn tank(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
+    let long_x = size.x >= size.z;
+    let (length, beam) = if long_x {
+        (size.x, size.z)
+    } else {
+        (size.z, size.x)
+    };
+    let axis = if long_x { Vec3::X } else { Vec3::Z };
+    let side = if long_x { Vec3::Z } else { Vec3::X };
+    let flat = |along: f32, across: f32| axis * along + side * across;
+    let dims = |along: f32, up: f32, across: f32| {
+        if long_x {
+            Vec3::new(along, up, across)
+        } else {
+            Vec3::new(across, up, along)
+        }
+    };
+    let y0 = c.y - size.y / 2.0;
+    let dark = scale(color, 0.55);
+    for s in [-1.0, 1.0] {
+        out.push(shape(
+            Shape::Box,
+            Vec3::new(c.x, y0 + 0.3, c.z) + flat(0.0, s * (beam / 2.0 - 0.3)),
+            dims(length, 0.6, 0.6),
+            0.0,
+            dark,
+            Material::Metal,
+        ));
+    }
+    out.push(shape(
+        Shape::Box,
+        Vec3::new(c.x, y0 + 0.75, c.z),
+        dims(length * 0.94, 0.6, beam - 1.0),
+        0.0,
+        color,
+        Material::Metal,
+    ));
+    let turret = Vec3::new(c.x, y0 + size.y - 0.25, c.z) + flat(-length * 0.08, 0.0);
+    out.push(shape(
+        Shape::Cylinder,
+        turret,
+        Vec3::new(beam * 0.55, 0.5, beam * 0.55),
+        d.range(0.0, TAU),
+        scale(color, 0.9),
+        Material::Metal,
+    ));
+    let swing = d.range(-0.5, 0.5);
+    let muzzle = turret + flat(length * 0.55 * swing.cos(), length * 0.55 * swing.sin())
+        - Vec3::Y * d.range(0.1, 0.35);
+    out.push(along(
+        Shape::Cylinder,
+        turret + Vec3::Y * 0.05,
+        muzzle,
+        0.14,
+        dark,
+        Material::Metal,
+    ));
+}
+
+/// A steel hedgehog: three beams crossed at the middle, each corner to
+/// corner of its box.
+fn hedgehog(c: Vec3, size: Vec3, color: [f32; 3], out: &mut Vec<Instance>) {
+    let h = size / 2.0;
+    for (a, b) in [
+        (Vec3::new(-h.x, -h.y, -h.z), Vec3::new(h.x, h.y, h.z)),
+        (Vec3::new(h.x, -h.y, -h.z), Vec3::new(-h.x, h.y, h.z)),
+        (Vec3::new(-h.x, -h.y, h.z), Vec3::new(h.x, h.y, -h.z)),
+    ] {
+        out.push(along(
+            Shape::Box,
+            c + a,
+            c + b,
+            0.14,
+            color,
+            Material::Metal,
+        ));
+    }
+}
 
 /// A pitched roof over a house: tiles rising to a ridge along its long
 /// side, a darker eave below.

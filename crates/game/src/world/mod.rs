@@ -13,6 +13,7 @@ pub(crate) mod nav;
 mod park;
 mod river;
 mod royale;
+mod warfront;
 
 use serde::{Deserialize, Serialize};
 
@@ -161,10 +162,11 @@ pub enum Dish {
     Mango,
     EnergyBar,
     Bread,
+    Ration,
 }
 
 impl Dish {
-    pub const ALL: [Dish; 18] = [
+    pub const ALL: [Dish; 19] = [
         Dish::Berries,
         Dish::Apple,
         Dish::Mushroom,
@@ -183,6 +185,7 @@ impl Dish {
         Dish::Mango,
         Dish::EnergyBar,
         Dish::Bread,
+        Dish::Ration,
     ];
 
     /// What grows in a world of `kind`.
@@ -196,6 +199,7 @@ impl Dish {
             SceneKind::River => &[Dish::Banana, Dish::Mango, Dish::Nuts],
             SceneKind::Arena => &[Dish::EnergyBar, Dish::Pretzel, Dish::Sandwich],
             SceneKind::Royale => &[Dish::Apple, Dish::Bread, Dish::Cheese, Dish::Berries],
+            SceneKind::Warfront => &[Dish::Ration, Dish::Bread, Dish::Nuts],
         }
     }
 }
@@ -417,8 +421,10 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             SceneKind::River => river::build(&mut b),
             SceneKind::Arena => arena::build(&mut b),
             SceneKind::Royale => royale::build(&mut b),
+            SceneKind::Warfront => warfront::build(&mut b),
         }
-        let (bounds, solids, props, pads, water) = (b.bounds, b.solids, b.props, b.pads, b.water);
+        let (bounds, solids, props, pads, water, camps) =
+            (b.bounds, b.solids, b.props, b.pads, b.water, b.camps);
         let mut world = World {
             kind,
             bounds,
@@ -436,7 +442,7 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
         world.ceiling = ceiling(&world);
         let grid = NavGrid::new(&world);
         let connected = grid.connectivity();
-        world.spawns = grid.spawns(&mut rng, spawns_for(kind));
+        world.spawns = grid.spawns(&mut rng, spawns_for(kind), &camps);
         supplies(&mut world, &grid, &mut rng);
         let central = world.food.iter().take(CENTRAL_FOOD).count();
         if connected >= MIN_CONNECTED
@@ -572,6 +578,9 @@ struct Builder<'a> {
     /// `solids[..structure]` are walls. Furniture may sit flush against them.
     structure: usize,
     water: Vec<Footprint>,
+    /// Where the spawns lie, shared out evenly, when a scene has sides.
+    /// Empty for anywhere.
+    camps: Vec<Aabb2>,
 }
 
 impl<'a> Builder<'a> {
@@ -585,6 +594,7 @@ impl<'a> Builder<'a> {
             keep_out: Vec::new(),
             structure: 0,
             water: Vec::new(),
+            camps: Vec::new(),
         }
     }
 
@@ -804,7 +814,7 @@ mod tests {
         let goal = grid.cell(east).expect("east is on the grid");
         let path = grid.path(west, goal).expect("end to end");
         assert!(path.last().is_some_and(|p| p.distance(east) < 0.5));
-        let spawns = grid.spawns(&mut Rng::new(1), SPAWNS);
+        let spawns = grid.spawns(&mut Rng::new(1), SPAWNS, &[]);
         assert_eq!(spawns.len(), SPAWNS);
         let xs = spawns.iter().map(|p| p.x);
         let (lo, hi) = xs.fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));

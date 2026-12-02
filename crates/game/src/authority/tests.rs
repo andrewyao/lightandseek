@@ -2207,6 +2207,35 @@ fn combat_bots_arm_themselves_and_fight_to_a_result_in_every_combat_mode() {
 }
 
 #[test]
+fn on_the_battlefield_each_side_of_a_war_starts_in_its_own_camp() {
+    for seed in 0..6 {
+        let mut net = Net::new(seed);
+        net.join(1, None);
+        net.configure(
+            1,
+            LobbyConfig {
+                scene: Some(SceneKind::Warfront),
+                mode: Mode::Warfront,
+                seed: Some(seed),
+                ..config(1, rules::MAX_BOTS)
+            },
+        );
+        net.send(1, &ClientMsg::Start);
+        net.tick();
+        let avatars = net.room.avatars();
+        assert_eq!(avatars.len(), 1 + rules::MAX_BOTS as usize);
+        // The camps are the field's last 18 u at either end of its 120.
+        for a in &avatars {
+            let x = a.body.pos.x;
+            match a.role {
+                Role::Seeker => assert!(x < -42.0, "seed {seed}: seeker at {x} in the west camp"),
+                Role::Hider => assert!(x > 42.0, "seed {seed}: hider at {x} in the east camp"),
+            }
+        }
+    }
+}
+
+#[test]
 fn a_war_splits_the_room_into_two_sides_at_opposite_ends() {
     let mut net = Net::new(5);
     net.join(1, None);

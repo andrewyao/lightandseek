@@ -679,6 +679,14 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground_material: Material::Grass,
             fog: [45.0, 170.0],
         },
+        SceneKind::Warfront => Environment {
+            // Overcast, smoky, over churned ground.
+            sky: [0.62, 0.64, 0.66],
+            ground: [0.36, 0.38, 0.24],
+            sun: Vec3::new(-0.4, 0.8, 0.35),
+            ground_material: Material::Grass,
+            fog: [45.0, 150.0],
+        },
     }
 }
 
