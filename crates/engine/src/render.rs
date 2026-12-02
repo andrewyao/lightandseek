@@ -545,10 +545,8 @@ impl Renderer {
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
-        // Past the fog's end everything is the fog's colour, so what lies
-        // wholly there is left out, from the shadow map too: any shadow it
-        // throws back toward the eye lands where fog all but hides it.
-        let (eye, fog_end) = (view.eye, env.fog_end());
+        // What fog hides, shadow and all, is left out of both passes.
+        let cut = env.fog_cut(view.eye);
         // Grouped by shape, so each shape draws as one run from offset zero:
         // WebGL2 cannot start an instanced draw past the first instance.
         self.staging.clear();
@@ -559,7 +557,7 @@ impl Renderer {
                 scene
                     .instances
                     .iter()
-                    .filter(|i| i.shape == shape && !i.hidden_by_fog(eye, fog_end))
+                    .filter(|i| i.shape == shape && !i.hidden_by_fog(&cut))
                     .map(|i| {
                         let mut v = [0.0; 20];
                         v[..16].copy_from_slice(&i.model.to_cols_array());
@@ -599,12 +597,8 @@ impl Renderer {
             .collect();
         upload(device, queue, &mut self.wedges, "wedges", &wedges);
         self.figures.clear();
-        self.figures.extend(
-            scene
-                .figures
-                .iter()
-                .filter(|f| !f.hidden_by_fog(eye, fog_end)),
-        );
+        self.figures
+            .extend(scene.figures.iter().filter(|f| !f.hidden_by_fog(&cut)));
         self.upload_skeletons(device, queue);
 
         if self

@@ -4,7 +4,7 @@
 //! yaw 0 faces +Z and `facing(yaw)` gives the direction. Colours are sRGB in
 //! [0, 1], the way a colour picker shows them.
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 
 use crate::figure::Figure;
 
@@ -108,10 +108,9 @@ impl Instance {
         Instance { material, ..self }
     }
 
-    /// Whether every point of it lies farther from `eye` than `fog_end`,
-    /// where fog paints a surface its own colour: drawing it changes
-    /// nothing. Glow shows through fog, so it is never hidden.
-    pub fn hidden_by_fog(&self, eye: Vec3, fog_end: f32) -> bool {
+    /// Whether fog hides it and its shadow, so drawing it changes nothing.
+    /// Glow shows through fog, so it is never hidden.
+    pub fn hidden_by_fog(&self, cut: &FogCut) -> bool {
         if self.material == Material::Glow {
             return false;
         }
@@ -122,8 +121,27 @@ impl Instance {
             .length()
             .max(self.model.y_axis.truncate().length())
             .max(self.model.z_axis.truncate().length());
-        let center = self.model.w_axis.truncate();
-        center.distance(eye) - SHAPE_REACH * stretch > fog_end
+        cut.hides(self.model.w_axis.truncate(), SHAPE_REACH * stretch)
+    }
+}
+
+/// What fog hides from an eye: a thing wholly past the fog's end, where fog
+/// paints a surface the sky behind it, whose shadow cannot reach back in
+/// either.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FogCut {
+    pub eye: Vec3,
+    pub end: f32,
+    /// How far a shadow stretches along the ground per metre of height.
+    pub lean: f32,
+}
+
+impl FogCut {
+    /// Whether everything within `reach` of `center`, and the shadow it
+    /// throws, lies past the fog's end.
+    pub fn hides(&self, center: Vec3, reach: f32) -> bool {
+        let top = (center.y + reach).max(0.0);
+        center.distance(self.eye) - reach - top * self.lean > self.end
     }
 }
 
@@ -176,6 +194,19 @@ impl Environment {
     pub fn fog_end(&self) -> f32 {
         self.fog[1].max(self.fog[0] + 1e-3)
     }
+
+    /// What fog hides from `eye`.
+    pub fn fog_cut(&self, eye: Vec3) -> FogCut {
+        let sun = self.sun.normalize_or(Vec3::Y);
+        // A sun at or under the horizon throws shadows without end; past a
+        // thousand to one, nothing far is ever left out anyway.
+        let lean = Vec2::new(sun.x, sun.z).length() / sun.y.max(1e-3);
+        FogCut {
+            eye,
+            end: self.fog_end(),
+            lean,
+        }
+    }
 }
 
 /// Everything one frame draws besides the ground plane.
@@ -213,18 +244,23 @@ mod tests {
         let at = |z: f32, size: Vec3, yaw: f32| {
             Instance::new(Shape::Box, Vec3::new(0.0, 2.0, z), size, yaw, [1.0; 3])
         };
-        assert!(at(110.0, Vec3::ONE, 0.0).hidden_by_fog(eye, 100.0));
-        assert!(!at(50.0, Vec3::ONE, 0.0).hidden_by_fog(eye, 100.0));
+        let cut = |end: f32| FogCut {
+            eye,
+            end,
+            lean: 0.0,
+        };
+        assert!(at(110.0, Vec3::ONE, 0.0).hidden_by_fog(&cut(100.0)));
+        assert!(!at(50.0, Vec3::ONE, 0.0).hidden_by_fog(&cut(100.0)));
         // Centred past the end, its near face 95 off.
         let wall = at(110.0, Vec3::new(4.0, 4.0, 30.0), 0.0);
-        assert!(!wall.hidden_by_fog(eye, 100.0));
+        assert!(!wall.hidden_by_fog(&cut(100.0)));
         // The same wall turned end on still reaches in.
         let turned = at(
             110.0,
             Vec3::new(30.0, 4.0, 4.0),
             std::f32::consts::FRAC_PI_2,
         );
-        assert!(!turned.hidden_by_fog(eye, 100.0));
+        assert!(!turned.hidden_by_fog(&cut(100.0)));
         // Lying along Z, its tip 99.6 off.
         let capsule = Instance {
             model: Mat4::from_scale_rotation_translation(
@@ -234,9 +270,22 @@ mod tests {
             ),
             ..at(0.0, Vec3::ONE, 0.0)
         };
-        assert!(!capsule.hidden_by_fog(Vec3::ZERO, 100.0));
-        assert!(capsule.hidden_by_fog(Vec3::ZERO, 99.0));
+        let at_origin = |end: f32| FogCut {
+            eye: Vec3::ZERO,
+            end,
+            lean: 0.0,
+        };
+        assert!(!capsule.hidden_by_fog(&at_origin(100.0)));
+        assert!(capsule.hidden_by_fog(&at_origin(99.0)));
         let glow = at(500.0, Vec3::ONE, 0.0).with_material(Material::Glow);
-        assert!(!glow.hidden_by_fog(eye, 100.0));
+        assert!(!glow.hidden_by_fog(&cut(100.0)));
+        // Wholly past the end, but 10 tall: its shadow, two metres per metre
+        // of height, reaches back in.
+        let tall = at(125.0, Vec3::new(1.0, 10.0, 1.0), 0.0);
+        assert!(tall.hidden_by_fog(&cut(100.0)));
+        assert!(!tall.hidden_by_fog(&FogCut {
+            lean: 2.0,
+            ..cut(100.0)
+        }));
     }
 }

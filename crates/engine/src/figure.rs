@@ -39,6 +39,8 @@ use std::sync::LazyLock;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Quat, Vec3, Vec4};
 
+use crate::draw::FogCut;
+
 /// How many joints the people's skeleton has, the most any skeleton may
 /// have, and so how many bones each figure uploads.
 pub const JOINTS: usize = 65;
@@ -106,10 +108,9 @@ pub struct Figure {
 pub const FIGURE_REACH: f32 = 2.5;
 
 impl Figure {
-    /// Whether every part of it lies farther from `eye` than `fog_end`, where
-    /// fog paints a surface its own colour.
-    pub fn hidden_by_fog(&self, eye: Vec3, fog_end: f32) -> bool {
-        self.feet.distance(eye) - FIGURE_REACH > fog_end
+    /// Whether fog hides it and its shadow.
+    pub fn hidden_by_fog(&self, cut: &FogCut) -> bool {
+        cut.hides(self.feet, FIGURE_REACH)
     }
 }
 
@@ -1128,8 +1129,13 @@ mod tests {
     #[test]
     fn fog_hides_a_figure_only_wholly_past_its_end() {
         let f = |z: f32| figure(Character::Man, Vec3::new(0.0, 0.0, z), 0.0, Pose::default());
-        assert!(f(103.0).hidden_by_fog(Vec3::ZERO, 100.0));
-        assert!(!f(102.0).hidden_by_fog(Vec3::ZERO, 100.0));
+        let cut = FogCut {
+            eye: Vec3::ZERO,
+            end: 100.0,
+            lean: 0.0,
+        };
+        assert!(f(103.0).hidden_by_fog(&cut));
+        assert!(!f(102.0).hidden_by_fog(&cut));
     }
 
     #[test]

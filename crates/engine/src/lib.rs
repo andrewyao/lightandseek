@@ -21,7 +21,9 @@ mod headless;
 pub use headless::{Offscreen, TARGET_FORMAT, write_png};
 
 pub use camera::{FollowCamera, OrbitCamera, View};
-pub use draw::{AVATAR_HEIGHT, Environment, Instance, Material, SceneDraw, Shape, Wedge, facing};
+pub use draw::{
+    AVATAR_HEIGHT, Environment, FogCut, Instance, Material, SceneDraw, Shape, Wedge, facing,
+};
 pub use render::{Output, Renderer};
 
 /// A configured device and surface, ready to draw a frame.

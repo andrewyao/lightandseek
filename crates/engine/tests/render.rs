@@ -289,3 +289,47 @@ fn a_face_deep_in_the_fog_is_the_sky_behind_it_so_leaving_it_out_shows_no_pop() 
         .unwrap_or(0);
     assert!(off_by <= 3, "fogged face {a:?} vs sky {b:?}");
 }
+
+#[test]
+fn a_tower_past_the_fog_still_throws_its_shadow_back_into_view() {
+    let mut off = Offscreen::new(SIZE).unwrap();
+    let view = View::look(
+        Vec3::new(0.0, 8.0, 0.0),
+        Vec3::new(0.0, 0.0, 60.0),
+        off.aspect(),
+    );
+    // A low sun beyond the tower: its shadow stretches twice its height
+    // back toward the eye.
+    let env = Environment {
+        sun: Vec3::new(0.0, 1.0, 2.0),
+        ..Environment::default()
+    };
+    let end = env.fog_end();
+    let tower = Instance::new(
+        Shape::Box,
+        Vec3::new(0.0, 20.0, end + 42.0),
+        Vec3::new(6.0, 40.0, 6.0),
+        0.0,
+        RED,
+    );
+    let draw = |off: &mut Offscreen, instances: &[Instance]| {
+        off.render(
+            &view,
+            &SceneDraw {
+                instances,
+                figures: &[],
+                wedges: &[],
+                env,
+                seconds: 0.0,
+            },
+        )
+    };
+    let empty = draw(&mut off, &[]);
+    let drawn = draw(&mut off, &[tower]);
+    let ground = Vec3::new(0.0, 0.0, 60.0);
+    let [lit, shaded] = [pixel(&empty, &view, ground), pixel(&drawn, &view, ground)];
+    assert!(
+        shaded.iter().zip(lit).all(|(s, l)| s < &l),
+        "its shadow on the ground: {shaded:?} vs {lit:?}"
+    );
+}

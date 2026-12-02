@@ -65,15 +65,9 @@ fn main() {
 
 /// How many instances and figures fog hides from `eye`.
 fn culled(d: &SceneDraw<'_>, eye: Vec3) -> [usize; 2] {
-    let end = d.env.fog_end();
+    let cut = d.env.fog_cut(eye);
     [
-        d.instances
-            .iter()
-            .filter(|i| i.hidden_by_fog(eye, end))
-            .count(),
-        d.figures
-            .iter()
-            .filter(|f| f.hidden_by_fog(eye, end))
-            .count(),
+        d.instances.iter().filter(|i| i.hidden_by_fog(&cut)).count(),
+        d.figures.iter().filter(|f| f.hidden_by_fog(&cut)).count(),
     ]
 }
