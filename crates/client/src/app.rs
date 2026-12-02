@@ -721,7 +721,7 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 }
                             })}
                         <p class="hint mouse-only">
-                            "WASD or arrows to move · Space to jump · hold E to eat · F or click to shoot a bow · click to look with the mouse · Esc frees it"
+                            "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · hold E to eat · F or click to shoot a bow · click to look with the mouse · Esc frees it"
                         </p>
                         <p class="hint touch-only">
                             "Left thumb to move · drag on the right to look · Jump to jump · hold Eat to eat · Shoot with a bow"

@@ -1,5 +1,5 @@
-//! What the player wants each tick: held keys make `mv`, the mouse turns
-//! `yaw`, Space jumps, F or a locked left click shoots, and a fixed 50 ms
+//! What the player wants each tick: W/S and Up/Down make `mv`, the mouse
+//! and A/D or Left/Right turn `yaw`, Space jumps, F or a locked left click shoots, and a fixed 50 ms
 //! clock says how many ticks are due.
 //!
 //! `mv.x` is forward and `mv.y` strafe-right, as `game::Input` reads them.
@@ -14,6 +14,10 @@ pub const TICK_MS: f64 = 50.0;
 const MAX_CATCH_UP: u32 = 4;
 /// Radians of turn per CSS pixel of mouse travel.
 const TURN_PER_PX: f32 = 0.004;
+/// Radians per second A/D or Left/Right turn.
+const KEY_TURN_RATE: f32 = 2.6;
+/// Longer frame gaps (a backgrounded tab) turn no further than this.
+const MAX_SPIN_MS: f64 = 100.0;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Dir {
@@ -65,6 +69,8 @@ pub struct Controls {
     shot: bool,
     /// A touch joystick's `mv`, while a finger holds it.
     stick: Option<Vec2>,
+    /// When `spin` last ran.
+    spun_ms: Option<f64>,
     script: Option<Script>,
 }
 
@@ -132,6 +138,26 @@ impl Controls {
         shoot
     }
 
+    /// Turns by the held A/D or Left/Right keys for the time since the last
+    /// call. Call it every frame so the view swings smoothly.
+    pub fn spin(&mut self, now_ms: f64) {
+        let dt_ms = self
+            .spun_ms
+            .map_or(0.0, |last| (now_ms - last).clamp(0.0, MAX_SPIN_MS));
+        self.spun_ms = Some(now_ms);
+        if self.script.is_some() {
+            return;
+        }
+        let right = self.axis(Dir::Right, Dir::Left);
+        if right != 0.0 {
+            self.set_yaw(self.yaw - right * KEY_TURN_RATE * (dt_ms / 1000.0) as f32);
+        }
+    }
+
+    fn axis(&self, pos: Dir, neg: Dir) -> f32 {
+        f32::from(u8::from(self.held[pos as usize])) - f32::from(u8::from(self.held[neg as usize]))
+    }
+
     /// Mouse travel to the right turns right, and up looks up.
     pub fn turn(&mut self, dx_px: f64, dy_px: f64) {
         self.set_yaw(self.yaw - dx_px as f32 * TURN_PER_PX);
@@ -169,7 +195,7 @@ impl Controls {
     }
 
     /// This tick's `(mv, yaw)`: a script's, else the touch stick's, else the
-    /// keys'.
+    /// keys'. The keys only move forward and back; A/D turn, by `spin`.
     pub fn intent(&self) -> (Vec2, f32) {
         if let Some(s) = self.script {
             return (s.mv, s.yaw);
@@ -177,12 +203,7 @@ impl Controls {
         if let Some(mv) = self.stick {
             return (mv, self.yaw);
         }
-        let axis = |pos: Dir, neg: Dir| {
-            f32::from(u8::from(self.held[pos as usize]))
-                - f32::from(u8::from(self.held[neg as usize]))
-        };
-        let mv = Vec2::new(axis(Dir::Forward, Dir::Back), axis(Dir::Right, Dir::Left));
-        (mv, self.yaw)
+        (Vec2::new(self.axis(Dir::Forward, Dir::Back), 0.0), self.yaw)
     }
 }
 
@@ -225,11 +246,11 @@ mod tests {
     }
 
     #[test]
-    fn wasd_and_arrows_build_forward_and_strafe_right() {
+    fn w_and_s_move_forward_and_back_and_a_and_d_do_not_strafe() {
         assert_eq!(held(&[Dir::Forward]), Vec2::new(1.0, 0.0));
         assert_eq!(held(&[Dir::Back]), Vec2::new(-1.0, 0.0));
-        assert_eq!(held(&[Dir::Right]), Vec2::new(0.0, 1.0));
-        assert_eq!(held(&[Dir::Left, Dir::Forward]), Vec2::new(1.0, -1.0));
+        assert_eq!(held(&[Dir::Right]), Vec2::ZERO);
+        assert_eq!(held(&[Dir::Left, Dir::Forward]), Vec2::new(1.0, 0.0));
         assert_eq!(held(&[Dir::Forward, Dir::Back]), Vec2::ZERO);
         assert_eq!(Dir::of_code("KeyD"), Some(Dir::Right));
         assert_eq!(Dir::of_code("ArrowUp"), Some(Dir::Forward));
@@ -242,6 +263,39 @@ mod tests {
         c.key(Dir::Forward, true);
         c.release_keys();
         assert_eq!(c.intent().0, Vec2::ZERO);
+    }
+
+    #[test]
+    fn a_and_d_turn_like_the_mouse_at_a_steady_rate() {
+        // Half a second of 16 ms frames, then one long gap.
+        let turned = |dir: Dir, gap: f64| {
+            let mut c = Controls::default();
+            c.spin(0.0);
+            c.key(dir, true);
+            let mut now = 0.0;
+            for _ in 0..31 {
+                now += 500.0 / 31.0;
+                c.spin(now);
+            }
+            c.spin(now + gap);
+            c.intent().1
+        };
+        let yaw = turned(Dir::Right, 0.0);
+        assert!(
+            facing(yaw).dot(right(0.0)) > 0.1,
+            "D turns the same way as the mouse moving right"
+        );
+        assert!((yaw + KEY_TURN_RATE * 0.5).abs() < 1e-4, "{yaw}");
+        assert!((turned(Dir::Left, 0.0) - KEY_TURN_RATE * 0.5).abs() < 1e-4);
+        assert!(
+            (turned(Dir::Left, 5000.0) - KEY_TURN_RATE * 0.6).abs() < 1e-4,
+            "a long gap turns no further than MAX_SPIN_MS"
+        );
+
+        let mut c = Controls::default();
+        c.spin(0.0);
+        c.spin(50.0);
+        assert_eq!(c.intent().1, 0.0, "no key, no turn");
     }
 
     #[test]

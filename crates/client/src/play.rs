@@ -221,6 +221,7 @@ impl Play {
 
     /// Draws one animation frame.
     fn frame(&mut self, now: f64) {
+        self.controls.spin(now);
         self.pump(now);
         self.fit_canvas();
         let Some(gpu) = &mut self.gpu else { return };
