@@ -502,7 +502,7 @@ fn shade(in: Lit, base: vec3<f32>, ao: f32) -> vec4<f32> {
     let detail = 1.0 - smoothstep(1.0, 3.0, footprint / feature(in.material));
     if in.material == GLOW {
         let f = smoothstep(g.fog.x, g.fog.y, distance(in.world, g.eye.xyz)) * GLOW_FOG;
-        let c = mix(base * GLOW_GAIN, fog_color(in.world), f);
+        let c = mix(base * GLOW_GAIN, fog_color(in.world, f), f);
         return vec4<f32>(output(c), 1.0);
     }
     if in.material == WATER && geo.y > 0.5 {
@@ -540,15 +540,19 @@ fn output(c: vec3<f32>) -> vec3<f32> {
 }
 
 // The haze far things fade into: the sky at the horizon behind them.
-fn fog_color(world: vec3<f32>) -> vec3<f32> {
+// The haze at fog depth `f`: near the horizon's colour while thin, and the
+// very sky behind once total, so what lies past the fog's end can be left
+// out without a seam.
+fn fog_color(world: vec3<f32>, f: f32) -> vec3<f32> {
     let d = world - g.eye.xyz;
-    let flat = normalize(vec3<f32>(d.x, max(d.y, 0.0) * 0.3, d.z) + vec3<f32>(0.0, 1e-4, 0.0));
+    let lift = mix(0.3, 1.0, f);
+    let flat = normalize(vec3<f32>(d.x, max(d.y, 0.0) * lift, d.z) + vec3<f32>(0.0, 1e-4, 0.0));
     return sky_along(flat, 0.0);
 }
 
 fn finish(c: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let f = smoothstep(g.fog.x, g.fog.y, distance(world, g.eye.xyz));
-    return output(mix(c, fog_color(world), f));
+    return output(mix(c, fog_color(world, f), f));
 }
 
 @fragment
@@ -635,6 +639,6 @@ fn fs_wedge(in: Fan) -> @location(0) vec4<f32> {
     // A marking, not a surface: fogged but not tone mapped, so it keeps
     // its exact colour up close.
     let f = smoothstep(g.fog.x, g.fog.y, distance(in.world, g.eye.xyz));
-    let c = mix(in.color.rgb, fog_color(in.world), f);
+    let c = mix(in.color.rgb, fog_color(in.world, f), f);
     return vec4<f32>(select(c, encode(c), g.fog.z > 0.5), alpha);
 }

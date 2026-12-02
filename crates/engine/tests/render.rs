@@ -191,8 +191,7 @@ fn what_lies_wholly_past_the_fog_is_left_out_and_what_reaches_in_is_drawn() {
     let end = Environment::default().fog_end();
     let empty = render(&mut off, &view, &[], &[]);
     let tower = |center: Vec3, size: Vec3| Instance::new(Shape::Box, center, size, 0.0, RED);
-    // Drawn, fog would paint its face the haze at the horizon, not the sky
-    // higher up behind it.
+    // Wholly past the fog's end, so nothing of it is drawn.
     let past = tower(
         Vec3::new(0.0, 20.0, end + 40.0),
         Vec3::new(10.0, 40.0, 10.0),
@@ -258,4 +257,35 @@ fn figures_wholly_past_the_fog_are_left_out() {
         draw(&mut off, &crowd(end + FIGURE_REACH + 0.5)) == empty,
         "a crowd past the fog is left out"
     );
+}
+
+#[test]
+fn a_face_deep_in_the_fog_is_the_sky_behind_it_so_leaving_it_out_shows_no_pop() {
+    let mut off = Offscreen::new(SIZE).unwrap();
+    let view = View::look(
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(0.0, 12.0, 100.0),
+        off.aspect(),
+    );
+    let end = Environment::default().fog_end();
+    let empty = render(&mut off, &view, &[], &[]);
+    // Its foot is inside the fog, so it is drawn; high on its face, the fog
+    // is total and the sky behind is well above the horizon.
+    let tower = Instance::new(
+        Shape::Box,
+        Vec3::new(0.0, 30.0, end + 4.0),
+        Vec3::new(10.0, 60.0, 10.0),
+        0.0,
+        RED,
+    );
+    let drawn = render(&mut off, &view, &[tower], &[]);
+    let high = Vec3::new(0.0, 50.0, end - 1.0);
+    let [a, b] = [pixel(&drawn, &view, high), pixel(&empty, &view, high)];
+    let off_by = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| x.abs_diff(y))
+        .max()
+        .unwrap_or(0);
+    assert!(off_by <= 3, "fogged face {a:?} vs sky {b:?}");
 }
