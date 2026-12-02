@@ -124,7 +124,6 @@ impl NavGrid {
         center_of(self.min, self.w, i)
     }
 
-    #[cfg(test)]
     pub fn cell(&self, p: Vec2) -> Option<usize> {
         let x = ((p.x - self.min.x) / CELL).floor();
         let y = ((p.y - self.min.y) / CELL).floor();

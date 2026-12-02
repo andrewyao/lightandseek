@@ -1,7 +1,7 @@
 //! Bot brains. Each tick a brain looks at the room and returns an `Input`,
 //! which goes through the same `physics::step` as a human's.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::geom::{Vec2, facing, yaw_toward};
 use crate::model::Body;
@@ -9,8 +9,8 @@ use crate::model::{AvatarState, Costume, Difficulty, Input, Mode, Phase, PlayerI
 use crate::physics::{GRAVITY, JUMP_APEX, RADIUS, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
-    CATCH_HEIGHT, DT, FOOD_REACH, MAX_FOOD, MAX_RACKS, Tuning, Vitals, Zone, can_catch, hostile,
-    in_sight, mobility, shot_hits,
+    CATCH_HEIGHT, DT, FOOD_REACH, MAX_FOOD, MAX_RACKS, TICK_HZ, Tuning, Vitals, Zone, can_catch,
+    hostile, in_sight, mobility, shot_hits,
 };
 use crate::weapon::Arms;
 use crate::world::PAD_RADIUS;
@@ -82,6 +82,10 @@ struct Skill {
     react: u32,
     /// The most a shot wobbles off its mark, in radians.
     aim_jitter: f32,
+    /// Ticks a seeker keeps hunting a hider after losing sight of it.
+    memory: u32,
+    /// The share of a rival's run ahead that a bot leads it by.
+    lead: f32,
 }
 
 impl Skill {
@@ -92,6 +96,8 @@ impl Skill {
             flee_dist: 8.0,
             react: 0,
             aim_jitter: 0.0,
+            memory: 0,
+            lead: 0.0,
         };
         match level {
             Difficulty::Easy => Skill {
@@ -100,11 +106,19 @@ impl Skill {
                 flee_dist: 6.0,
                 react: 12,
                 aim_jitter: 0.15,
+                ..medium
             },
-            Difficulty::Medium | Difficulty::Hard => medium,
+            Difficulty::Medium => medium,
+            Difficulty::Hard => Skill {
+                memory: 4 * TICK_HZ,
+                lead: 0.7,
+                ..medium
+            },
             Difficulty::Extreme => Skill {
                 fov_half: 40f32.to_radians(),
                 flee_dist: 10.0,
+                memory: 8 * TICK_HZ,
+                lead: 1.0,
                 ..medium
             },
         }
@@ -124,6 +138,44 @@ pub(crate) struct Brain {
     drew: bool,
     /// The hider a seeker has been watching, and for how many ticks.
     glimpse: Option<(PlayerId, u32)>,
+    /// The last sighting of each rival the bot has had in its sights.
+    seen: BTreeMap<PlayerId, Sighting>,
+}
+
+/// Where a bot last saw a rival, and its velocity then, per second.
+#[derive(Copy, Clone, Debug)]
+struct Sighting {
+    pos: Vec2,
+    vel: Vec2,
+    at: Tick,
+}
+
+/// Records seeing `a` at `now`. Velocity comes from a sighting a few ticks
+/// before, smoothed, so one bump on a wall does not throw it.
+fn spot(seen: &mut BTreeMap<PlayerId, Sighting>, a: &AvatarState, now: Tick) {
+    let vel = match seen.get(&a.id) {
+        Some(was) if (1..=4).contains(&was.at.until(now)) => {
+            let secs = was.at.until(now) as f32 * DT;
+            (was.vel + (a.body.pos - was.pos) * (1.0 / secs)) * 0.5
+        }
+        _ => Vec2::ZERO,
+    };
+    seen.insert(
+        a.id,
+        Sighting {
+            pos: a.body.pos,
+            vel,
+            at: now,
+        },
+    );
+}
+
+/// A seeker combing the ground around `near` for a hider it lost, until
+/// `until`.
+#[derive(Copy, Clone, Debug)]
+struct Hunt {
+    near: Vec2,
+    until: Tick,
 }
 
 #[derive(Debug)]
@@ -135,6 +187,7 @@ enum Mind {
         boarding: Option<Board>,
         /// Off to eat between chases.
         snack: Option<usize>,
+        hunt: Option<Hunt>,
     },
     Hider(Hide),
     /// In a combat mode: arms itself, then hunts its nearest rival.
@@ -208,6 +261,7 @@ impl Brain {
                     chasing: None,
                     boarding: None,
                     snack: None,
+                    hunt: None,
                 },
                 Role::Hider => Mind::Hider(Hide::Choosing),
             },
@@ -216,6 +270,7 @@ impl Brain {
             stuck: 0,
             drew: false,
             glimpse: None,
+            seen: BTreeMap::new(),
         }
     }
 
@@ -275,6 +330,7 @@ impl Brain {
                 chasing,
                 boarding,
                 snack,
+                hunt,
             } => {
                 let Phase::Seeking { .. } = s.phase else {
                     return still(me.body.yaw);
@@ -333,6 +389,8 @@ impl Brain {
                 };
                 if let Some(t) = target {
                     *snack = None;
+                    *hunt = None;
+                    spot(&mut self.seen, t, s.now);
                     let above = t.body.y - me.body.y;
                     if above > JUMP_APEX + JUMP_FOR {
                         if let Some((pad, target, path)) = board(s, t.body) {
@@ -371,24 +429,51 @@ impl Brain {
                             return self.follow(me.body.pos, me.body.yaw);
                         }
                         let near = t.body.pos.distance(me.body.pos) < s.tuning.catch_dist;
+                        let meet = intercept(s, t, self.seen.get(&t.id), skill.lead);
                         return Input {
                             jump: near && above > JUMP_FOR,
-                            ..toward(me.body.pos, t.body.pos)
+                            ..toward(me.body.pos, meet)
                         };
                     }
                 }
-                if chasing.take().is_some() {
+                if let Some(id) = chasing.take() {
                     self.path.clear();
+                    // Out of sight is not out of mind: head where it was
+                    // going, then comb the cover around there.
+                    if skill.memory > 0
+                        && let Some(seen) = self.seen.get(&id)
+                    {
+                        let gone = seen.at.until(s.now) as f32 * DT;
+                        let near = seen.pos + seen.vel * ((gone + 1.0).min(2.5) * skill.lead);
+                        *hunt = Some(Hunt {
+                            near,
+                            until: seen.at.plus(skill.memory),
+                        });
+                        self.path = s
+                            .nav
+                            .nearest_walkable(near)
+                            .and_then(|c| s.nav.path(me.body.pos, c))
+                            .unwrap_or_default();
+                    }
                 }
-                let hungry = hunger(s, *snack);
-                if hungry != *snack {
-                    self.path = hungry
-                        .and_then(|i| errand_path(s, Need::Eat(i)))
-                        .unwrap_or_default();
-                    *snack = hungry;
+                if hunt.is_some_and(|h| h.until.until(s.now) > 0) {
+                    *hunt = None;
                 }
-                if self.path.is_empty() {
-                    self.path = explore(s, visited, rng).unwrap_or_default();
+                if let Some(h) = *hunt {
+                    if self.path.is_empty() {
+                        self.path = sweep(s, h.near, rng).unwrap_or_default();
+                    }
+                } else {
+                    let hungry = hunger(s, *snack);
+                    if hungry != *snack {
+                        self.path = hungry
+                            .and_then(|i| errand_path(s, Need::Eat(i)))
+                            .unwrap_or_default();
+                        *snack = hungry;
+                    }
+                    if self.path.is_empty() {
+                        self.path = explore(s, visited, rng).unwrap_or_default();
+                    }
                 }
             }
             Mind::Fighter { visited, errand } => {
@@ -737,6 +822,60 @@ fn region(world: &World, p: Vec2) -> Option<usize> {
     (x >= 0 && y >= 0 && x < cols && y < rows).then(|| (y * cols + x) as usize)
 }
 
+/// Where to run to meet `t`. With `lead` 0, straight at it. Otherwise on
+/// a constant bearing: match `lead` of its sideways run and spend the rest
+/// of our pace closing, so a hider crossing in front is cut off and one
+/// running straight away is chased straight. Close in, straight at it,
+/// since a catch needs it in front of us.
+fn intercept(s: &Senses, t: &AvatarState, seen: Option<&Sighting>, lead: f32) -> Vec2 {
+    let me = s.me.body.pos;
+    let to = t.body.pos - me;
+    let dist = to.length();
+    let Some(seen) = seen else {
+        return t.body.pos;
+    };
+    if lead <= 0.0 || dist < s.tuning.catch_dist * 1.5 {
+        return t.body.pos;
+    }
+    let along = to * (1.0 / dist);
+    let side = (seen.vel - along * seen.vel.dot(along)) * lead;
+    let pace = s.tuning.speed(s.me.role);
+    let left = pace * pace - side.dot(side);
+    if left <= 0.0 {
+        return t.body.pos;
+    }
+    let heading = side + along * left.sqrt();
+    let aim = me + heading * (dist / pace);
+    match s.nav.cell(me + heading.normalize_or_zero() * 1.0) {
+        Some(c) if s.nav.walkable(c) => aim,
+        _ => t.body.pos,
+    }
+}
+
+/// How far around a lost hider's likely spot a seeker combs.
+const SWEEP: f32 = 8.0;
+
+/// A path to a covered cell near `near`, where a lost hider may have ducked.
+fn sweep(s: &Senses, near: Vec2, rng: &mut Rng) -> Option<Vec<Vec2>> {
+    let me = s.me.body.pos;
+    let mut best: Option<(f32, usize)> = None;
+    for _ in 0..12 {
+        let p = near + Vec2::new(rng.range(-SWEEP, SWEEP), rng.range(-SWEEP, SWEEP));
+        let Some(c) = s.nav.cell(p).filter(|&c| s.nav.walkable(c)) else {
+            continue;
+        };
+        let at = s.nav.center(c);
+        if at.distance(me) < 2.0 {
+            continue;
+        }
+        let score = s.nav.cover(c, 2) as f32 - at.distance(near) * 0.3;
+        if best.is_none_or(|(b, _)| score > b) {
+            best = Some((score, c));
+        }
+    }
+    s.nav.path(me, best?.1)
+}
+
 /// A path to a reachable cell, preferring regions not yet visited.
 fn explore(s: &Senses, visited: &BTreeSet<usize>, rng: &mut Rng) -> Option<Vec<Vec2>> {
     let mut best: Option<(f32, usize)> = None;
@@ -976,6 +1115,87 @@ mod tests {
         assert_eq!(miss(Difficulty::Medium), 0.0);
         let easy = miss(Difficulty::Easy);
         assert!(easy > 0.0 && easy <= 0.15, "off by {easy}");
+    }
+
+    /// Runs a bot seeker at `level` after a hider walking `route` at hider
+    /// speed, then standing at its end. The tick of the catch, if any.
+    fn pursue(
+        level: Difficulty,
+        world: &World,
+        seeker_at: Vec2,
+        route: &[Vec2],
+        ticks: u32,
+        seed: u64,
+    ) -> Option<u32> {
+        let nav = NavGrid::new(world);
+        let mut rng = Rng::new(seed);
+        let mut brain = Brain::new(Role::Seeker, Mode::Classic, level);
+        let mut hider = avatar(2, Role::Hider, route[0]);
+        let mut seeker = facing_toward(avatar(1, Role::Seeker, seeker_at), hider);
+        let mut leg = 1;
+        let step = crate::rules::HIDER_SPEED * DT;
+        (0..ticks).find(|&t| {
+            if let Some(&to) = route.get(leg) {
+                let d = to - hider.body.pos;
+                if d.length() <= step {
+                    hider.body.pos = to;
+                    leg += 1;
+                } else {
+                    hider.body.pos = hider.body.pos + d.normalize_or_zero() * step;
+                }
+            }
+            let avatars = [seeker, hider];
+            let input = brain
+                .think(&senses(seeker, &avatars, world, &nav, t), &mut rng)
+                .clamped();
+            seeker.body = physics::step(
+                seeker.body,
+                &input,
+                physics::Stride::walk(SEEKER_SPEED),
+                world,
+            );
+            can_catch(seeker.body, hider.body, world, Tuning::default())
+        })
+    }
+
+    #[test]
+    fn a_hard_seeker_bot_follows_a_hider_who_ducks_behind_a_wall() {
+        let mut world = World::open(SceneKind::Park);
+        let block = crate::geom::Aabb2 {
+            min: Vec2::new(-2.0, 10.0),
+            max: Vec2::new(14.0, 13.0),
+        };
+        world.solids.push(crate::world::Solid::ground(
+            crate::geom::Footprint::Aabb(block),
+            3.0,
+        ));
+        // East past the block, north round its end, and back west behind it.
+        let route = [
+            Vec2::new(2.0, 8.0),
+            Vec2::new(15.5, 8.0),
+            Vec2::new(15.5, 15.0),
+            Vec2::new(9.0, 15.0),
+        ];
+        let at = |level, seed| pursue(level, &world, Vec2::new(0.0, -5.0), &route, 200, seed);
+        for seed in 1..=6 {
+            assert!(at(Difficulty::Hard, seed).is_some(), "seed {seed}: lost it");
+        }
+        // A medium seeker forgets the hider the moment it is out of sight.
+        let lost = (1..=6)
+            .filter(|&seed| at(Difficulty::Medium, seed).is_none())
+            .count();
+        assert!(lost >= 3, "medium lost it on only {lost} seeds");
+    }
+
+    #[test]
+    fn a_hard_seeker_bot_cuts_off_a_hider_running_across_its_path() {
+        let world = World::open(SceneKind::Park);
+        let route = [Vec2::new(-15.0, 10.0), Vec2::new(19.0, 10.0)];
+        let at = |level| pursue(level, &world, Vec2::new(-6.0, 0.0), &route, 400, 1);
+        let (Some(medium), Some(hard)) = (at(Difficulty::Medium), at(Difficulty::Hard)) else {
+            panic!("a crossing hider got away");
+        };
+        assert!(hard < medium, "hard caught at {hard}, medium at {medium}");
     }
 
     #[test]
