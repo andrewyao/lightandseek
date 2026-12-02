@@ -9,16 +9,34 @@ use std::fmt::Write;
 
 use game::geom::{facing, right};
 use game::rules::rivals;
-use game::{Aabb2, Footprint, Phase, Role, Status, Vec2, ViewState};
+use game::{Aabb2, Footprint, Phase, Role, SceneKind, Status, Vec2, ViewState};
 use serde::Serialize;
 
-/// How far the map reaches, in metres.
-pub const RANGE: f32 = 35.0;
+/// How far the map reaches on `kind`, in metres: on a small map, close
+/// enough that walls and threats read clearly; on a big one, far enough to
+/// see danger coming.
+pub fn range(kind: SceneKind) -> f32 {
+    match kind {
+        SceneKind::Park
+        | SceneKind::City
+        | SceneKind::Kitchen
+        | SceneKind::Carnival
+        | SceneKind::Forest
+        | SceneKind::Arena => 18.0,
+        SceneKind::River | SceneKind::Warfront => 35.0,
+        SceneKind::Royale => 45.0,
+    }
+}
+
+/// The disc's radius in SVG units, whatever the range.
+const DISC: f32 = 35.0;
 /// A threat this near pulses.
 pub const CLOSE: f32 = 12.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Minimap {
+    /// How far the map reaches, in metres.
+    pub range: f32,
     pub blips: Vec<Blip>,
     pub walls: Vec<Wall>,
     /// The world's bounds, cut to a square just wider than the map.
@@ -89,13 +107,14 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
         [round(d.dot(side)), round(-d.dot(ahead))]
     };
     let mode = view.config.mode;
+    let reach = range(world.kind);
 
     let blips = view
         .others
         .iter()
         .filter_map(|o| {
             let dist = o.body.pos.distance(me.body.pos);
-            if dist > RANGE {
+            if dist > reach {
                 return None;
             }
             let rival = rivals(mode, (me.id, me.role), (o.id, o.role));
@@ -120,7 +139,7 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
     let walls = world
         .solids
         .iter()
-        .filter(|s| s.shape.distance(me.body.pos) <= RANGE)
+        .filter(|s| s.shape.distance(me.body.pos) <= reach)
         .map(|s| match s.shape {
             Footprint::Aabb(b) => Wall::Rect([
                 local(b.min),
@@ -139,8 +158,8 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
         })
         .collect();
 
-    let reach = Vec2::new(RANGE + 1.0, RANGE + 1.0);
-    let (near, far) = (me.body.pos - reach, me.body.pos + reach);
+    let edge = Vec2::new(reach + 1.0, reach + 1.0);
+    let (near, far) = (me.body.pos - edge, me.body.pos + edge);
     let corners = |b: Aabb2| {
         let (lo, hi) = (b.min.clamp(near, far), b.max.clamp(near, far));
         [
@@ -154,12 +173,12 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
     let safe = match view.zone {
         Some(z)
             if !z.is_whole()
-                && !z.covers(me.body.pos, RANGE)
+                && !z.covers(me.body.pos, reach)
                 && !(z.covers(world.bounds.min, 0.0) && z.covers(world.bounds.max, 0.0)) =>
         {
             let b = Aabb2::centered(z.center, z.half);
             let shape = Footprint::Aabb(b);
-            if shape.distance(me.body.pos) > RANGE {
+            if shape.distance(me.body.pos) > reach {
                 Safe::Beyond(bearing(local(shape.closest(me.body.pos))))
             } else {
                 Safe::Within(corners(b))
@@ -169,6 +188,7 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
     };
 
     Some(Minimap {
+        range: reach,
         blips,
         walls,
         land,
@@ -177,22 +197,30 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
     })
 }
 
-/// The map's SVG children, drawn in local metres for a `viewBox` of
-/// `VIEW_BOX`. Threat pulses are SMIL animations on the outer `<svg>`'s
+/// The map's SVG children for a `viewBox` of `VIEW_BOX`: local metres
+/// scaled so the map's range meets the disc's rim, with marks a fixed size. Threat pulses are SMIL animations on the outer `<svg>`'s
 /// clock, so replacing the children every move keeps them in step.
 pub fn svg(map: &Minimap) -> String {
-    let r = RANGE;
+    let r = DISC;
+    let k = DISC / map.range.max(1.0);
+    let at = |v: f32| round(v * k);
     let mut s = String::new();
     let _ = write!(
         s,
         r#"<defs><clipPath id="minimap-clip"><circle r="{r}"/></clipPath></defs><circle r="{r}" fill="rgba(14,18,24,0.78)"/><g clip-path="url(#minimap-clip)">"#
     );
     let poly = |c: &[[f32; 2]; 4]| {
-        let pts: Vec<String> = c.iter().map(|[x, y]| format!("{x},{y}")).collect();
+        let pts: Vec<String> = c
+            .iter()
+            .map(|&[x, y]| format!("{},{}", at(x), at(y)))
+            .collect();
         pts.join(" ")
     };
     let path = |c: &[[f32; 2]; 4]| {
-        let pts: Vec<String> = c.iter().map(|[x, y]| format!("{x} {y}")).collect();
+        let pts: Vec<String> = c
+            .iter()
+            .map(|&[x, y]| format!("{} {}", at(x), at(y)))
+            .collect();
         format!("M{}Z", pts.join("L"))
     };
     let land = &map.land;
@@ -226,7 +254,8 @@ pub fn svg(map: &Minimap) -> String {
                     poly(c)
                 );
             }
-            Wall::Disc { x, y, r } => {
+            &Wall::Disc { x, y, r } => {
+                let (x, y, r) = (at(x), at(y), at(r));
                 let _ = write!(
                     s,
                     r##"<circle class="wall" cx="{x}" cy="{y}" r="{r}" fill="#5b616b" fill-opacity="0.85"/>"##
@@ -236,17 +265,19 @@ pub fn svg(map: &Minimap) -> String {
     }
     let _ = write!(
         s,
-        r#"<circle r="{CLOSE}" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="0.3"/>"#
+        r#"<circle r="{}" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="0.3"/>"#,
+        at(CLOSE)
     );
     for b in map.blips.iter().filter(|b| b.kind == BlipKind::Ally) {
         let _ = write!(
             s,
             r##"<circle class="ally" cx="{}" cy="{}" r="1.4" fill="#cfe3ff" fill-opacity="0.8"/>"##,
-            b.x, b.y
+            at(b.x),
+            at(b.y)
         );
     }
     for b in map.blips.iter().filter(|b| b.kind == BlipKind::Threat) {
-        let (x, y) = (b.x, b.y);
+        let (x, y) = (at(b.x), at(b.y));
         if b.close {
             let _ = write!(
                 s,
@@ -385,7 +416,7 @@ mod tests {
 
     #[test]
     fn ahead_is_up_the_screen_and_right_is_plus_x() {
-        let world = World::open(SceneKind::Park);
+        let world = World::open(SceneKind::Royale);
         let others = vec![
             avatar(2, Role::Seeker, Status::Active, at(facing(YAW), 10.0)),
             avatar(3, Role::Seeker, Status::Active, at(right(YAW), 20.0)),
@@ -436,7 +467,7 @@ mod tests {
                 2,
                 Role::Seeker,
                 Status::Active,
-                at(facing(YAW), RANGE + 1.0),
+                at(facing(YAW), range(SceneKind::Park) + 1.0),
             ),
             avatar(
                 3,
@@ -497,7 +528,7 @@ mod tests {
             ),
             Solid::ground(
                 Footprint::Circle {
-                    center: at(facing(YAW), RANGE + 3.0),
+                    center: at(facing(YAW), range(SceneKind::Park) + 3.0),
                     radius: 1.0,
                 },
                 2.0,
@@ -536,8 +567,8 @@ mod tests {
             panic!("the edge crosses the map");
         };
         assert!(
-            c.iter()
-                .all(|p| p[0].abs() < 2.0 * RANGE && p[1].abs() < 2.0 * RANGE),
+            c.iter().all(|p| p[0].abs() < 2.0 * range(SceneKind::Park)
+                && p[1].abs() < 2.0 * range(SceneKind::Park)),
             "{c:?}"
         );
 
@@ -570,8 +601,45 @@ mod tests {
     }
 
     #[test]
+    fn each_map_reaches_its_own_range_and_fills_the_disc() {
+        let threat = || {
+            vec![avatar(
+                2,
+                Role::Seeker,
+                Status::Active,
+                at(facing(YAW), 25.0),
+            )]
+        };
+        let small = World::open(SceneKind::Park);
+        let big = World::open(SceneKind::Royale);
+        let on_small = build(&view(&small, Mode::Classic, hider(), threat()), YAW).unwrap();
+        let on_big = build(&view(&big, Mode::Classic, hider(), threat()), YAW).unwrap();
+        assert!(range(SceneKind::Park) < 25.0 && 25.0 < range(SceneKind::Royale));
+        assert_eq!(on_small.blips, [], "25 m is off the small map");
+        assert_eq!(on_big.blips.len(), 1, "but on the big one");
+
+        for kind in [SceneKind::Arena, SceneKind::Warfront, SceneKind::Royale] {
+            let world = World::open(kind);
+            let edge = range(kind) - 0.5;
+            let others = vec![avatar(
+                2,
+                Role::Seeker,
+                Status::Active,
+                at(facing(YAW), edge),
+            )];
+            let map = build(&view(&world, Mode::Classic, hider(), others), YAW).unwrap();
+            let y = -(edge / range(kind) * DISC * 10.0).round() / 10.0;
+            assert!(
+                svg(&map).contains(&format!(r#"cx="0" cy="{y}""#)),
+                "{kind:?}: a threat at the map's reach sits by the rim at {y}"
+            );
+        }
+    }
+
+    #[test]
     fn the_svg_draws_each_part() {
         let map = Minimap {
+            range: DISC,
             blips: vec![
                 Blip {
                     x: 0.0,
