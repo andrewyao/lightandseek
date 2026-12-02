@@ -38,14 +38,20 @@ const PUSH_ROUNDS: usize = 4;
 pub struct Stride {
     pub speed: f32,
     pub jump: f32,
+    /// Speed is multiplied by this with the feet in open water.
+    pub swim: f32,
 }
 
+/// A walker in water moves at this share of its speed.
+pub const WADE: f32 = 0.55;
+
 impl Stride {
-    /// At `speed`, with an ordinary jump.
+    /// At `speed`, with an ordinary jump, wading slowly through water.
     pub const fn walk(speed: f32) -> Stride {
         Stride {
             speed,
             jump: JUMP_APEX,
+            swim: WADE,
         }
     }
 }
@@ -68,7 +74,9 @@ pub(crate) fn blocks(s: &Solid, y: f32) -> bool {
 pub fn step(body: Body, input: &Input, stride: Stride, world: &World) -> Body {
     let yaw = input.yaw;
     let dir = facing(yaw) * input.mv.x + right(yaw) * input.mv.y;
-    let delta = dir * (stride.speed * DT / SUBSTEPS as f32);
+    let wet = world.in_water(body.pos, body.y);
+    let speed = stride.speed * if wet { stride.swim } else { 1.0 };
+    let delta = dir * (speed * DT / SUBSTEPS as f32);
     let mut pos = body.pos;
     for _ in 0..SUBSTEPS {
         if let Some(next) = settle(pos + delta, body.y, world) {
@@ -271,8 +279,8 @@ mod tests {
     fn a_stride_with_a_higher_jump_peaks_that_high() {
         let world = World::open(SceneKind::Park);
         let leap = Stride {
-            speed: HIDER_SPEED,
             jump: 3.5,
+            ..Stride::walk(HIDER_SPEED)
         };
         let mut body = step(Body::default(), &jump(), leap, &world);
         let mut apex = body.y;

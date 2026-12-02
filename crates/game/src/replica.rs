@@ -342,7 +342,16 @@ impl Replica {
         self.next_input += 1;
         let tuning = Tuning::new(self.config.balance);
         let mode = self.config.mode;
-        let body = match mobility(mode, self.phase, me.role, me.status, self.vitals, tuning) {
+        let dress = costume(world.kind, mode, me.role, me.id);
+        let body = match mobility(
+            mode,
+            self.phase,
+            me.role,
+            me.status,
+            dress,
+            self.vitals,
+            tuning,
+        ) {
             Some(speed) => physics::step(me.body, &input, speed, world),
             None => physics::fall(me.body, world),
         };
@@ -372,6 +381,7 @@ impl Replica {
             self.phase,
             server.role,
             server.status,
+            costume(round.world.kind, self.config.mode, server.role, server.id),
             self.vitals,
             tuning,
         );

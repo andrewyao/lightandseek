@@ -575,6 +575,9 @@ pub fn feet(body: Body) -> Vec3 {
     Vec3::new(body.pos.x, body.y, body.pos.y)
 }
 
+/// How deep a crocodile lies in water.
+const SUNK: f32 = 0.22;
+
 pub fn environment(kind: SceneKind) -> Environment {
     let sun = Vec3::new(0.45, 1.0, 0.3);
     match kind {
@@ -617,6 +620,14 @@ pub fn environment(kind: SceneKind) -> Environment {
             sun: Vec3::new(0.55, 0.85, -0.3),
             ground_material: Material::Grass,
             fog: [30.0, 150.0],
+        },
+        SceneKind::River => Environment {
+            // Humid jungle haze under a high sun.
+            sky: [0.68, 0.78, 0.82],
+            ground: [0.26, 0.36, 0.16],
+            sun: Vec3::new(0.3, 1.0, 0.45),
+            ground_material: Material::Grass,
+            fog: [28.0, 120.0],
         },
     }
 }
@@ -822,6 +833,7 @@ pub fn scene(
     for p in &world.props {
         scenery::prop(world.kind, p, &mut instances);
     }
+    scenery::river(&world.water, &mut instances);
     let mut wedges = Vec::new();
     for d in &world.pads {
         let at = Vec3::new(d.center.x, d.y, d.center.y);
@@ -832,7 +844,14 @@ pub fn scene(
     for a in avatars.iter().filter(|a| !a.status.is_out()) {
         let feet = feet(a.body);
         if hidden != Some(a.id) && a.costume == Costume::Crocodile {
-            instances.extend(crocodile(feet, a.body.yaw, gaits.pose(a.id)));
+            // In water only its back and eyes show.
+            let sunk = if world.in_water(a.body.pos, a.body.y) {
+                SUNK
+            } else {
+                0.0
+            };
+            let at = feet - Vec3::Y * sunk;
+            instances.extend(crocodile(at, a.body.yaw, gaits.pose(a.id)));
         } else if hidden != Some(a.id) {
             let figure = Figure {
                 character: character(a.id, a.costume),

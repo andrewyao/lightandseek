@@ -232,15 +232,19 @@ pub enum SceneKind {
     Carnival,
     /// Dense woods under mountains.
     Forest,
+    /// A wide jungle river: banks, stilt huts, a ruined temple. Four
+    /// times the others' ground.
+    River,
 }
 
 impl SceneKind {
-    pub const ALL: [SceneKind; 5] = [
+    pub const ALL: [SceneKind; 6] = [
         SceneKind::Park,
         SceneKind::City,
         SceneKind::Kitchen,
         SceneKind::Carnival,
         SceneKind::Forest,
+        SceneKind::River,
     ];
 }
 

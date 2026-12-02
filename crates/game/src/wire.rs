@@ -18,7 +18,7 @@ use crate::rules::{Vitals, Zone};
 use crate::weapon::Arms;
 use crate::world::World;
 
-pub(crate) const VERSION: u8 = 12;
+pub(crate) const VERSION: u8 = 13;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -415,8 +415,8 @@ mod tests {
         assert_eq!(decode::<World>(&bytes), Ok(world));
         // The prop's material is the last byte before the empty spawn, pad,
         // spring, food, and flask lists, the 4-byte ceiling, and the empty
-        // rack list.
-        let at = bytes.len() - 11;
+        // rack and water lists.
+        let at = bytes.len() - 12;
         assert_eq!(bytes[at], Material::Water as u8);
         bytes[at] = 200;
         assert_eq!(decode::<World>(&bytes).err(), Some(WireError::Malformed));

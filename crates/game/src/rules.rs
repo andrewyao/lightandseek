@@ -6,7 +6,7 @@ use crate::geom::{Vec2, Vec3, facing, finite};
 use crate::model::{
     AvatarState, Beast, Body, Costume, Mode, Phase, PlayerId, Role, SceneKind, Status, Tick,
 };
-use crate::physics::{JUMP_APEX, Stride};
+use crate::physics::{JUMP_APEX, Stride, WADE};
 use crate::rng::Rng;
 use crate::weapon::Weapon;
 use crate::world::{Dish, Flask, Food, Potion, World};
@@ -36,6 +36,7 @@ pub const RESULTS_TICKS: u32 = 10 * TICK_HZ;
 
 pub const MAX_HUMANS: u8 = 8;
 pub const MAX_BOTS: u8 = 8;
+pub const MAX_BIG_BOTS: u8 = 32;
 pub const MAX_NAME: usize = 24;
 
 /// The lobby's balance runs from -`MAX_BALANCE` (favour the hiders) to
@@ -102,6 +103,7 @@ pub fn mobility(
     phase: Phase,
     role: Role,
     status: Status,
+    costume: Costume,
     vitals: Option<Vitals>,
     tuning: Tuning,
 ) -> Option<Stride> {
@@ -127,8 +129,15 @@ pub fn mobility(
     }
     let pace = vitals.map_or(1.0, |v| pace(v.food));
     let potion = vitals.and_then(|v| v.effect).map(|e| e.potion);
+    // A crocodile lumbers on land and races through water.
+    let (land, swim) = match costume {
+        Costume::Crocodile => (CROC_LAND, CROC_SWIM),
+        _ => (1.0, WADE),
+    };
     Some(Stride {
+        swim,
         speed: tuning.speed(role)
+            * land
             * pace
             * if potion == Some(Potion::Swift) {
                 SWIFT_PACE
@@ -143,6 +152,12 @@ pub fn mobility(
             },
     })
 }
+
+/// A crocodile's speed share on land, and in water.
+pub const CROC_LAND: f32 = 0.85;
+pub const CROC_SWIM: f32 = 1.5;
+/// A crocodile lying in water is hidden from rivals farther than this.
+pub const LURK_SEEN: f32 = 4.0;
 
 /// Swift multiplies speed by this, and Leap a jump's height by this.
 pub const SWIFT_PACE: f32 = 1.6;
@@ -243,6 +258,8 @@ impl Dish {
             Dish::Sandwich => (0.75, 4.0),
             Dish::Cookie => (0.8, 4.0),
             Dish::Nuts => (0.3, 1.2),
+            Dish::Banana => (0.35, 1.5),
+            Dish::Mango => (0.45, 2.0),
             Dish::Popcorn => (0.35, 1.5),
             Dish::CandyApple => (0.5, 2.5),
             Dish::CornDog => (0.7, 3.5),
@@ -456,9 +473,49 @@ pub fn costume(kind: SceneKind, mode: Mode, role: Role, id: PlayerId) -> Costume
             Costume::Beast(Beast::ALL[id.0 as usize % Beast::ALL.len()])
         }
         (SceneKind::Forest, Role::Seeker) => Costume::Hunter,
+        (SceneKind::River, Role::Seeker) if id.0.is_multiple_of(2) => Costume::Crocodile,
+        (SceneKind::River, Role::Seeker) => Costume::Warrior,
         _ => Costume::Person,
     }
 }
+
+/// Whether `viewer` cannot see `other` in `mode` on `world`: a rival
+/// veiled by a potion, or a crocodile lying in water out of `LURK_SEEN`.
+pub fn unseen(
+    world: &World,
+    mode: Mode,
+    viewer: &AvatarState,
+    other: &AvatarState,
+    veiled: bool,
+) -> bool {
+    if !hostile(mode, viewer, other) {
+        return false;
+    }
+    let lurking = costume(world.kind, mode, other.role, other.id) == Costume::Crocodile
+        && world.in_water(other.body.pos, other.body.y)
+        && viewer.body.pos.distance(other.body.pos) > LURK_SEEN;
+    veiled || lurking
+}
+
+/// The most bots a lobby may seat on `scene`: a big world takes
+/// `MAX_BIG_BOTS`.
+pub fn max_bots(scene: Option<SceneKind>) -> u8 {
+    match scene {
+        Some(SceneKind::River) => MAX_BIG_BOTS,
+        _ => MAX_BOTS,
+    }
+}
+
+/// How many seekers a classic round of `players` on `kind` starts with:
+/// one, or on a big world one for every `PLAYERS_PER_SEEKER`.
+pub fn seekers(kind: SceneKind, players: usize) -> usize {
+    match kind {
+        SceneKind::River => (players / PLAYERS_PER_SEEKER).max(1),
+        _ => 1,
+    }
+}
+
+pub const PLAYERS_PER_SEEKER: usize = 6;
 
 /// Whether one dressed as `costume` can hold `weapon`.
 pub fn wields(costume: Costume, weapon: Weapon) -> bool {
@@ -714,6 +771,7 @@ mod tests {
                 seek,
                 Role::Hider,
                 status,
+                Costume::Person,
                 Some(v),
                 Tuning::default(),
             )
@@ -734,6 +792,7 @@ mod tests {
                 seek,
                 Role::Seeker,
                 Status::Active,
+                Costume::Person,
                 None,
                 Tuning::default()
             ),
@@ -754,6 +813,7 @@ mod tests {
                 seek,
                 Role::Hider,
                 Status::Active,
+                Costume::Person,
                 Some(v),
                 Tuning::default(),
             )
@@ -789,8 +849,18 @@ mod tests {
         }
 
         let seek = Phase::Seeking { until: Tick(9) };
-        let stride =
-            |role, t| mobility(Mode::Classic, seek, role, Status::Active, None, t).map(|s| s.speed);
+        let stride = |role, t| {
+            mobility(
+                Mode::Classic,
+                seek,
+                role,
+                Status::Active,
+                Costume::Person,
+                None,
+                t,
+            )
+            .map(|s| s.speed)
+        };
         assert_eq!(stride(Role::Seeker, seekers), Some(seekers.seeker_speed));
         assert_eq!(stride(Role::Hider, seekers), Some(HIDER_SPEED));
 

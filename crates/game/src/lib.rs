@@ -41,5 +41,5 @@ pub use rules::{Vitals, Zone};
 pub use weapon::{Arms, Spec, Weapon};
 pub use wire::{Frame, WireError};
 pub use world::{
-    Dish, Flask, Food, Material, Pad, Potion, Prop, Rack, Shape, Solid, Spring, World,
+    Dish, Flask, Food, MAX_WATER, Material, Pad, Potion, Prop, Rack, Shape, Solid, Spring, World,
 };

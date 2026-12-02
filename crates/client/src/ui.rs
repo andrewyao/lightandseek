@@ -2,11 +2,11 @@
 //! screen, the camera mode, the HUD, and the lobby rules.
 
 use game::rules::{
-    BALANCE_STEP, DOWN_SECS, HUNGRY, MAX_BALANCE, MAX_BOTS, MAX_HUMANS, TICK_HZ, within_reach,
+    BALANCE_STEP, DOWN_SECS, HUNGRY, MAX_BALANCE, MAX_HUMANS, TICK_HZ, max_bots, within_reach,
 };
 use game::{
     Arms, AvatarView, Beast, Cause, Control, Costume, Dish, Link, LobbyConfig, Member, Mode, Phase,
-    PlayerId, Potion, Refusal, Role, Status, ViewState, Weapon,
+    PlayerId, Potion, Refusal, Role, SceneKind, Status, ViewState, Weapon,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -138,6 +138,8 @@ pub fn dish_name(dish: Dish) -> &'static str {
         Dish::CandyApple => "candy apple",
         Dish::CornDog => "corn dog",
         Dish::Nuts => "nuts",
+        Dish::Banana => "banana",
+        Dish::Mango => "mango",
     }
 }
 
@@ -387,13 +389,22 @@ pub enum Count {
     Bots,
 }
 
+/// `config` set to `scene`, with no more bots than that scene seats.
+pub fn with_scene(config: LobbyConfig, scene: Option<SceneKind>) -> LobbyConfig {
+    LobbyConfig {
+        scene,
+        bots: config.bots.min(max_bots(scene)),
+        ..config
+    }
+}
+
 /// `config` with one more or one fewer of `count`, or `None` when the
-/// rules forbid it: 1 to `MAX_HUMANS` humans, 0 to `MAX_BOTS` bots, and at
-/// least 2 players in all.
+/// rules forbid it: 1 to `MAX_HUMANS` humans, 0 to the scene's
+/// `max_bots` bots, and at least 2 players in all.
 pub fn stepped(config: LobbyConfig, count: Count, up: bool) -> Option<LobbyConfig> {
     let (value, max) = match count {
         Count::Humans => (config.humans, MAX_HUMANS),
-        Count::Bots => (config.bots, MAX_BOTS),
+        Count::Bots => (config.bots, max_bots(config.scene)),
     };
     let value = if up {
         value.checked_add(1).filter(|v| *v <= max)?
@@ -485,6 +496,7 @@ pub fn roster_line(m: &Member, you: PlayerId, host: Option<PlayerId>) -> String 
 
 #[cfg(test)]
 mod tests {
+    use game::rules::{MAX_BIG_BOTS, MAX_BOTS};
     use game::{AvatarView, Body, Seat, Tick, Vec2};
 
     use super::*;
@@ -832,6 +844,20 @@ mod tests {
         assert_eq!(stepped(c(1, 1), Count::Bots, true), Some(c(1, 2)));
         assert_eq!(stepped(c(MAX_HUMANS, 0), Count::Humans, true), None);
         assert_eq!(stepped(c(1, MAX_BOTS), Count::Bots, true), None);
+        let river = |bots| LobbyConfig {
+            scene: Some(SceneKind::River),
+            ..c(1, bots)
+        };
+        assert_eq!(
+            stepped(river(MAX_BOTS), Count::Bots, true),
+            Some(river(MAX_BOTS + 1))
+        );
+        assert_eq!(stepped(river(MAX_BIG_BOTS), Count::Bots, true), None);
+        assert_eq!(
+            with_scene(river(MAX_BIG_BOTS), Some(SceneKind::Park)).bots,
+            MAX_BOTS
+        );
+        assert_eq!(with_scene(c(1, 5), Some(SceneKind::River)).bots, 5);
         assert_eq!(stepped(c(2, 0), Count::Bots, false), None);
     }
 

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use crate::geom::{Vec2, facing, yaw_toward};
 use crate::model::Body;
-use crate::model::{AvatarState, Input, Mode, Phase, PlayerId, Role, Status, Tick};
+use crate::model::{AvatarState, Costume, Input, Mode, Phase, PlayerId, Role, Status, Tick};
 use crate::physics::{GRAVITY, JUMP_APEX, RADIUS, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
@@ -500,7 +500,15 @@ impl Brain {
 fn aim(s: &Senses, yaw: f32) -> Option<f32> {
     let me = s.me;
     let arms = s.arms?;
-    mobility(s.mode, s.phase, me.role, me.status, None, s.tuning)?;
+    mobility(
+        s.mode,
+        s.phase,
+        me.role,
+        me.status,
+        Costume::Person,
+        None,
+        s.tuning,
+    )?;
     let hits = |yaw: f32, a: &AvatarState| {
         shot_hits(
             Body { yaw, ..me.body },

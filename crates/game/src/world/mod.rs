@@ -10,6 +10,7 @@ mod forest;
 mod kitchen;
 pub(crate) mod nav;
 mod park;
+mod river;
 
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +52,7 @@ pub const MAX_PROPS: usize = 8192;
 pub const MAX_SPAWNS: usize = 256;
 pub const MAX_PADS: usize = 64;
 pub const MAX_SPRINGS: usize = 64;
+pub const MAX_WATER: usize = 512;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shape {
@@ -153,10 +155,12 @@ pub enum Dish {
     CandyApple,
     CornDog,
     Nuts,
+    Banana,
+    Mango,
 }
 
 impl Dish {
-    pub const ALL: [Dish; 14] = [
+    pub const ALL: [Dish; 16] = [
         Dish::Berries,
         Dish::Apple,
         Dish::Mushroom,
@@ -171,6 +175,8 @@ impl Dish {
         Dish::CandyApple,
         Dish::CornDog,
         Dish::Nuts,
+        Dish::Banana,
+        Dish::Mango,
     ];
 
     /// What grows in a world of `kind`.
@@ -181,6 +187,7 @@ impl Dish {
             SceneKind::Kitchen => &[Dish::Crumb, Dish::Grape, Dish::Cheese, Dish::Cookie],
             SceneKind::Carnival => &[Dish::Popcorn, Dish::CandyApple, Dish::CornDog],
             SceneKind::Forest => &[Dish::Berries, Dish::Mushroom, Dish::Nuts],
+            SceneKind::River => &[Dish::Banana, Dish::Mango, Dish::Nuts],
         }
     }
 }
@@ -265,6 +272,9 @@ pub struct World {
     /// Where weapons lie, at most `MAX_RACKS`. Which are stocked is round
     /// state.
     pub racks: Vec<Rack>,
+    /// Open water at ground level, such as a river: walkers wade through
+    /// it slowly and may drink from it. At most `MAX_WATER`.
+    pub water: Vec<Footprint>,
 }
 
 impl World {
@@ -282,6 +292,7 @@ impl World {
             flasks: Vec::new(),
             ceiling: 10.0,
             racks: Vec::new(),
+            water: Vec::new(),
         }
     }
 
@@ -334,6 +345,8 @@ impl World {
             && self.food.len() <= MAX_FOOD
             && self.flasks.len() <= MAX_FLASKS
             && self.racks.len() <= MAX_RACKS
+            && self.water.len() <= MAX_WATER
+            && self.water.iter().all(footprint)
             && self
                 .solids
                 .iter()
@@ -356,6 +369,11 @@ impl World {
             && self.racks.iter().all(|r| near3(r.at))
     }
 
+    /// Whether feet at `p`, `y` up, stand in open water.
+    pub fn in_water(&self, p: Vec2, y: f32) -> bool {
+        y <= crate::physics::STEP_UP && self.water.iter().any(|w| w.distance(p) <= 0.0)
+    }
+
     /// Whether a level ray at height `y` from `a` reaches `b`. Solids no
     /// taller than `y` do not block.
     pub fn ray_clear(&self, a: Vec2, b: Vec2, y: f32) -> bool {
@@ -363,6 +381,17 @@ impl World {
             .is_none()
     }
 }
+
+/// How many spawns a world of `kind` has: room for its biggest room.
+pub fn spawns_for(kind: SceneKind) -> usize {
+    match kind {
+        SceneKind::River => BIG_SPAWNS,
+        _ => SPAWNS,
+    }
+}
+
+/// Spawns in a world big enough for `rules::MAX_BIG_BOTS` bots.
+pub const BIG_SPAWNS: usize = 48;
 
 fn square() -> Aabb2 {
     Aabb2::centered(Vec2::ZERO, Vec2::new(HALF_EXTENT, HALF_EXTENT))
@@ -380,8 +409,9 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             SceneKind::Kitchen => kitchen::build(&mut b),
             SceneKind::Carnival => carnival::build(&mut b),
             SceneKind::Forest => forest::build(&mut b),
+            SceneKind::River => river::build(&mut b),
         }
-        let (bounds, solids, props, pads) = (b.bounds, b.solids, b.props, b.pads);
+        let (bounds, solids, props, pads, water) = (b.bounds, b.solids, b.props, b.pads, b.water);
         let mut world = World {
             kind,
             bounds,
@@ -394,15 +424,16 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             flasks: Vec::new(),
             ceiling: 0.0,
             racks: Vec::new(),
+            water,
         };
         world.ceiling = ceiling(&world);
         let grid = NavGrid::new(&world);
         let connected = grid.connectivity();
-        world.spawns = grid.spawns(&mut rng, SPAWNS);
+        world.spawns = grid.spawns(&mut rng, spawns_for(kind));
         supplies(&mut world, &grid, &mut rng);
         let central = world.food.iter().take(CENTRAL_FOOD).count();
         if connected >= MIN_CONNECTED
-            && world.spawns.len() == SPAWNS
+            && world.spawns.len() == spawns_for(kind)
             && !world.springs.is_empty()
             && central == CENTRAL_FOOD
         {
@@ -533,6 +564,7 @@ struct Builder<'a> {
     keep_out: Vec<Aabb2>,
     /// `solids[..structure]` are walls. Furniture may sit flush against them.
     structure: usize,
+    water: Vec<Footprint>,
 }
 
 impl<'a> Builder<'a> {
@@ -545,6 +577,7 @@ impl<'a> Builder<'a> {
             pads: Vec::new(),
             keep_out: Vec::new(),
             structure: 0,
+            water: Vec::new(),
         }
     }
 
@@ -737,6 +770,11 @@ impl<'a> Builder<'a> {
 
 #[cfg(test)]
 mod tests {
+    /// `n` seeds of a small world, a tenth as many of the big one, which
+    /// takes far longer to build unoptimised.
+    fn seeds(kind: SceneKind, n: u64) -> u64 {
+        if spawns_for(kind) > SPAWNS { n / 10 } else { n }
+    }
     use super::*;
     use crate::physics::{RADIUS, blocks};
 
@@ -775,7 +813,7 @@ mod tests {
     fn every_kind_is_deterministic_connected_and_spawnable_across_200_seeds() {
         for kind in SceneKind::ALL {
             let mut worst_attempts = 0;
-            for seed in 0..200 {
+            for seed in 0..seeds(kind, 200) {
                 let (world, attempts) = generate_counted(kind, seed);
                 worst_attempts = worst_attempts.max(attempts);
                 assert!(
@@ -790,7 +828,7 @@ mod tests {
                     "{kind:?} seed {seed}: {}",
                     grid.connectivity()
                 );
-                assert_eq!(world.spawns.len(), SPAWNS);
+                assert_eq!(world.spawns.len(), spawns_for(kind));
                 for (i, s) in world.spawns.iter().enumerate() {
                     assert!(grid.in_largest(*s), "{kind:?} {seed} spawn {i} reachable");
                     assert!(
@@ -813,7 +851,7 @@ mod tests {
     #[test]
     fn spawns_are_spread_and_the_seekers_is_far_from_every_other() {
         for kind in SceneKind::ALL {
-            for seed in 0..100 {
+            for seed in 0..seeds(kind, 100) {
                 let s = World::generate(kind, seed).spawns;
                 for i in 0..s.len() {
                     for j in i + 1..s.len() {
@@ -829,7 +867,7 @@ mod tests {
     #[test]
     fn every_world_has_pads_that_reach_the_top_of_what_they_stand_by() {
         for kind in SceneKind::ALL {
-            for seed in 0..60 {
+            for seed in 0..seeds(kind, 60) {
                 let w = World::generate(kind, seed);
                 assert!(w.pads.len() >= 3, "{kind:?} {seed}: {} pads", w.pads.len());
                 for d in &w.pads {
@@ -866,10 +904,10 @@ mod tests {
 
     #[test]
     fn every_world_has_water_and_food_safe_from_the_final_zone() {
-        let safe = crate::rules::zone(&World::open(SceneKind::Park), 1.0);
         for kind in SceneKind::ALL {
-            for seed in 0..100 {
+            for seed in 0..seeds(kind, 100) {
                 let w = World::generate(kind, seed);
+                let safe = crate::rules::zone(&w, 1.0);
                 let grid = NavGrid::new(&w);
                 assert!(
                     (2..=3).contains(&w.springs.len()),
@@ -933,7 +971,7 @@ mod tests {
     fn every_world_racks_every_weapon_on_reachable_ground_away_from_food_and_flasks() {
         let mut orders = std::collections::BTreeSet::new();
         for kind in SceneKind::ALL {
-            for seed in 0..50 {
+            for seed in 0..seeds(kind, 50) {
                 let w = World::generate(kind, seed);
                 let grid = NavGrid::new(&w);
                 assert_eq!(w.racks.len(), MAX_RACKS, "{kind:?} {seed}");

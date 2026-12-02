@@ -372,6 +372,58 @@ fn scenery(off: &mut Offscreen, kind: SceneKind) -> Vec<u8> {
                 M::Stone,
             );
         }
+        SceneKind::River => {
+            // A palm, a stilt hut under thatch, a hull, a temple tier.
+            add(
+                S::Cylinder,
+                [3.0, 2.2, -1.0],
+                [0.4, 4.4, 0.4],
+                [124, 100, 70],
+                M::Wood,
+            );
+            add(
+                S::Cylinder,
+                [3.0, 4.6, -1.0],
+                [3.8, 0.4, 3.8],
+                [62, 136, 52],
+                M::Foliage,
+            );
+            for (x, z) in [(-7.5, -10.5), (-4.5, -10.5), (-7.5, -7.5), (-4.5, -7.5)] {
+                add(S::Box, [x, 0.8, z], [0.2, 1.6, 0.2], [96, 72, 50], M::Wood);
+            }
+            add(
+                S::Box,
+                [-6.0, 1.7, -9.0],
+                [3.2, 0.2, 3.2],
+                [128, 96, 64],
+                M::Wood,
+            );
+            add(
+                S::Box,
+                [-6.0, 3.6, -9.0],
+                [3.8, 1.0, 3.8],
+                [196, 164, 96],
+                M::Fabric,
+            );
+            add(
+                S::Box,
+                [1.5, 0.25, 2.5],
+                [3.8, 0.5, 1.5],
+                [104, 78, 54],
+                M::Wood,
+            );
+            add(
+                S::Box,
+                [7.0, 0.5, -9.0],
+                [6.0, 1.0, 6.0],
+                [150, 142, 116],
+                M::Stone,
+            );
+            world.water.push(game::Footprint::Circle {
+                center: game::Vec2::new(1.5, 2.5),
+                radius: 4.0,
+            });
+        }
     }
     world.pads.push(game::Pad {
         center: game::Vec2::new(1.2, 2.2),

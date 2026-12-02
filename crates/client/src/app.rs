@@ -361,16 +361,18 @@ fn scene_name(scene: Option<SceneKind>) -> &'static str {
         Some(SceneKind::Kitchen) => "Kitchen",
         Some(SceneKind::Carnival) => "Carnival",
         Some(SceneKind::Forest) => "Forest",
+        Some(SceneKind::River) => "River",
     }
 }
 
-const SCENES: [Option<SceneKind>; 6] = [
+const SCENES: [Option<SceneKind>; 7] = [
     None,
     Some(SceneKind::Park),
     Some(SceneKind::City),
     Some(SceneKind::Kitchen),
     Some(SceneKind::Carnival),
     Some(SceneKind::Forest),
+    Some(SceneKind::River),
 ];
 
 #[component]
@@ -431,7 +433,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                                     class:on=move || config.get().scene == s
                                     data-testid=format!("scene-{}", scene_name(s).to_lowercase())
                                     on:click=move |_| {
-                                        send.run(LobbyConfig { scene: s, ..config.get() })
+                                        send.run(ui::with_scene(config.get(), s))
                                     }
                                 >
                                     {scene_name(s)}

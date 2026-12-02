@@ -15,18 +15,18 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::bots::{Brain, Senses};
 use crate::geom::Vec2;
 use crate::model::{
-    AvatarState, Body, Cause, ConnId, Control, Input, Link, LobbyConfig, Member, Mode, Phase,
-    PlayerId, Projectile, Refusal, Role, SceneKind, Seat, Status, Tick,
+    AvatarState, Body, Cause, ConnId, Control, Costume, Input, Link, LobbyConfig, Member, Mode,
+    Phase, PlayerId, Projectile, Refusal, Role, SceneKind, Seat, Status, Tick,
 };
 use crate::physics::{self, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
     self as rules, Aim, COMBAT_HITS, COMBAT_RACK_REFILL_SECS, Closing, DANGER_SECS, DOWN_SECS,
     DRINK_SECS, Effect, FLASK_REFILL_SECS, FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS, Landing,
-    MAX_BOTS, MAX_FLASKS, MAX_FOOD, MAX_HUMANS, MAX_NAME, MAX_RACKS, RACK_REFILL_SECS,
-    RESPAWN_SECS, RESULTS_TICKS, TURN_SECS, Tuning, Vitals, WATER_SECS, Zone, can_catch, can_thaw,
-    closing_at, costume, eye, hostile, mobility, picks_up, reaches, rivals, secs, valid_balance,
-    wields, within_reach,
+    MAX_FLASKS, MAX_FOOD, MAX_HUMANS, MAX_NAME, MAX_RACKS, RACK_REFILL_SECS, RESPAWN_SECS,
+    RESULTS_TICKS, TURN_SECS, Tuning, Vitals, WATER_SECS, Zone, can_catch, can_thaw, closing_at,
+    costume, eye, hostile, mobility, picks_up, reaches, rivals, secs, valid_balance, wields,
+    within_reach,
 };
 use crate::weapon::Arms;
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
@@ -197,8 +197,8 @@ impl Avatar {
 impl Avatar {
     /// Whether `viewer` may see this one in `mode`: a veiled player is
     /// hidden from its rivals.
-    fn visible_to(&self, viewer: &AvatarState, mode: Mode) -> bool {
-        !hostile(mode, viewer, &self.state) || !self.vitals.veiled()
+    fn visible_to(&self, viewer: &AvatarState, mode: Mode, world: &World) -> bool {
+        !rules::unseen(world, mode, viewer, &self.state, self.vitals.veiled())
     }
 }
 
@@ -816,7 +816,7 @@ impl Room {
                         .avatars
                         .values()
                         .filter(|a| !blind || a.state.role == Role::Seeker)
-                        .filter(|a| mine.is_none_or(|m| a.visible_to(&m.state, r.mode)))
+                        .filter(|a| mine.is_none_or(|m| a.visible_to(&m.state, r.mode, &r.world)))
                         .map(|a| a.state)
                         .collect();
                     let ack = match mine.map(|a| &a.driver) {
@@ -1085,7 +1085,17 @@ impl Round {
         for by in firing {
             let tuning = self.tuning;
             let Some(shooter) = self.avatars.get_mut(&by).filter(|a| {
-                mobility(mode, phase, a.state.role, a.state.status, None, tuning).is_some()
+                let dress = Costume::Person;
+                mobility(
+                    mode,
+                    phase,
+                    a.state.role,
+                    a.state.status,
+                    dress,
+                    None,
+                    tuning,
+                )
+                .is_some()
             }) else {
                 continue;
             };
@@ -1254,11 +1264,12 @@ impl Round {
             let body = s.body;
             v.food = (v.food - per_tick(FOOD_SECS)).max(0.0);
             v.water = (v.water - per_tick(WATER_SECS)).max(0.0);
-            let wet = body.y <= STEP_UP
-                && world
-                    .springs
-                    .iter()
-                    .any(|w| w.center.distance(body.pos) < w.radius);
+            let wet = world.in_water(body.pos, body.y)
+                || body.y <= STEP_UP
+                    && world
+                        .springs
+                        .iter()
+                        .any(|w| w.center.distance(body.pos) < w.radius);
             if wet {
                 v.water = (v.water + per_tick(DRINK_SECS)).min(1.0);
             }
@@ -1356,7 +1367,7 @@ impl Round {
                     let me = a.state;
                     let seen: Vec<AvatarState> = everyone
                         .iter()
-                        .filter(|(o, veiled)| !veiled || !hostile(mode, &me, o))
+                        .filter(|(o, veiled)| !rules::unseen(&self.world, mode, &me, o, *veiled))
                         .map(|(o, _)| *o)
                         .collect();
                     let senses = Senses {
@@ -1388,6 +1399,7 @@ impl Round {
                 self.clock.phase(),
                 s.role,
                 s.status,
+                costume(self.world.kind, mode, s.role, s.id),
                 vitals,
                 self.tuning,
             ) {
@@ -1447,12 +1459,18 @@ fn seat(mode: Mode, ids: &[PlayerId], world: &World, rng: &mut Rng) -> Vec<(Play
                 .collect()
         }
         Mode::Classic | Mode::Freeze | Mode::Zombie => {
-            let seeker = ids[rng.below(ids.len())];
-            std::iter::once(seeker)
-                .chain(ids.iter().copied().filter(|&id| id != seeker))
+            // One seeker drawn first; a big world draws more from the rest.
+            let mut rest: Vec<PlayerId> = ids.to_vec();
+            let mut hunt = vec![rest.remove(rng.below(rest.len()))];
+            while hunt.len() < rules::seekers(world.kind, ids.len()) && rest.len() > 1 {
+                hunt.push(rest.remove(rng.below(rest.len())));
+            }
+            let seekers = hunt.len();
+            hunt.into_iter()
+                .chain(rest)
                 .enumerate()
                 .map(|(i, id)| {
-                    let role = if id == seeker {
+                    let role = if i < seekers {
                         Role::Seeker
                     } else {
                         Role::Hider
@@ -1475,7 +1493,7 @@ fn all_ripe(n: usize) -> u64 {
 
 fn valid(c: &LobbyConfig) -> bool {
     (1..=MAX_HUMANS).contains(&c.humans)
-        && c.bots <= MAX_BOTS
+        && c.bots <= rules::max_bots(c.scene)
         && c.hide_secs >= 1
         && c.seek_secs >= 1
         && valid_balance(c.balance)

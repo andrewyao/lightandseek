@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
+use crate::geom::Footprint;
 use crate::model::Projectile;
 use crate::model::{Beast, Costume};
+use crate::physics::{self, Stride};
 use crate::rules::{
     DOWN_SECS, FLASK_REFILL_SECS, HUNGRY_PACE, RACK_REFILL_SECS, STARVING_PACE, TURN_SECS,
     shot_hits,
@@ -1221,10 +1223,10 @@ fn a_veiled_seeker_is_left_out_of_the_hiders_snapshots_and_senses() {
         ..veiled.state
     };
     assert!(
-        !veiled.visible_to(&viewer(Role::Hider), Mode::Classic),
+        !veiled.visible_to(&viewer(Role::Hider), Mode::Classic, &r.world),
         "nor can hider bots"
     );
-    assert!(veiled.visible_to(&viewer(Role::Seeker), Mode::Classic));
+    assert!(veiled.visible_to(&viewer(Role::Seeker), Mode::Classic, &r.world));
     net.ticks(secs(Potion::Veil.secs()));
     assert!(sees(&mut net, a, seeker), "until it wears off");
 }
@@ -2242,6 +2244,7 @@ fn a_war_splits_the_room_into_two_sides_at_opposite_ends() {
             phase,
             seeker.role,
             seeker.status,
+            Costume::Person,
             None,
             Tuning::default()
         )
@@ -2393,4 +2396,146 @@ fn costumes_follow_the_scene_mode_and_side() {
     }
     assert!(wields(Costume::Warrior, Weapon::Daggers) && !wields(Costume::Warrior, Weapon::Rifle));
     assert!(!wields(Costume::Crocodile, Weapon::Daggers));
+}
+
+/// A room of one idle human and 32 bots on the river, started.
+fn big_river(seed: u64) -> Net {
+    let mut net = Net::new(seed);
+    net.join(1, None);
+    net.configure(
+        1,
+        LobbyConfig {
+            scene: Some(SceneKind::River),
+            seed: Some(seed),
+            hide_secs: 10,
+            seek_secs: 120,
+            ..config(1, rules::MAX_BIG_BOTS)
+        },
+    );
+    net.send(1, &ClientMsg::Start);
+    net
+}
+
+#[test]
+fn thirty_two_bots_play_a_river_round_against_several_crocodiles_and_warriors() {
+    let mut refused = Net::new(1);
+    refused.join(1, None);
+    let park = LobbyConfig {
+        scene: Some(SceneKind::Park),
+        ..config(1, rules::MAX_BIG_BOTS)
+    };
+    refused.send(1, &ClientMsg::Configure(park));
+    assert!(
+        !refusals(&refused.take(1)).is_empty(),
+        "a small world seats fewer"
+    );
+
+    let mut net = big_river(2);
+    net.tick();
+    let avatars = net.room.avatars();
+    assert_eq!(avatars.len(), 33);
+    let seekers: Vec<&AvatarState> = avatars.iter().filter(|a| a.role == Role::Seeker).collect();
+    assert_eq!(seekers.len(), 33 / rules::PLAYERS_PER_SEEKER);
+    let dress: Vec<Costume> = seekers
+        .iter()
+        .map(|a| costume(SceneKind::River, Mode::Classic, a.role, a.id))
+        .collect();
+    assert!(dress.contains(&Costume::Crocodile) && dress.contains(&Costume::Warrior));
+    net.tick_until(20 * 140, |p| matches!(p, Phase::Results { .. }));
+}
+
+#[test]
+fn a_walker_wades_slowly_a_crocodile_swims_fast_and_the_river_quenches() {
+    let mut net = big_river(4);
+    net.tick_until(20 * 12, |p| matches!(p, Phase::Seeking { .. }));
+    let water = round(&mut net).world.water.clone();
+    let Some(&Footprint::Circle { center, .. }) = water.get(water.len() / 2) else {
+        panic!("a river");
+    };
+    let world = round(&mut net).world.clone();
+    let ahead = Input {
+        mv: Vec2::new(1.0, 0.0),
+        ..Input::default()
+    };
+    let moved = |stride: Stride, at: Vec2| {
+        let body = Body {
+            pos: at,
+            ..Body::default()
+        };
+        physics::step(body, &ahead, stride, &world).pos.distance(at)
+    };
+    let dress = |c| {
+        mobility(
+            Mode::Classic,
+            Phase::Seeking { until: Tick(9_999) },
+            Role::Seeker,
+            Status::Active,
+            c,
+            None,
+            Tuning::default(),
+        )
+        .expect("free")
+    };
+    let walker = dress(Costume::Warrior);
+    let croc = dress(Costume::Crocodile);
+    let dry = (-30..30)
+        .map(|x| Vec2::new(x as f32, 30.0))
+        .find(|&p| {
+            !world.in_water(p, 0.0) && world.solids.iter().all(|s| s.shape.distance(p) > 2.0)
+        })
+        .expect("dry open ground");
+    assert!((moved(walker, center) - moved(walker, dry) * physics::WADE).abs() < 1e-3);
+    assert!(
+        moved(croc, center) > moved(walker, dry),
+        "a crocodile outswims a runner"
+    );
+    assert!(moved(croc, dry) < moved(walker, dry), "and lumbers on land");
+
+    let hider = net
+        .room
+        .avatars()
+        .iter()
+        .find(|a| a.role == Role::Hider && a.id != PlayerId(1))
+        .expect("a hider")
+        .id;
+    put(&mut net, hider, center);
+    hider_mut(&mut net, hider).vitals.water = 0.2;
+    net.ticks(secs(2));
+    assert!(
+        hider_mut(&mut net, hider).vitals.water > 0.2,
+        "drinks from the river"
+    );
+}
+
+#[test]
+fn a_crocodile_in_the_water_is_hidden_from_rivals_until_they_come_close() {
+    let mut world = World::open(SceneKind::River);
+    world.water.push(Footprint::Circle {
+        center: Vec2::ZERO,
+        radius: 5.0,
+    });
+    let state = |id: u32, role, pos| AvatarState {
+        id: PlayerId(id),
+        role,
+        body: Body {
+            pos,
+            ..Body::default()
+        },
+        status: Status::Active,
+        armed: None,
+    };
+    // Even ids are crocodiles.
+    let croc = state(2, Role::Seeker, Vec2::ZERO);
+    let warrior = state(3, Role::Seeker, Vec2::ZERO);
+    let far = state(5, Role::Hider, Vec2::new(10.0, 0.0));
+    let near = state(7, Role::Hider, Vec2::new(3.0, 0.0));
+    let seen = |viewer: &AvatarState, other: &AvatarState| {
+        !rules::unseen(&world, Mode::Classic, viewer, other, false)
+    };
+    assert!(!seen(&far, &croc), "lurking");
+    assert!(seen(&near, &croc), "too close to hide");
+    assert!(seen(&far, &warrior), "a warrior cannot lurk");
+    assert!(seen(&warrior, &croc), "nor hide from its own side");
+    let ashore = state(2, Role::Seeker, Vec2::new(8.0, 0.0));
+    assert!(seen(&far, &ashore), "out of the water it shows");
 }

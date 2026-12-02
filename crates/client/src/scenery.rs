@@ -9,7 +9,7 @@ use std::f32::consts::TAU;
 
 use engine::{Instance, Material, Shape};
 use game::{Prop, SceneKind};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 
 /// Seeded jitter: the same prop dresses the same way every frame and on
 /// every client.
@@ -104,19 +104,30 @@ pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>) {
     let mut dice = Dice::at(c);
     let d = &mut dice;
     match (p.shape, p.material, kind) {
+        (game::Shape::Cylinder, M::Foliage, SceneKind::River) if base > 2.0 && size.y < 0.6 => {
+            fronds(c, size, color, d, out)
+        }
         (game::Shape::Cylinder, M::Foliage, _) if base > 0.5 && size.y > 1.5 * size.x => {
             pine(c, size, color, d, out)
         }
         (game::Shape::Cylinder, M::Foliage, _) if base > 0.5 => crown(c, size, color, d, out),
         (game::Shape::Cylinder, M::Foliage, _) => bush(c, size, color, d, out),
         (game::Shape::Box, M::Foliage, _) => hedge(c, size, color, d, out),
-        (game::Shape::Cylinder, M::Wood, SceneKind::Park | SceneKind::Forest)
-            if size.x < 1.0 && base < 0.1 =>
-        {
-            trunk(c, size, d, out)
+        (
+            game::Shape::Cylinder,
+            M::Wood,
+            SceneKind::Park | SceneKind::Forest | SceneKind::River,
+        ) if size.x < 1.5 && base < 0.1 => trunk(c, size, d, out),
+        (game::Shape::Box, M::Wood, SceneKind::River) if size.y < HULL_HIGH && base < 0.1 => {
+            hull(c, size, color, out)
         }
-        (game::Shape::Box, M::Wood, SceneKind::Forest) if size.y < 1.0 && base < 0.1 => {
+        (game::Shape::Box, M::Wood, SceneKind::Forest | SceneKind::River)
+            if size.y < 1.0 && base < 0.1 =>
+        {
             log(c, size, d, out)
+        }
+        (game::Shape::Box, M::Fabric, SceneKind::River) if base > 1.0 => {
+            thatch(c, size, color, out)
         }
         (game::Shape::Cylinder, M::Stone, _) if size.x > PEAK_WIDE => peak(c, size, color, d, out),
         (game::Shape::Cylinder, M::Stone, _) => boulder(c, size, color, d, out),
@@ -400,7 +411,7 @@ fn pool(
                 ));
             }
         }
-        SceneKind::Park | SceneKind::Forest => {
+        SceneKind::Park | SceneKind::Forest | SceneKind::River => {
             out.push(shape(
                 Shape::Cylinder,
                 Vec3::new(c.x, 0.008, c.z),
@@ -593,6 +604,149 @@ fn pine(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instan
         ));
     }
 }
+
+/// A palm's crown: drooping fronds fanned around a dark heart under the
+/// drum `size` across centred on `c`.
+fn fronds(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
+    const FRONDS: usize = 9;
+    let reach = size.x / 2.0;
+    let heart = Vec3::new(c.x, c.y - size.y / 2.0, c.z);
+    out.push(shape(
+        Shape::Sphere,
+        heart,
+        Vec3::splat(0.45),
+        0.0,
+        scale(BARK, 0.8),
+        Material::Wood,
+    ));
+    let turn = d.range(0.0, TAU);
+    for i in 0..FRONDS {
+        let a = turn + i as f32 / FRONDS as f32 * TAU;
+        let out_dir = Vec3::new(a.sin(), 0.0, a.cos());
+        let tip = heart + out_dir * reach * d.range(0.85, 1.05) - Vec3::Y * d.range(0.5, 0.9);
+        let mid = heart + out_dir * reach * 0.5 + Vec3::Y * 0.15;
+        let tone = scale(color, d.range(0.85, 1.12));
+        out.push(along(
+            Shape::Blob,
+            heart,
+            mid,
+            0.34,
+            tone,
+            Material::Foliage,
+        ));
+        out.push(along(Shape::Blob, mid, tip, 0.3, tone, Material::Foliage));
+    }
+}
+
+/// Height under which a river boat's hull, not a log, is drawn.
+const HULL_HIGH: f32 = 0.55;
+
+/// A wrecked boat's hull, low in the water: planked sides, a pointed bow,
+/// a bench across.
+fn hull(c: Vec3, size: Vec3, color: [f32; 3], out: &mut Vec<Instance>) {
+    let long_x = size.x >= size.z;
+    let (length, beam) = if long_x {
+        (size.x, size.z)
+    } else {
+        (size.z, size.x)
+    };
+    let yaw = if long_x {
+        std::f32::consts::FRAC_PI_2
+    } else {
+        0.0
+    };
+    let axis = if long_x { Vec3::X } else { Vec3::Z };
+    let side = if long_x { Vec3::Z } else { Vec3::X };
+    let floor = c.y - size.y / 2.0;
+    let dark = scale(color, 0.7);
+    // The keel under the waterline, then each side and the bow.
+    out.push(shape(
+        Shape::Box,
+        Vec3::new(c.x, floor + 0.08, c.z),
+        Vec3::new(beam * 0.8, 0.16, length * 0.8),
+        yaw,
+        dark,
+        Material::Wood,
+    ));
+    for s in [-1.0, 1.0] {
+        out.push(shape(
+            Shape::Box,
+            Vec3::new(c.x, c.y, c.z) + side * (s * (beam / 2.0 - 0.06)),
+            Vec3::new(0.12, size.y, length * 0.8),
+            yaw,
+            color,
+            Material::Wood,
+        ));
+    }
+    for s in [-1.0, 1.0] {
+        out.push(along(
+            Shape::Prism,
+            Vec3::new(c.x, floor, c.z) + axis * (s * length * 0.4),
+            Vec3::new(c.x, floor, c.z) + axis * (s * length / 2.0),
+            beam * 0.8,
+            color,
+            Material::Wood,
+        ));
+    }
+    out.push(shape(
+        Shape::Box,
+        Vec3::new(c.x, c.y + size.y * 0.3, c.z),
+        Vec3::new(beam * 0.9, 0.08, 0.3),
+        yaw,
+        dark,
+        Material::Wood,
+    ));
+}
+
+/// A thatched roof over a stilt hut: a steep ridge of straw, a shaggy
+/// fringe at the eaves.
+fn thatch(c: Vec3, size: Vec3, color: [f32; 3], out: &mut Vec<Instance>) {
+    out.push(shape(Shape::Prism, c, size, 0.0, color, Material::Fabric));
+    out.push(shape(
+        Shape::Box,
+        Vec3::new(c.x, c.y - size.y / 2.0 - 0.06, c.z),
+        Vec3::new(size.x + 0.1, 0.12, size.z + 0.1),
+        0.0,
+        scale(color, 0.78),
+        Material::Fabric,
+    ));
+}
+
+/// Open water at ground level: each circle a muddy bank under a water
+/// surface, rippling in the shader.
+pub fn river(water: &[game::Footprint], out: &mut Vec<Instance>) {
+    for w in water.iter().take(game::MAX_WATER) {
+        let (center, half) = match *w {
+            game::Footprint::Circle { center, radius } => (center, Vec2::new(radius, radius)),
+            game::Footprint::Aabb(a) => (
+                a.center(),
+                Vec2::new(a.max.x - a.min.x, a.max.y - a.min.y) / 2.0,
+            ),
+        };
+        let shape_of = match w {
+            game::Footprint::Circle { .. } => Shape::Cylinder,
+            game::Footprint::Aabb(_) => Shape::Box,
+        };
+        out.push(shape(
+            shape_of,
+            Vec3::new(center.x, 0.006, center.y),
+            Vec3::new(half.x * 2.0 + 1.2, 0.012, half.y * 2.0 + 1.2),
+            0.0,
+            MUD,
+            Material::Stone,
+        ));
+        out.push(shape(
+            shape_of,
+            Vec3::new(center.x, 0.03, center.y),
+            Vec3::new(half.x * 2.0, 0.02, half.y * 2.0),
+            0.0,
+            RIVER,
+            Material::Water,
+        ));
+    }
+}
+
+const RIVER: [f32; 3] = [0.3, 0.38, 0.26];
 
 /// A fallen trunk along the long side of `size`, its cut ends paler,
 /// moss along its back.

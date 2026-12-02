@@ -787,6 +787,72 @@ pub fn dish(d: Dish) -> Vec<Instance> {
             ));
             parts
         }
+        Dish::Banana => {
+            // A hand of four bananas curving up from a shared stem, on a
+            // torn leaf.
+            let peel = [0.95, 0.82, 0.22];
+            let tip = [0.32, 0.26, 0.12];
+            let mut parts = vec![leafy(spun(
+                Blob,
+                [0.0, 0.01, 0.0],
+                [0.44, 0.02, 0.2],
+                0.2,
+                LEAF,
+            ))];
+            let stem = Vec3::new(-0.12, 0.06, 0.0);
+            for (i, z) in [-0.06, -0.02, 0.02, 0.06].into_iter().enumerate() {
+                let lift = 0.02 * (i % 2) as f32;
+                let mid = Vec3::new(0.02, 0.05 + lift, z * 1.2);
+                let end = Vec3::new(0.15, 0.1 + lift, z * 1.5);
+                parts.push(crate::scenery::along(
+                    Capsule,
+                    stem,
+                    mid,
+                    0.06,
+                    peel,
+                    Material::Plain,
+                ));
+                parts.push(crate::scenery::along(
+                    Capsule,
+                    mid,
+                    end,
+                    0.055,
+                    peel,
+                    Material::Plain,
+                ));
+                parts.push(at(Sphere, end.to_array(), [0.025; 3], tip));
+            }
+            parts.push(at(
+                Cylinder,
+                stem.to_array(),
+                [0.05, 0.06, 0.05],
+                [0.42, 0.4, 0.18],
+            ));
+            parts
+        }
+        Dish::Mango => vec![
+            leafy(spun(Blob, [0.0, 0.01, 0.0], [0.34, 0.02, 0.18], 0.9, LEAF)),
+            // Kidney-shaped, green at the stem and blushing red to gold.
+            at(
+                Sphere,
+                [0.0, 0.1, 0.0],
+                [0.26, 0.2, 0.19],
+                [0.92, 0.62, 0.14],
+            ),
+            at(
+                Sphere,
+                [0.03, 0.11, 0.01],
+                [0.2, 0.17, 0.17],
+                [0.86, 0.3, 0.14],
+            ),
+            at(
+                Sphere,
+                [-0.06, 0.13, -0.01],
+                [0.13, 0.12, 0.13],
+                [0.45, 0.6, 0.18],
+            ),
+            at(Cylinder, [-0.1, 0.2, 0.0], [0.02, 0.05, 0.02], STALK),
+        ],
     }
 }
 
