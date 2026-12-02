@@ -69,9 +69,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("wrote {}", path.display());
         }
     }
-    let path = dir.join("scene-dishes.png");
-    write_png(&path, SIZE, &dishes(&mut off))?;
-    println!("wrote {}", path.display());
+    for kind in SceneKind::ALL {
+        let path = dir.join(format!("scene-scenery-{kind:?}.png").to_lowercase());
+        write_png(&path, SIZE, &scenery(&mut off, kind))?;
+        println!("wrote {}", path.display());
+    }
+    for (name, target, distance) in [
+        ("dishes", Vec3::new(0.0, 0.2, 0.0), 8.5),
+        ("dishes-left", Vec3::new(-2.4, 0.1, 0.3), 3.2),
+        ("dishes-right", Vec3::new(1.9, 0.1, 0.3), 3.2),
+        ("racks", Vec3::new(0.0, 0.0, 2.6), 4.0),
+    ] {
+        let path = dir.join(format!("scene-{name}.png"));
+        write_png(&path, SIZE, &dishes(&mut off, target, distance))?;
+        println!("wrote {}", path.display());
+    }
     for (name, yaw) in [("side", 1.9), ("front", 0.6)] {
         let path = dir.join(format!("scene-archers-{name}.png"));
         write_png(&path, SIZE, &archers(&mut off, yaw))?;
@@ -131,9 +143,114 @@ fn archers(off: &mut Offscreen, yaw: f32) -> Vec<u8> {
     off.render(&cam.view(off.aspect()), &scene.draw())
 }
 
+/// Up close in an open world of `kind`, with a hider for scale: a spring
+/// and a jump pad, and in the park a tree, a bush, a hedge, and a pond,
+/// in the city a building with a wall beside it.
+fn scenery(off: &mut Offscreen, kind: SceneKind) -> Vec<u8> {
+    use game::{Material as M, Shape as S};
+    let mut world = World::open(kind);
+    let mut add = |shape, center: [f32; 3], size: [f32; 3], color, material| {
+        world.props.push(game::Prop {
+            shape,
+            center: game::Vec3::new(center[0], center[1], center[2]),
+            size: game::Vec3::new(size[0], size[1], size[2]),
+            color,
+            material,
+        });
+    };
+    add(
+        S::Cylinder,
+        [-1.5, 0.02, 0.5],
+        [2.0, 0.04, 2.0],
+        [70, 150, 210],
+        M::Water,
+    );
+    match kind {
+        SceneKind::Park => {
+            add(
+                S::Cylinder,
+                [2.0, 0.9, -1.0],
+                [0.6, 1.8, 0.6],
+                [110, 78, 52],
+                M::Wood,
+            );
+            add(
+                S::Cylinder,
+                [2.0, 2.6, -1.0],
+                [3.2, 1.6, 3.2],
+                [58, 128, 60],
+                M::Foliage,
+            );
+            add(
+                S::Cylinder,
+                [0.6, 0.55, 1.8],
+                [1.6, 1.1, 1.6],
+                [88, 140, 64],
+                M::Foliage,
+            );
+            add(
+                S::Box,
+                [-1.0, 0.7, -3.0],
+                [6.0, 1.4, 1.2],
+                [52, 104, 52],
+                M::Foliage,
+            );
+            add(
+                S::Cylinder,
+                [-5.0, 0.025, 1.0],
+                [5.0, 0.05, 5.0],
+                [70, 130, 190],
+                M::Water,
+            );
+        }
+        SceneKind::City => {
+            add(
+                S::Box,
+                [1.5, 3.5, -6.0],
+                [6.0, 7.0, 4.0],
+                [150, 140, 132],
+                M::Brick,
+            );
+            add(
+                S::Box,
+                [-4.0, 1.5, -4.0],
+                [4.0, 3.0, 0.5],
+                [120, 120, 124],
+                M::Concrete,
+            );
+        }
+        SceneKind::Kitchen => {}
+    }
+    world.pads.push(game::Pad {
+        center: game::Vec2::new(1.2, 2.2),
+        radius: 0.7,
+        y: 0.0,
+        boost: 10.0,
+    });
+    let hider = AvatarView {
+        id: PlayerId(2),
+        body: Body {
+            pos: game::Vec2::new(0.0, 0.6),
+            yaw: 2.5,
+            ..Body::default()
+        },
+        role: Role::Hider,
+        status: Status::Active,
+        control: Control::Human,
+        armed: Some(Weapon::Rifle),
+    };
+    let scene = draw::scene(&world, &[hider], None, &Gaits::default());
+    let mut cam = OrbitCamera::new(Vec3::new(-0.5, 0.8, 0.0));
+    cam.yaw = 0.35;
+    cam.pitch = 0.32;
+    cam.distance = if kind == SceneKind::City { 15.0 } else { 9.0 };
+    off.render(&cam.view(off.aspect()), &scene.draw())
+}
+
 /// Every dish in a row on open ground, the potions and a rack of each
-/// weapon behind, and a hider standing at one end.
-fn dishes(off: &mut Offscreen) -> Vec<u8> {
+/// weapon behind, and a hider standing at one end, seen from `distance`
+/// away looking down at `target`.
+fn dishes(off: &mut Offscreen, target: Vec3, distance: f32) -> Vec<u8> {
     let all = [
         Dish::Berries,
         Dish::Apple,
@@ -185,9 +302,9 @@ fn dishes(off: &mut Offscreen) -> Vec<u8> {
         .collect();
     let scene = draw::scene(&world, &[hider], None, &Gaits::default())
         .with_supplies(None, &food, &flasks, &racks);
-    let mut cam = OrbitCamera::new(Vec3::new(0.0, 0.2, 0.0));
+    let mut cam = OrbitCamera::new(target);
     cam.pitch = 0.5;
-    cam.distance = 8.5;
+    cam.distance = distance;
     off.render(&cam.view(off.aspect()), &scene.draw())
 }
 

@@ -89,6 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             figures: &figures,
             wedges: &wedges,
             env: Environment::default(),
+            seconds: 0.0,
         },
     );
     write_png(&out, SIZE, &rgba)?;
@@ -132,6 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             figures: &lineup,
             wedges: &[],
             env: Environment::default(),
+            seconds: 0.0,
         },
     );
     let poses_out = out.with_file_name(format!(

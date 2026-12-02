@@ -236,6 +236,7 @@ impl Play {
                 figures: &[],
                 wedges: &[],
                 env: engine::Environment::default(),
+                seconds: 0.0,
             };
             gpu.draw(&cam.view(aspect), &empty);
             return;

@@ -6,6 +6,8 @@ struct Globals {
     view_proj: mat4x4<f32>,
     // World to the shadow map's clip space.
     sun_view_proj: mat4x4<f32>,
+    // Clip space back to the world, for the sky's view rays.
+    inv_view_proj: mat4x4<f32>,
     eye: vec4<f32>,
     // Unit vector toward the sun.
     sun: vec4<f32>,
@@ -13,6 +15,8 @@ struct Globals {
     ground: vec4<f32>,
     // Fog start, fog end, 1 when the target needs sRGB encoding here.
     fog: vec4<f32>,
+    // Seconds, for water that moves.
+    clock: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -31,7 +35,12 @@ struct Skeleton {
 @group(2) @binding(1) var albedo: texture_2d<f32>;
 @group(2) @binding(2) var albedo_sampler: sampler;
 
-const SUN_COLOR: vec3<f32> = vec3<f32>(1.0, 0.95, 0.86);
+const SUN_COLOR: vec3<f32> = vec3<f32>(1.0, 0.94, 0.84);
+// Sunlight and skylight before tone mapping: a sunlit white surface lands
+// near white, and shade keeps the sky's blue.
+const SUN_POWER: f32 = 1.8;
+const SKY_POWER: f32 = 1.0;
+const EXPOSURE: f32 = 0.8;
 const GROUND_HALF: f32 = 400.0;
 const WEDGE_LIFT: f32 = 0.02;
 // One shadow texel: SHADOW_HALF and SHADOW_RES in render.rs make the map
@@ -201,6 +210,8 @@ const FABRIC: u32 = 9u;
 const METAL: u32 = 10u;
 const WATER: u32 = 11u;
 const GLOW: u32 = 12u;
+const BARK: u32 = 13u;
+const STONE: u32 = 14u;
 // How much brighter than its colour a glowing surface shines, and how much
 // of the usual fog it takes.
 const GLOW_GAIN: f32 = 2.2;
@@ -287,15 +298,23 @@ fn pattern(id: u32, c: vec3<f32>, uv: vec2<f32>, fw: f32) -> vec4<f32> {
         }
         case GRASS: {
             let patches = fbm(uv * 0.25);
-            let blades = noise(uv * vec2<f32>(45.0, 38.0));
-            let dry = smoothstep(0.55, 0.8, fbm(uv * 0.12 + 5.0)) * 0.5;
-            let green = c * (0.75 + 0.4 * patches) * (0.85 + 0.3 * blades);
-            return vec4<f32>(mix(green, c * vec3<f32>(1.5, 1.25, 0.55), dry), blades);
+            let tufts = fbm(uv * 2.5 + 3.0);
+            let blades = noise(uv * vec2<f32>(60.0, 48.0));
+            let dry = smoothstep(0.55, 0.8, fbm(uv * 0.12 + 5.0)) * 0.55;
+            let clover = smoothstep(0.7, 0.85, fbm(uv * 0.9 + 11.0)) * 0.3;
+            var green = c * (0.72 + 0.45 * patches) * (0.8 + 0.25 * tufts) * (0.82 + 0.3 * blades);
+            green = mix(green, c * vec3<f32>(0.75, 1.0, 0.85), clover);
+            return vec4<f32>(mix(green, c * vec3<f32>(1.5, 1.25, 0.55), dry), blades * 0.6 + tufts * 0.4);
         }
         case FOLIAGE: {
-            let clump = fbm(uv * 4.0);
-            let leaf = noise(uv * 18.0);
-            return vec4<f32>(c * (0.55 + 0.55 * clump) * (0.9 + 0.2 * leaf), clump * 0.7 + leaf * 0.3);
+            // Clusters of leaves with dark gaps between, the tips catching
+            // a warmer, yellower green.
+            let clump = fbm(uv * 3.2);
+            let leaf = noise(uv * 26.0);
+            let gap = smoothstep(0.25, 0.5, clump);
+            let tip = smoothstep(0.65, 0.9, leaf * 0.6 + clump * 0.5);
+            let green = c * (0.35 + 0.8 * gap) * (0.82 + 0.3 * leaf);
+            return vec4<f32>(mix(green, c * vec3<f32>(1.35, 1.3, 0.6), tip * 0.45), gap * 0.6 + leaf * 0.4);
         }
         case FABRIC: {
             let weave = abs(sin(uv.x * 160.0)) * abs(sin(uv.y * 160.0));
@@ -312,6 +331,22 @@ fn pattern(id: u32, c: vec3<f32>, uv: vec2<f32>, fw: f32) -> vec4<f32> {
             let ripple = fbm(uv * vec2<f32>(1.6, 2.4));
             return vec4<f32>(c * (0.85 + 0.25 * ripple), ripple);
         }
+        case BARK: {
+            // Long fissures running up the trunk, and lichen in patches.
+            let ridge = noise(vec2<f32>(uv.x * 16.0, uv.y * 1.6));
+            let fissure = smoothstep(0.3, 0.62, ridge);
+            let flake = noise(uv * vec2<f32>(7.0, 18.0));
+            let lichen = smoothstep(0.62, 0.8, fbm(uv * 1.3 + 9.0)) * 0.5;
+            let wood = c * mix(0.35, 1.08, fissure) * (0.82 + 0.3 * flake);
+            return vec4<f32>(mix(wood, vec3<f32>(0.32, 0.38, 0.22), lichen), fissure * 0.8 + flake * 0.2);
+        }
+        case STONE: {
+            let mass = fbm(uv * 2.2);
+            let speck = noise(uv * 45.0);
+            let vein = 1.0 - smoothstep(0.0, 0.06, abs(noise(uv * 3.1 + 4.0) - 0.5));
+            let rock = c * (0.68 + 0.5 * mass) * (0.88 + 0.2 * speck) * (1.0 - 0.25 * vein);
+            return vec4<f32>(rock, mass * 0.7 + speck * 0.3);
+        }
         default: {
             return vec4<f32>(c, 0.0);
         }
@@ -324,7 +359,9 @@ fn depth(id: u32) -> f32 {
         case BRICK: { return 0.004; }
         case TILE: { return 0.0015; }
         case GRASS: { return 0.003; }
-        case FOLIAGE: { return 0.03; }
+        case FOLIAGE: { return 0.045; }
+        case BARK: { return 0.02; }
+        case STONE: { return 0.012; }
         case WATER: { return 0.01; }
         case WOOD, CONCRETE, ASPHALT: { return 0.001; }
         default: { return 0.0004; }
@@ -339,7 +376,8 @@ fn feature(id: u32) -> f32 {
         case BRICK: { return 0.04; }
         case TILE: { return 0.1; }
         case WOOD, FABRIC: { return 0.01; }
-        case FOLIAGE, WATER: { return 0.05; }
+        case FOLIAGE, WATER, STONE: { return 0.05; }
+        case BARK: { return 0.03; }
         default: { return 0.02; }
     }
 }
@@ -350,8 +388,12 @@ fn gloss(id: u32) -> vec2<f32> {
         case TILE: { return vec2<f32>(0.35, 60.0); }
         case METAL: { return vec2<f32>(0.6, 40.0); }
         case WATER: { return vec2<f32>(0.9, 120.0); }
-        case WOOD: { return vec2<f32>(0.08, 16.0); }
-        case FOLIAGE: { return vec2<f32>(0.06, 10.0); }
+        case WOOD: { return vec2<f32>(0.1, 16.0); }
+        case FOLIAGE: { return vec2<f32>(0.04, 10.0); }
+        case STONE: { return vec2<f32>(0.08, 12.0); }
+        case PLASTER, CONCRETE, BRICK: { return vec2<f32>(0.03, 8.0); }
+        case FABRIC: { return vec2<f32>(0.04, 6.0); }
+        case PLAIN: { return vec2<f32>(0.15, 30.0); }
         default: { return vec2<f32>(0.0, 1.0); }
     }
 }
@@ -387,19 +429,69 @@ fn surface(id: u32, c: vec3<f32>, p: vec3<f32>, n: vec3<f32>, fw: f32, detail: f
     return array<vec3<f32>, 2>(mix(c, albedo, detail), bumped);
 }
 
-// `n` is the shading normal; `geo` the true surface normal, which decides
-// what the shadow map and the highlight see.
-fn light(albedo: vec3<f32>, n: vec3<f32>, geo: vec3<f32>, world: vec3<f32>, shine: vec2<f32>) -> vec3<f32> {
-    let lit = sunlight(world, geo) * select(0.0, 1.0, dot(geo, g.sun.xyz) > 0.0);
-    let sun = max(dot(n, g.sun.xyz), 0.0) * lit * SUN_COLOR;
-    let hemi = mix(g.ground.rgb * 0.5, g.sky.rgb * 0.6, n.y * 0.5 + 0.5);
-    let half_dir = normalize(g.sun.xyz + normalize(g.eye.xyz - world));
-    let highlight = shine.x * pow(max(dot(n, half_dir), 0.0), shine.y) * lit * SUN_COLOR;
-    return albedo * (hemi + sun) + highlight;
+// The sky seen along unit `dir`: hazy and pale at the horizon, deeper
+// overhead, with a glow around the sun. `disc` adds the sun itself.
+fn sky_along(dir: vec3<f32>, disc: f32) -> vec3<f32> {
+    let up = clamp(dir.y, 0.0, 1.0);
+    let horizon = mix(g.sky.rgb, vec3<f32>(1.0, 0.98, 0.95), 0.25);
+    let zenith = g.sky.rgb * vec3<f32>(0.55, 0.72, 1.0);
+    var c = mix(horizon, zenith, sqrt(up));
+    let s = max(dot(dir, g.sun.xyz), 0.0);
+    c += SUN_COLOR * (0.35 * pow(s, 10.0) + disc * 30.0 * smoothstep(0.9995, 0.9998, s));
+    return c;
 }
 
-// Lights a patterned surface: the shared tail of both fragment stages.
-fn shade(in: Lit, base: vec3<f32>) -> vec4<f32> {
+// Light a surface of `id` with shading normal `n`; `geo` is the true
+// surface normal, which decides what the shadow map and the highlight see.
+// `ao` darkens the light that comes from everywhere.
+fn light(id: u32, albedo: vec3<f32>, n: vec3<f32>, geo: vec3<f32>, world: vec3<f32>, ao: f32) -> vec3<f32> {
+    let shine = gloss(id);
+    let lit = sunlight(world, geo) * select(0.0, 1.0, dot(geo, g.sun.xyz) > -0.2);
+    let ndl = dot(n, g.sun.xyz);
+    // Leaves let light through: the far side of a crown still glows.
+    let wrap = select(0.0, 0.45, id == FOLIAGE);
+    let diffuse = max((ndl + wrap) / (1.0 + wrap), 0.0);
+    let sun = diffuse * lit * SUN_COLOR * SUN_POWER;
+    let hemi = mix(g.ground.rgb * 0.45, g.sky.rgb, n.y * 0.5 + 0.5) * SKY_POWER * ao;
+    let v = normalize(g.eye.xyz - world);
+    let half_dir = normalize(g.sun.xyz + v);
+    let fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+    let highlight = shine.x * (0.5 + fresnel) * pow(max(dot(n, half_dir), 0.0), shine.y) * lit * SUN_COLOR * SUN_POWER;
+    // Glancing surfaces pick up a little sky.
+    let sheen = shine.x * fresnel * sky_along(reflect(-v, n), 0.0) * 0.5 * ao;
+    return albedo * (hemi + sun) + highlight + sheen;
+}
+
+// Water: deep and dark looking down into it, the sky mirrored at a slant,
+// rippling with `g.clock`.
+fn water(base: vec3<f32>, world: vec3<f32>, ao: f32) -> vec3<f32> {
+    let t = g.clock.x;
+    let p = world.xz;
+    let e = 0.05;
+    let a = vec2<f32>(0.6, 0.35) * t;
+    let b = vec2<f32>(-0.4, 0.55) * t;
+    let r0 = fbm(p * 1.7 + a) + 0.5 * noise(p * 5.3 + b);
+    let rx = fbm((p + vec2<f32>(e, 0.0)) * 1.7 + a) + 0.5 * noise((p + vec2<f32>(e, 0.0)) * 5.3 + b);
+    let rz = fbm((p + vec2<f32>(0.0, e)) * 1.7 + a) + 0.5 * noise((p + vec2<f32>(0.0, e)) * 5.3 + b);
+    let n = normalize(vec3<f32>(-(rx - r0) / e * 0.06, 1.0, -(rz - r0) / e * 0.06));
+    let v = normalize(g.eye.xyz - world);
+    let fresnel = 0.03 + 0.97 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+    let lit = sunlight(world, vec3<f32>(0.0, 1.0, 0.0));
+    let deep = base * 0.45 * (g.sky.rgb * SKY_POWER * ao + SUN_COLOR * SUN_POWER * 0.25 * lit);
+    let mirror = sky_along(reflect(-v, n), 0.0);
+    let glint = pow(max(dot(n, normalize(g.sun.xyz + v)), 0.0), 300.0) * 6.0 * lit * SUN_COLOR;
+    return mix(deep, mirror, clamp(fresnel * 0.9 + 0.08, 0.0, 1.0)) + glint;
+}
+
+// How much of the sky reaches a point `y` above the ground: corners where
+// things meet the ground are darker. The ground itself passes `y` large.
+fn contact(y: f32) -> f32 {
+    return mix(0.45, 1.0, smoothstep(0.0, 0.8, y));
+}
+
+// Lights a patterned surface: the shared tail of every fragment stage.
+// `ao` darkens its ambient light.
+fn shade(in: Lit, base: vec3<f32>, ao: f32) -> vec4<f32> {
     // How much surface one pixel covers. Taken before any branch, where
     // derivatives are defined.
     let footprint = length(fwidth(in.local));
@@ -410,8 +502,11 @@ fn shade(in: Lit, base: vec3<f32>) -> vec4<f32> {
     let detail = 1.0 - smoothstep(1.0, 3.0, footprint / feature(in.material));
     if in.material == GLOW {
         let f = smoothstep(g.fog.x, g.fog.y, distance(in.world, g.eye.xyz)) * GLOW_FOG;
-        let c = mix(base * GLOW_GAIN, g.sky.rgb, f);
-        return vec4<f32>(select(c, encode(c), g.fog.z > 0.5), 1.0);
+        let c = mix(base * GLOW_GAIN, fog_color(in.world), f);
+        return vec4<f32>(output(c), 1.0);
+    }
+    if in.material == WATER && geo.y > 0.5 {
+        return vec4<f32>(finish(water(base, in.world, ao), in.world), 1.0);
     }
     var albedo = base;
     var n = geo;
@@ -420,7 +515,9 @@ fn shade(in: Lit, base: vec3<f32>) -> vec4<f32> {
         albedo = s[0];
         n = normalize(rot * s[1]);
     }
-    let c = light(albedo, n, geo, in.world, gloss(in.material));
+    // Underneath and inside a crown of leaves, less sky gets in.
+    let under = select(1.0, 0.55 + 0.45 * (n.y * 0.5 + 0.5), in.material == FOLIAGE);
+    let c = light(in.material, albedo, n, geo, in.world, ao * under);
     return vec4<f32>(finish(c, in.world), 1.0);
 }
 
@@ -429,18 +526,34 @@ fn encode(c: vec3<f32>) -> vec3<f32> {
     return select(hi, c * 12.92, c <= vec3<f32>(0.0031308));
 }
 
+// Filmic tone mapping (Narkowicz's fit of ACES): highlights roll off
+// instead of clipping, and shade keeps its colour.
+fn tonemap(c: vec3<f32>) -> vec3<f32> {
+    let x = c * EXPOSURE;
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Tone mapped, then sRGB encoded if the target does not do it.
+fn output(c: vec3<f32>) -> vec3<f32> {
+    let t = tonemap(c);
+    return select(t, encode(t), g.fog.z > 0.5);
+}
+
+// The haze far things fade into: the sky at the horizon behind them.
+fn fog_color(world: vec3<f32>) -> vec3<f32> {
+    let d = world - g.eye.xyz;
+    let flat = normalize(vec3<f32>(d.x, max(d.y, 0.0) * 0.3, d.z) + vec3<f32>(0.0, 1e-4, 0.0));
+    return sky_along(flat, 0.0);
+}
+
 fn finish(c: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let f = smoothstep(g.fog.x, g.fog.y, distance(world, g.eye.xyz));
-    let fogged = mix(c, g.sky.rgb, f);
-    if g.fog.z > 0.5 {
-        return encode(fogged);
-    }
-    return fogged;
+    return output(mix(c, fog_color(world), f));
 }
 
 @fragment
 fn fs_lit(in: Lit) -> @location(0) vec4<f32> {
-    return shade(in, in.color);
+    return shade(in, in.color, contact(in.world.y));
 }
 
 // The typical linear luminance of a dyed texel: texels this bright take the
@@ -455,7 +568,7 @@ fn fs_figure(in: Lit) -> @location(0) vec4<f32> {
     let texel = textureSample(albedo, albedo_sampler, in.uv);
     let luma = dot(texel.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     let dyed = in.color * clamp(luma / DYE_LUMA, 0.0, 1.5);
-    return shade(in, mix(texel.rgb, dyed, texel.a));
+    return shade(in, mix(texel.rgb, dyed, texel.a), contact(in.world.y + 0.3));
 }
 
 // Plain ground gets faint 2 u checks, so motion over it reads.
@@ -464,7 +577,29 @@ fn fs_ground(in: Lit) -> @location(0) vec4<f32> {
     let cell = floor(in.world.xz / 2.0);
     let odd = abs(cell.x + cell.y) % 2.0;
     let checks = select(1.0, 1.0 - 0.06 * odd, in.material == PLAIN);
-    return shade(in, in.color * checks);
+    return shade(in, in.color * checks, 1.0);
+}
+
+struct Sky {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) ndc: vec2<f32>,
+};
+
+// One triangle over the whole screen, at the far plane.
+@vertex
+fn vs_sky(@builtin(vertex_index) i: u32) -> Sky {
+    let xy = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+    var out: Sky;
+    out.clip = vec4<f32>(xy, 0.0, 1.0);
+    out.ndc = xy;
+    return out;
+}
+
+@fragment
+fn fs_sky(in: Sky) -> @location(0) vec4<f32> {
+    let p = g.inv_view_proj * vec4<f32>(in.ndc, 0.5, 1.0);
+    let dir = normalize(p.xyz / p.w - g.eye.xyz);
+    return vec4<f32>(output(sky_along(dir, 1.0)), 1.0);
 }
 
 struct Fan {
@@ -497,5 +632,9 @@ fn vs_wedge(
 fn fs_wedge(in: Fan) -> @location(0) vec4<f32> {
     // Stronger toward the rim, so the reach reads at a glance.
     let alpha = in.color.a * mix(0.8, 1.0, in.r * in.r);
-    return vec4<f32>(finish(in.color.rgb, in.world), alpha);
+    // A marking, not a surface: fogged but not tone mapped, so it keeps
+    // its exact colour up close.
+    let f = smoothstep(g.fog.x, g.fog.y, distance(in.world, g.eye.xyz));
+    let c = mix(in.color.rgb, fog_color(in.world), f);
+    return vec4<f32>(select(c, encode(c), g.fog.z > 0.5), alpha);
 }

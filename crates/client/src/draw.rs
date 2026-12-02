@@ -10,20 +10,25 @@ use engine::{
 };
 use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE, Tuning};
 use game::{
-    AvatarView, Body, Dish, Flask, Food, PlayerId, Potion, Projectile, Rack, Role, SceneKind,
-    Status, Vec2, ViewState, Weapon, World, Zone,
+    AvatarView, Body, Flask, Food, PlayerId, Projectile, Rack, Role, SceneKind, Status, Vec2,
+    ViewState, Weapon, World, Zone,
 };
 use glam::{Mat3, Mat4, Quat, Vec3};
 
 use crate::gait::Gaits;
+use crate::models::{self, bottle, dish};
+use crate::scenery;
 
 pub const SEEKER: [f32; 3] = [0.9, 0.16, 0.12];
 /// A frozen hider's colour, whoever it is.
 pub const ICE: [f32; 3] = [0.55, 0.85, 1.0];
 const WEDGE: [f32; 4] = [0.95, 0.05, 0.05, 0.8];
 const AIM: [f32; 4] = [1.0, 0.85, 0.2, 0.22];
-const BOW_WOOD: [f32; 3] = [0.45, 0.26, 0.1];
+const BOW_WOOD: [f32; 3] = [0.5, 0.3, 0.13];
 const BOW_STRING: [f32; 3] = [0.92, 0.9, 0.8];
+const BOW_GRIP: [f32; 3] = [0.25, 0.14, 0.07];
+const BOW_HORN: [f32; 3] = [0.9, 0.86, 0.74];
+const SHAFT: [f32; 3] = [0.8, 0.68, 0.48];
 const ARROW_TIP: [f32; 3] = [1.0, 0.85, 0.2];
 const FLETCH: [f32; 3] = [0.85, 0.2, 0.15];
 /// An arrow at an avatar's scale, tip to tail.
@@ -42,14 +47,11 @@ const HELD_BOW: f32 = 0.45;
 /// A bow is a wooden arc this far from its grip to its tips, lying flat.
 const BOW_RADIUS: f32 = 0.55;
 const BOW_SPAN: f32 = 1.2;
-const BOW_SEGMENTS: usize = 6;
-/// A rack is a dark disc this wide, ringed in its weapon's glow.
+const BOW_SEGMENTS: usize = 14;
+/// A rack is a stone slab this wide, ringed in its weapon's glow.
 const RACK: f32 = 1.1;
-const RACK_RIM: f32 = 0.12;
-const RACK_DISC: [f32; 3] = [0.16, 0.16, 0.18];
-const STEEL: [f32; 3] = [0.3, 0.32, 0.36];
-const BLADE: [f32; 3] = [0.82, 0.86, 0.9];
-const GRIP: [f32; 3] = [0.32, 0.18, 0.08];
+const RACK_RIM: f32 = 0.05;
+const RACK_SLAB: [f32; 3] = [0.44, 0.43, 0.41];
 /// A bullet in flight is a glowing streak this long.
 const TRACER: f32 = 0.7;
 /// A thrown dagger is drawn this much larger than one in hand, to read
@@ -78,57 +80,6 @@ const PALETTE: [[f32; 3]; 8] = [
     [0.95, 0.95, 0.95],
 ];
 
-/// One shape of a dish, placed from the spot on the ground it lies on.
-struct Part {
-    shape: Shape,
-    at: Vec3,
-    size: Vec3,
-    color: [f32; 3],
-    material: Material,
-}
-
-fn part(shape: Shape, at: [f32; 3], size: [f32; 3], color: [f32; 3]) -> Part {
-    Part {
-        shape,
-        at: Vec3::from(at),
-        size: Vec3::from(size),
-        color,
-        material: Material::Plain,
-    }
-}
-
-const LEAF: [f32; 3] = [0.25, 0.55, 0.18];
-const STALK: [f32; 3] = [0.35, 0.22, 0.1];
-const BREAD: [f32; 3] = [0.86, 0.66, 0.38];
-const CHOCOLATE: [f32; 3] = [0.24, 0.13, 0.06];
-
-/// A round glass bottle with a cork, its draught glowing its colour.
-fn bottle(potion: Potion) -> Vec<Part> {
-    let draught = match potion {
-        Potion::Swift => [0.55, 1.0, 0.25],
-        Potion::Veil => [0.75, 0.45, 1.0],
-        Potion::Leap => [0.25, 0.85, 1.0],
-    };
-    vec![
-        Part {
-            material: Material::Glow,
-            ..part(Shape::Sphere, [0.0, 0.17, 0.0], [0.34; 3], draught)
-        },
-        part(
-            Shape::Cylinder,
-            [0.0, 0.38, 0.0],
-            [0.11, 0.14, 0.11],
-            [0.82, 0.9, 0.92],
-        ),
-        part(
-            Shape::Cylinder,
-            [0.0, 0.48, 0.0],
-            [0.09, 0.07, 0.09],
-            [0.6, 0.42, 0.24],
-        ),
-    ]
-}
-
 /// A thin box from `a` to `b`, `across` wide (level) and tall.
 fn rod(a: Vec3, b: Vec3, across: [f32; 2], color: [f32; 3]) -> Instance {
     let d = b - a;
@@ -145,22 +96,45 @@ fn rod(a: Vec3, b: Vec3, across: [f32; 2], color: [f32; 3]) -> Instance {
 /// An arrow `length` long with its tip at `tip`, pointing along `dir`: a
 /// pale shaft, a glowing head, and two crossed fletches at its tail.
 fn arrow(tip: Vec3, dir: Vec3, length: f32) -> Vec<Instance> {
+    use scenery::along;
     let k = length / ARROW_LENGTH;
     let back = |d: f32| tip - dir * d * k;
     let tail = back(ARROW_LENGTH);
     vec![
-        rod(tail, back(0.08), [0.02 * k; 2], BOW_STRING),
-        rod(back(0.1), tip, [0.05 * k, 0.03 * k], ARROW_TIP).with_material(Material::Glow),
-        rod(
+        along(
+            Shape::Cylinder,
             tail,
-            back(ARROW_LENGTH - 0.1),
-            [0.06 * k, 0.008 * k],
+            back(0.07),
+            0.016 * k,
+            SHAFT,
+            Material::Wood,
+        ),
+        along(
+            Shape::Cone,
+            back(0.09),
+            tip,
+            0.04 * k,
+            ARROW_TIP,
+            Material::Glow,
+        ),
+        along(
+            Shape::Cylinder,
+            back(0.095),
+            back(0.07),
+            0.026 * k,
+            BOW_STRING,
+            Material::Plain,
+        ),
+        rod(
+            back(ARROW_LENGTH - 0.01),
+            back(ARROW_LENGTH - 0.12),
+            [0.055 * k, 0.006 * k],
             FLETCH,
         ),
         rod(
-            tail,
-            back(ARROW_LENGTH - 0.1),
-            [0.008 * k, 0.06 * k],
+            back(ARROW_LENGTH - 0.01),
+            back(ARROW_LENGTH - 0.12),
+            [0.006 * k, 0.055 * k],
             FLETCH,
         ),
     ]
@@ -170,14 +144,38 @@ fn arrow(tip: Vec3, dir: Vec3, length: f32) -> Vec<Instance> {
 /// back toward +X where it shoots and its limbs reaching along ±Z.
 fn limbs() -> impl Iterator<Item = Instance> {
     let step = 2.0 * BOW_SPAN / BOW_SEGMENTS as f32;
-    let seg = 2.0 * BOW_RADIUS * (step / 2.0).sin() + 0.03;
-    (0..BOW_SEGMENTS).map(move |i| {
+    let seg = 2.0 * BOW_RADIUS * (step / 2.0).sin() + 0.012;
+    let arc = (0..BOW_SEGMENTS).map(move |i| {
         let phi = -BOW_SPAN + (i as f32 + 0.5) * step;
         let c = BOW_RADIUS * Vec3::new(phi.cos() - 1.0, 0.0, phi.sin());
+        // Thick at the grip, tapering toward the tips.
+        let taper = 1.0 - 0.5 * (phi.abs() / BOW_SPAN);
         // The arc's tangent at `phi` faces yaw `-phi`.
-        Instance::new(Shape::Box, c, Vec3::new(0.07, 0.06, seg), -phi, BOW_WOOD)
-            .with_material(Material::Wood)
-    })
+        Instance::new(
+            Shape::Box,
+            c,
+            Vec3::new(0.075 * taper, 0.05, seg),
+            -phi,
+            BOW_WOOD,
+        )
+        .with_material(Material::Wood)
+    });
+    let grip = Instance::new(
+        Shape::Cylinder,
+        Vec3::ZERO,
+        Vec3::new(0.09, 0.2, 0.09),
+        0.0,
+        BOW_GRIP,
+    );
+    let grip = Instance {
+        model: Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) * grip.model,
+        ..grip.with_material(Material::Fabric)
+    };
+    let nocks = bow_tips().map(|t| {
+        Instance::new(Shape::Sphere, t, Vec3::splat(0.04), 0.0, BOW_HORN)
+            .with_material(Material::Plain)
+    });
+    arc.chain([grip]).chain(nocks)
 }
 
 /// Where the string meets each limb, in `limbs`' frame.
@@ -248,62 +246,6 @@ fn held_bow(figure: &Figure) -> Vec<Instance> {
     out
 }
 
-/// Each weapon's glow: on its rack's rim, its sight or tip, and its shots.
-fn accent(weapon: Weapon) -> [f32; 3] {
-    match weapon {
-        Weapon::Daggers => [0.85, 0.95, 1.0],
-        Weapon::Bow => ARROW_TIP,
-        Weapon::Pistol => [0.4, 1.0, 0.5],
-        Weapon::Rifle => [0.35, 0.65, 1.0],
-        Weapon::MachineGun => [1.0, 0.35, 0.25],
-    }
-}
-
-/// A box `size` across centred on `at`, in a weapon's frame.
-fn piece(at: [f32; 3], size: [f32; 3], color: [f32; 3], material: Material) -> Instance {
-    Instance::new(Shape::Box, Vec3::from(at), Vec3::from(size), 0.0, color).with_material(material)
-}
-
-/// A weapon other than the bow, at an avatar's scale, in a frame with its
-/// grip at the origin, its muzzle or point toward +X, and +Y up. Daggers
-/// are one dagger.
-fn arm_parts(weapon: Weapon) -> Vec<Instance> {
-    use Material::{Glow, Metal, Wood};
-    let glow = accent(weapon);
-    match weapon {
-        Weapon::Daggers | Weapon::Bow => vec![
-            piece([-0.06, 0.0, 0.0], [0.12, 0.035, 0.035], GRIP, Wood),
-            piece([0.005, 0.0, 0.0], [0.02, 0.03, 0.12], STEEL, Metal),
-            piece([0.12, 0.0, 0.0], [0.2, 0.012, 0.05], BLADE, Metal),
-            piece([0.235, 0.0, 0.0], [0.04, 0.014, 0.03], glow, Glow),
-        ],
-        Weapon::Pistol => vec![
-            piece([0.08, 0.05, 0.0], [0.24, 0.06, 0.045], STEEL, Metal),
-            piece([-0.01, -0.02, 0.0], [0.06, 0.12, 0.04], GRIP, Wood),
-            piece([0.205, 0.05, 0.0], [0.012, 0.03, 0.03], glow, Glow),
-        ],
-        Weapon::Rifle => vec![
-            piece([0.4, 0.04, 0.0], [0.56, 0.03, 0.03], STEEL, Metal),
-            piece([0.04, 0.03, 0.0], [0.24, 0.07, 0.05], STEEL, Metal),
-            piece([-0.22, 0.0, 0.0], [0.3, 0.08, 0.045], GRIP, Wood),
-            piece([0.06, 0.1, 0.0], [0.2, 0.035, 0.035], glow, Glow),
-        ],
-        Weapon::MachineGun => vec![
-            piece([0.45, 0.04, 0.0], [0.5, 0.05, 0.05], STEEL, Metal),
-            piece([0.06, 0.03, 0.0], [0.32, 0.1, 0.07], STEEL, Metal),
-            piece([-0.2, 0.0, 0.0], [0.2, 0.08, 0.05], GRIP, Wood),
-            Instance::new(
-                Shape::Cylinder,
-                Vec3::new(0.08, 0.1, 0.0),
-                Vec3::new(0.22, 0.04, 0.22),
-                0.0,
-                glow,
-            )
-            .with_material(Glow),
-        ],
-    }
-}
-
 /// `parts` moved into `place`.
 fn placed(place: Mat4, parts: Vec<Instance>) -> impl Iterator<Item = Instance> {
     parts.into_iter().map(move |i| Instance {
@@ -320,22 +262,27 @@ fn aimed(at: Vec3, dir: Vec3) -> Mat4 {
     Mat4::from_translation(at) * Mat4::from_mat3(Mat3::from_cols(dir, side.cross(dir), side))
 }
 
-/// A rack at `at`, turned `turn` about +Y: a dark disc ringed in the
+/// A rack at `at`, turned `turn` about +Y: a stone slab ringed in the
 /// weapon's glow, and the weapon lying flat on it. Daggers lie as a
 /// crossed pair.
 fn rack(at: Vec3, turn: f32, weapon: Weapon) -> Vec<Instance> {
-    let disc = |d: f32, y: f32, color| {
+    let mut out = vec![
+        Instance::new(
+            Shape::Ring,
+            at + Vec3::Y * 0.03,
+            Vec3::new(RACK, 0.6, RACK),
+            0.0,
+            models::accent(weapon),
+        )
+        .with_material(Material::Glow),
         Instance::new(
             Shape::Cylinder,
-            at + Vec3::Y * y,
-            Vec3::new(d, 0.04, d),
+            at + Vec3::Y * 0.025,
+            Vec3::new(RACK - 2.0 * RACK_RIM, 0.05, RACK - 2.0 * RACK_RIM),
             0.0,
-            color,
+            RACK_SLAB,
         )
-    };
-    let mut out = vec![
-        disc(RACK, 0.02, accent(weapon)).with_material(Material::Glow),
-        disc(RACK - 2.0 * RACK_RIM, 0.025, RACK_DISC).with_material(Material::Metal),
+        .with_material(Material::Stone),
     ];
     let top = at + Vec3::Y * 0.05;
     let flat = |turn: f32, shift: Vec3| {
@@ -347,7 +294,10 @@ fn rack(at: Vec3, turn: f32, weapon: Weapon) -> Vec<Instance> {
         Weapon::Bow => out.extend(bow(top, turn)),
         Weapon::Daggers => {
             for (t, dx) in [(turn, -0.08), (turn + 0.7, 0.08)] {
-                out.extend(placed(flat(t, Vec3::new(dx, 0.0, -0.1)), arm_parts(weapon)));
+                out.extend(placed(
+                    flat(t, Vec3::new(dx, 0.0, -0.1)),
+                    models::arm(weapon),
+                ));
             }
         }
         _ => {
@@ -356,7 +306,7 @@ fn rack(at: Vec3, turn: f32, weapon: Weapon) -> Vec<Instance> {
                 _ => 0.6,
             };
             let back = Quat::from_rotation_y(turn) * Vec3::Z * -length * 0.4;
-            out.extend(placed(flat(turn, back), arm_parts(weapon)));
+            out.extend(placed(flat(turn, back), models::arm(weapon)));
         }
     }
     out
@@ -374,167 +324,7 @@ fn held(figure: &Figure, weapon: Weapon) -> Vec<Instance> {
     let ahead = facing(figure.yaw);
     let aim = figure.pose.aim.clamp(0.0, 1.0);
     let dir = ahead.lerp((reach - hand).normalize_or(ahead), aim);
-    placed(aimed(hand, dir), arm_parts(weapon)).collect()
-}
-
-/// A dish built from a few shapes, at an avatar's scale: one is 0.98 tall.
-fn dish(d: Dish) -> Vec<Part> {
-    use Shape::{Box, Cylinder, Sphere};
-    match d {
-        Dish::Berries => {
-            let berry = [0.25, 0.2, 0.55];
-            vec![
-                Part {
-                    material: Material::Foliage,
-                    ..part(Cylinder, [0.0, 0.01, 0.0], [0.34, 0.02, 0.22], LEAF)
-                },
-                part(Sphere, [0.06, 0.07, 0.0], [0.12; 3], berry),
-                part(Sphere, [-0.06, 0.07, 0.03], [0.11; 3], berry),
-                part(Sphere, [0.0, 0.07, -0.06], [0.11; 3], [0.5, 0.1, 0.25]),
-            ]
-        }
-        Dish::Apple => vec![
-            part(
-                Sphere,
-                [0.0, 0.15, 0.0],
-                [0.32, 0.3, 0.32],
-                [0.78, 0.1, 0.08],
-            ),
-            part(Cylinder, [0.0, 0.32, 0.0], [0.025, 0.08, 0.025], STALK),
-            part(Box, [0.04, 0.33, 0.0], [0.09, 0.015, 0.05], LEAF),
-        ],
-        Dish::Mushroom => {
-            let spot = [0.96, 0.94, 0.88];
-            vec![
-                part(Cylinder, [0.0, 0.09, 0.0], [0.09, 0.18, 0.09], spot),
-                part(
-                    Sphere,
-                    [0.0, 0.2, 0.0],
-                    [0.32, 0.15, 0.32],
-                    [0.8, 0.12, 0.1],
-                ),
-                part(Sphere, [0.07, 0.26, 0.03], [0.05; 3], spot),
-                part(Sphere, [-0.05, 0.26, -0.06], [0.04; 3], spot),
-                part(Sphere, [-0.03, 0.27, 0.07], [0.04; 3], spot),
-            ]
-        }
-        Dish::Pretzel => {
-            let crust = [0.55, 0.3, 0.1];
-            vec![
-                part(Cylinder, [0.0, 0.03, 0.0], [0.34, 0.06, 0.28], crust),
-                part(
-                    Cylinder,
-                    [0.07, 0.061, 0.03],
-                    [0.09, 0.005, 0.08],
-                    CHOCOLATE,
-                ),
-                part(
-                    Cylinder,
-                    [-0.07, 0.061, 0.03],
-                    [0.09, 0.005, 0.08],
-                    CHOCOLATE,
-                ),
-                part(Box, [0.03, 0.065, -0.07], [0.02, 0.01, 0.02], [0.96; 3]),
-                part(Box, [-0.05, 0.065, -0.05], [0.02, 0.01, 0.02], [0.96; 3]),
-            ]
-        }
-        Dish::Sandwich => vec![
-            part(Box, [0.0, 0.03, 0.0], [0.36, 0.06, 0.28], BREAD),
-            part(Box, [0.0, 0.07, 0.0], [0.39, 0.02, 0.31], LEAF),
-            part(Box, [0.0, 0.09, 0.0], [0.34, 0.02, 0.29], [0.97, 0.78, 0.2]),
-            part(
-                Box,
-                [0.0, 0.11, 0.0],
-                [0.32, 0.025, 0.25],
-                [0.82, 0.18, 0.12],
-            ),
-            part(Box, [0.0, 0.155, 0.0], [0.36, 0.065, 0.28], BREAD),
-        ],
-        Dish::Donut => vec![
-            part(
-                Cylinder,
-                [0.0, 0.05, 0.0],
-                [0.34, 0.1, 0.34],
-                [0.78, 0.52, 0.26],
-            ),
-            part(
-                Cylinder,
-                [0.0, 0.1, 0.0],
-                [0.31, 0.02, 0.31],
-                [0.95, 0.5, 0.68],
-            ),
-            part(Cylinder, [0.0, 0.1, 0.0], [0.1, 0.03, 0.1], CHOCOLATE),
-            part(
-                Box,
-                [0.09, 0.115, 0.02],
-                [0.04, 0.01, 0.012],
-                [0.3, 0.6, 0.95],
-            ),
-            part(
-                Box,
-                [-0.06, 0.115, 0.07],
-                [0.012, 0.01, 0.04],
-                [0.98, 0.9, 0.3],
-            ),
-            part(
-                Box,
-                [-0.03, 0.115, -0.1],
-                [0.04, 0.01, 0.012],
-                [0.3, 0.85, 0.4],
-            ),
-        ],
-        Dish::Crumb => vec![
-            part(Box, [0.0, 0.05, 0.0], [0.16, 0.1, 0.12], BREAD),
-            part(
-                Box,
-                [0.11, 0.03, 0.06],
-                [0.08, 0.06, 0.07],
-                [0.72, 0.5, 0.26],
-            ),
-        ],
-        Dish::Grape => vec![
-            part(
-                Sphere,
-                [0.0, 0.24, 0.0],
-                [0.42, 0.48, 0.42],
-                [0.42, 0.16, 0.42],
-            ),
-            part(
-                Cylinder,
-                [0.0, 0.5, 0.0],
-                [0.03, 0.06, 0.03],
-                [0.45, 0.4, 0.2],
-            ),
-        ],
-        Dish::Cheese => {
-            let rind = [0.98, 0.8, 0.28];
-            let hole = [0.78, 0.6, 0.15];
-            vec![
-                part(Box, [0.0, 0.18, 0.0], [0.6, 0.36, 0.42], rind),
-                part(Sphere, [0.12, 0.25, 0.21], [0.09, 0.09, 0.02], hole),
-                part(Sphere, [-0.14, 0.12, 0.21], [0.07, 0.07, 0.02], hole),
-                part(Sphere, [0.3, 0.15, -0.05], [0.02, 0.08, 0.08], hole),
-            ]
-        }
-        Dish::Cookie => {
-            let mut parts = vec![part(
-                Cylinder,
-                [0.0, 0.06, 0.0],
-                [0.82, 0.12, 0.82],
-                [0.8, 0.56, 0.28],
-            )];
-            for (x, z) in [
-                (0.2, 0.1),
-                (-0.15, 0.2),
-                (-0.05, -0.22),
-                (0.12, -0.12),
-                (-0.22, -0.04),
-            ] {
-                parts.push(part(Box, [x, 0.125, z], [0.07, 0.03, 0.06], CHOCOLATE));
-            }
-            parts
-        }
-    }
+    placed(aimed(hand, dir), models::arm(weapon)).collect()
 }
 
 /// A player's colour for this round: red when seeking, else fixed by id.
@@ -564,7 +354,7 @@ pub fn environment(kind: SceneKind) -> Environment {
     match kind {
         SceneKind::Park => Environment {
             sky: [0.6, 0.78, 0.95],
-            ground: [0.4, 0.62, 0.3],
+            ground: [0.31, 0.45, 0.22],
             sun,
             ground_material: Material::Grass,
             fog: [30.0, 95.0],
@@ -589,7 +379,7 @@ pub fn environment(kind: SceneKind) -> Environment {
     }
 }
 
-fn material(m: game::Material) -> Material {
+pub(crate) fn material(m: game::Material) -> Material {
     match m {
         game::Material::Plain => Material::Plain,
         game::Material::Wood => Material::Wood,
@@ -614,6 +404,8 @@ pub struct Scene {
     pub figures: Vec<Figure>,
     pub wedges: Vec<Wedge>,
     pub env: Environment,
+    /// The clock water ripples by, in seconds.
+    pub seconds: f32,
 }
 
 impl Scene {
@@ -634,24 +426,15 @@ impl Scene {
         }
         for f in flasks {
             let at = Vec3::new(f.at.x, f.at.y, f.at.z);
-            for p in bottle(f.potion) {
-                self.instances.push(
-                    Instance::new(p.shape, at + p.at, p.size, 0.0, p.color)
-                        .with_material(p.material),
-                );
-            }
+            self.instances
+                .extend(placed(Mat4::from_translation(at), bottle(f.potion)));
         }
         for f in food {
             let at = Vec3::new(f.at.x, f.at.y, f.at.z);
             // Each spot turned its own way, fixed by where it lies.
             let yaw = (at.x * 12.9898 + at.z * 78.233).sin() * std::f32::consts::PI;
-            let turn = Quat::from_rotation_y(yaw);
-            for p in dish(f.dish) {
-                self.instances.push(
-                    Instance::new(p.shape, at + turn * p.at, p.size, yaw, p.color)
-                        .with_material(p.material),
-                );
-            }
+            let place = Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), at);
+            self.instances.extend(placed(place, dish(f.dish)));
         }
         let Some(z) = zone.filter(|z| z.half < Zone::EVERYWHERE.half) else {
             return self;
@@ -723,13 +506,13 @@ impl Scene {
                     let reach = 0.255 * THROWN;
                     let place =
                         aimed(tip - dir * reach, dir) * Mat4::from_scale(Vec3::splat(THROWN));
-                    self.instances.extend(placed(place, arm_parts(a.weapon)));
+                    self.instances.extend(placed(place, models::arm(a.weapon)));
                     reach + 0.12 * THROWN
                 }
                 Weapon::Pistol | Weapon::Rifle | Weapon::MachineGun => {
                     let streak = TRACER.min(flown.max(0.05));
                     self.instances.push(
-                        rod(tip - dir * streak, tip, [0.04; 2], accent(a.weapon))
+                        rod(tip - dir * streak, tip, [0.04; 2], models::accent(a.weapon))
                             .with_material(Material::Glow),
                     );
                     streak
@@ -755,6 +538,7 @@ impl Scene {
             figures: &self.figures,
             wedges: &self.wedges,
             env: self.env,
+            seconds: self.seconds,
         }
     }
 }
@@ -774,28 +558,14 @@ pub fn scene(
     hidden: Option<PlayerId>,
     gaits: &Gaits,
 ) -> Scene {
-    let mut instances: Vec<Instance> = world
-        .props
-        .iter()
-        .map(|p| {
-            let shape = match p.shape {
-                game::Shape::Box => Shape::Box,
-                game::Shape::Cylinder => Shape::Cylinder,
-            };
-            let c = Vec3::new(p.center.x, p.center.y, p.center.z);
-            let size = Vec3::new(p.size.x, p.size.y, p.size.z);
-            Instance::new(shape, c, size, 0.0, p.color.map(|v| f32::from(v) / 255.0))
-                .with_material(material(p.material))
-        })
-        .collect();
+    let mut instances: Vec<Instance> = Vec::with_capacity(world.props.len() * 8);
+    for p in &world.props {
+        scenery::prop(world.kind, p, &mut instances);
+    }
     let mut wedges = Vec::new();
     for d in &world.pads {
         let at = Vec3::new(d.center.x, d.y, d.center.y);
-        let disc = Vec3::new(2.0 * d.radius, 0.04, 2.0 * d.radius);
-        instances.push(
-            Instance::new(Shape::Cylinder, at + Vec3::Y * 0.02, disc, 0.0, PAD)
-                .with_material(Material::Glow),
-        );
+        scenery::pad(at, d.radius, PAD, &mut instances);
         wedges.extend(pad_rings(at, d.radius, gaits.at_ms()));
     }
     let mut figures = Vec::new();
@@ -833,6 +603,8 @@ pub fn scene(
         figures,
         wedges,
         env: environment(world.kind),
+        // Wrapped, so f32 keeps sub-frame precision in a long session.
+        seconds: (gaits.at_ms() / 1000.0 % 3600.0) as f32,
     }
 }
 
@@ -932,7 +704,7 @@ pub fn shot(
 #[cfg(test)]
 mod tests {
     use game::rules::EYE_Y;
-    use game::{Body, Control, Prop, SceneKind};
+    use game::{Body, Control, Dish, Potion, Prop, SceneKind};
 
     use super::*;
 
@@ -987,10 +759,12 @@ mod tests {
         let mut gaits = Gaits::default();
         gaits.update(&[], 400.0);
         let s = scene(&world, &[], None, &gaits);
-        assert_eq!(s.instances.len(), 1);
-        let disc = s.instances[0];
-        assert_eq!(disc.material, Material::Glow);
-        assert!(centre(&disc).abs_diff_eq(Vec3::new(3.0, 1.52, -2.0), 1e-5));
+        assert!(
+            s.instances
+                .iter()
+                .any(|i| i.material == Material::Glow && i.color == PAD),
+            "it glows"
+        );
         assert_eq!(s.wedges.len(), PAD_RINGS);
         let mut rings = s.wedges.clone();
         rings.sort_by(|a, b| a.center.y.total_cmp(&b.center.y));
@@ -1103,7 +877,7 @@ mod tests {
             }
             let rim = added[0];
             assert_eq!(rim.material, Material::Glow);
-            assert_eq!(rim.color, accent(weapon));
+            assert_eq!(rim.color, models::accent(weapon));
             let mut shape: Vec<(Shape, [i32; 3])> = added
                 .iter()
                 .map(|i| {
@@ -1236,7 +1010,7 @@ mod tests {
         gunner.armed = Some(Weapon::Rifle);
         let s = scene(&world, &[gunner], None, &Gaits::default());
         let parts = &s.instances[bare.instances.len()..];
-        assert_eq!(parts.len(), arm_parts(Weapon::Rifle).len());
+        assert_eq!(parts.len(), models::arm(Weapon::Rifle).len());
         let hand = Vec3::from(figure::joint(&s.figures[0], Joint::RightHand).translation);
         let sight = parts
             .iter()

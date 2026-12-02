@@ -19,6 +19,7 @@ fn render(off: &mut Offscreen, view: &View, instances: &[Instance], wedges: &[We
             figures: &[],
             wedges,
             env: Environment::default(),
+            seconds: 0.0,
         },
     )
 }
@@ -155,6 +156,7 @@ fn a_figure_wears_its_colour_keeps_its_skin_and_shades_the_ground_behind_it() {
                 figures,
                 wedges: &[],
                 env: Environment::default(),
+                seconds: 0.0,
             },
         )
     };

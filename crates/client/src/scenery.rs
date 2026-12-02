@@ -1,0 +1,800 @@
+//! How the world's props and pads look. The game describes a prop as a box
+//! or cylinder with a material, which is all physics needs; here each is
+//! dressed by what it is: a foliage cylinder up in the air is a tree's
+//! crown, a wooden post in the park is its trunk, a pool of water gets a
+//! bank, a city block gets windows. Only the look changes: everything
+//! drawn stays within reach of the solid the game moves avatars around.
+
+use std::f32::consts::TAU;
+
+use engine::{Instance, Material, Shape};
+use game::{Prop, SceneKind};
+use glam::{Mat4, Quat, Vec3};
+
+/// Seeded jitter: the same prop dresses the same way every frame and on
+/// every client.
+struct Dice(u32);
+
+impl Dice {
+    fn at(p: Vec3) -> Dice {
+        let q = (p * 64.0).round().as_ivec3();
+        let mut h = (q.x as u32).wrapping_mul(0x8da6_b343)
+            ^ (q.y as u32).wrapping_mul(0xd816_3841)
+            ^ (q.z as u32).wrapping_mul(0xcb1a_b31f);
+        h ^= h >> 15;
+        Dice(h)
+    }
+
+    /// Uniform in [0, 1).
+    fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        let mut h = self.0;
+        h ^= h >> 16;
+        h = h.wrapping_mul(0x7feb_352d);
+        h ^= h >> 15;
+        (h >> 8) as f32 / 16_777_216.0
+    }
+
+    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.next()
+    }
+
+    fn chance(&mut self, p: f32) -> bool {
+        self.next() < p
+    }
+}
+
+fn shape(shape: Shape, at: Vec3, size: Vec3, yaw: f32, color: [f32; 3], m: Material) -> Instance {
+    Instance::new(shape, at, size, yaw, color).with_material(m)
+}
+
+/// `shape` stood along the line from `a` to `b`, `thick` across.
+pub(crate) fn along(
+    shape: Shape,
+    a: Vec3,
+    b: Vec3,
+    thick: f32,
+    color: [f32; 3],
+    m: Material,
+) -> Instance {
+    let d = b - a;
+    Instance {
+        model: Mat4::from_scale_rotation_translation(
+            Vec3::new(thick, d.length().max(1e-4), thick),
+            Quat::from_rotation_arc(Vec3::Y, d.normalize_or(Vec3::Y)),
+            (a + b) / 2.0,
+        ),
+        ..Instance::new(shape, Vec3::ZERO, Vec3::ONE, 0.0, color).with_material(m)
+    }
+}
+
+fn scale(c: [f32; 3], k: f32) -> [f32; 3] {
+    c.map(|v| (v * k).min(1.0))
+}
+
+fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+const BARK: [f32; 3] = [0.46, 0.36, 0.27];
+const ROCK: [f32; 3] = [0.56, 0.55, 0.52];
+const MUD: [f32; 3] = [0.24, 0.2, 0.14];
+const REED: [f32; 3] = [0.42, 0.52, 0.22];
+const LILY: [f32; 3] = [0.24, 0.5, 0.2];
+const PETAL: [f32; 3] = [0.98, 0.78, 0.88];
+const CURB: [f32; 3] = [0.7, 0.68, 0.64];
+const GLASS: [f32; 3] = [0.24, 0.3, 0.36];
+const SILL: [f32; 3] = [0.78, 0.76, 0.72];
+const PLINTH: [f32; 3] = [0.42, 0.41, 0.4];
+const BLOSSOM: [[f32; 3]; 3] = [[0.98, 0.98, 0.95], [0.95, 0.6, 0.75], [0.98, 0.85, 0.3]];
+
+/// Appends what `p` looks like in a world of `kind`.
+pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>) {
+    use game::Material as M;
+    let c = Vec3::new(p.center.x, p.center.y, p.center.z);
+    let size = Vec3::new(p.size.x, p.size.y, p.size.z);
+    let color = p.color.map(|v| f32::from(v) / 255.0);
+    let base = c.y - size.y / 2.0;
+    let mut dice = Dice::at(c);
+    let d = &mut dice;
+    match (p.shape, p.material, kind) {
+        (game::Shape::Cylinder, M::Foliage, _) if base > 0.5 => crown(c, size, color, d, out),
+        (game::Shape::Cylinder, M::Foliage, _) => bush(c, size, color, d, out),
+        (game::Shape::Box, M::Foliage, _) => hedge(c, size, color, d, out),
+        (game::Shape::Cylinder, M::Wood, SceneKind::Park) if size.x < 1.0 && base < 0.1 => {
+            trunk(c, size, d, out)
+        }
+        (game::Shape::Cylinder, M::Water, _) => pool(kind, c, size, color, d, out),
+        (game::Shape::Box, M::Brick | M::Plaster | M::Concrete, SceneKind::City)
+            if size.y >= 1.0 && base < 0.1 =>
+        {
+            wall(c, size, color, p.material, out)
+        }
+        _ => {
+            let s = match p.shape {
+                game::Shape::Box => Shape::Box,
+                game::Shape::Cylinder => Shape::Cylinder,
+            };
+            out.push(shape(
+                s,
+                c,
+                size,
+                0.0,
+                color,
+                crate::draw::material(p.material),
+            ));
+        }
+    }
+}
+
+/// Leaves massed into a rounded, lumpy crown filling the drum `size`
+/// across centred on `c`: one heart, a ring of clumps around it, and a
+/// few on top, sunlit ones yellower.
+fn crown(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
+    let (w, h) = (size.x, size.y);
+    let (y0, y1) = (c.y - h / 2.0, c.y + h / 2.0);
+    let leaf = |at: Vec3, s: Vec3, k: f32, sun: f32, d: &mut Dice| {
+        let tone = mix(scale(color, k), [0.62, 0.72, 0.25], sun);
+        shape(
+            Shape::Blob,
+            at,
+            s,
+            d.range(0.0, TAU),
+            tone,
+            Material::Foliage,
+        )
+    };
+    out.push(leaf(
+        c,
+        Vec3::new(w * 0.88, h * 1.05, w * 0.88),
+        0.85,
+        0.0,
+        d,
+    ));
+    let n = 7;
+    let turn = d.range(0.0, TAU);
+    for i in 0..n {
+        let a = turn + i as f32 / n as f32 * TAU + d.range(-0.25, 0.25);
+        let s = w * d.range(0.45, 0.58);
+        let r = w * 0.5 - s * 0.42;
+        let y = y0 + h * d.range(0.3, 0.55);
+        let at = Vec3::new(c.x + a.sin() * r, y, c.z + a.cos() * r);
+        let k = d.range(0.85, 1.12);
+        out.push(leaf(at, Vec3::new(s, s * 0.8, s), k, 0.0, d));
+    }
+    for i in 0..3 {
+        let a = turn + i as f32 / 3.0 * TAU + 0.5;
+        let s = w * d.range(0.42, 0.52);
+        let r = w * 0.17;
+        let at = Vec3::new(c.x + a.sin() * r, y1 - s * 0.36, c.z + a.cos() * r);
+        out.push(leaf(
+            at,
+            Vec3::new(s, s * 0.75, s),
+            d.range(1.0, 1.15),
+            0.12,
+            d,
+        ));
+    }
+}
+
+/// A shrub from the ground: a few overlapping clumps, some in flower.
+fn bush(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
+    let (w, h) = (size.x, size.y);
+    let y0 = c.y - h / 2.0;
+    out.push(shape(
+        Shape::Blob,
+        Vec3::new(c.x, y0 + h * 0.5, c.z),
+        Vec3::new(w * 1.0, h * 1.0, w * 1.0),
+        d.range(0.0, TAU),
+        scale(color, 0.9),
+        Material::Foliage,
+    ));
+    let turn = d.range(0.0, TAU);
+    for i in 0..3 {
+        let a = turn + i as f32 / 3.0 * TAU + d.range(-0.3, 0.3);
+        let s = w * d.range(0.55, 0.7);
+        let r = w * 0.5 - s * 0.45;
+        let at = Vec3::new(c.x + a.sin() * r, y0 + s * 0.38, c.z + a.cos() * r);
+        out.push(shape(
+            Shape::Blob,
+            at,
+            Vec3::new(s, s * 0.78, s),
+            d.range(0.0, TAU),
+            scale(color, d.range(0.9, 1.15)),
+            Material::Foliage,
+        ));
+    }
+    if d.chance(0.4) {
+        let petal = BLOSSOM[(d.next() * BLOSSOM.len() as f32) as usize % BLOSSOM.len()];
+        for _ in 0..9 {
+            let a = d.range(0.0, TAU);
+            let up = d.range(0.25, 0.95);
+            let r = w * 0.5 * (1.0 - up * up).sqrt() * 0.98;
+            let at = Vec3::new(
+                c.x + a.sin() * r,
+                y0 + h * (0.5 + 0.48 * up),
+                c.z + a.cos() * r,
+            );
+            out.push(shape(
+                Shape::Sphere,
+                at,
+                Vec3::splat(0.07),
+                0.0,
+                petal,
+                Material::Plain,
+            ));
+        }
+    }
+}
+
+/// A clipped hedge: flat-sided like a real one, with clumps of leaves
+/// rounding its top so its outline is soft and uneven.
+fn hedge(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
+    let core = Vec3::new(size.x - 0.1, size.y - 0.06, size.z - 0.1);
+    out.push(shape(
+        Shape::Box,
+        c - Vec3::Y * 0.03,
+        core,
+        0.0,
+        scale(color, 0.85),
+        Material::Foliage,
+    ));
+    let long_x = size.x >= size.z;
+    let (length, across) = if long_x {
+        (size.x, size.z)
+    } else {
+        (size.z, size.x)
+    };
+    let axis = if long_x { Vec3::X } else { Vec3::Z };
+    let n = (length / 0.55).ceil().max(1.0) as usize;
+    let step = length / n as f32;
+    let top = c.y + size.y / 2.0;
+    for i in 0..n {
+        let t = -length / 2.0 + (i as f32 + d.range(0.3, 0.7)) * step;
+        let along = c + axis * t;
+        let s = step * d.range(1.3, 1.8);
+        let crest = Vec3::new(s, d.range(0.18, 0.42), across * d.range(0.75, 0.95));
+        let dims = |v: Vec3| if long_x { v } else { Vec3::new(v.z, v.y, v.x) };
+        out.push(shape(
+            Shape::Blob,
+            Vec3::new(along.x, top - 0.14, along.z),
+            dims(crest),
+            // Half turns only: any other would swing it across the hedge.
+            if d.chance(0.5) {
+                0.0
+            } else {
+                std::f32::consts::PI
+            },
+            scale(color, d.range(0.8, 1.1)),
+            Material::Foliage,
+        ));
+    }
+}
+
+/// A trunk on root flare, with limbs reaching up into the crown above it.
+fn trunk(c: Vec3, size: Vec3, d: &mut Dice, out: &mut Vec<Instance>) {
+    let (w, h) = (size.x, size.y);
+    let bark = scale(BARK, d.range(0.85, 1.1));
+    out.push(shape(
+        Shape::Cylinder,
+        c,
+        Vec3::new(w * 0.82, h, w * 0.82),
+        0.0,
+        bark,
+        Material::Bark,
+    ));
+    out.push(shape(
+        Shape::Cone,
+        Vec3::new(c.x, 0.28, c.z),
+        Vec3::new(w * 1.7, 0.56, w * 1.7),
+        d.range(0.0, TAU),
+        bark,
+        Material::Bark,
+    ));
+    let fork = Vec3::new(c.x, h * 0.72, c.z);
+    out.push(along(
+        Shape::Cone,
+        fork,
+        fork + Vec3::new(d.range(-0.15, 0.15), 1.6, d.range(-0.15, 0.15)),
+        w * 0.6,
+        bark,
+        Material::Bark,
+    ));
+    let turn = d.range(0.0, TAU);
+    for i in 0..3 {
+        let a = turn + i as f32 / 3.0 * TAU;
+        let reach = Vec3::new(a.sin() * 0.85, d.range(0.8, 1.2), a.cos() * 0.85);
+        let from = fork + Vec3::Y * (i as f32 * 0.12);
+        out.push(along(
+            Shape::Cone,
+            from,
+            from + reach,
+            w * 0.38,
+            bark,
+            Material::Bark,
+        ));
+    }
+}
+
+/// A pool of water dressed for its world: a stony bank with reeds and
+/// lilies in the park, a stone curb in the city, a spill on the kitchen
+/// floor.
+fn pool(
+    kind: SceneKind,
+    c: Vec3,
+    size: Vec3,
+    color: [f32; 3],
+    d: &mut Dice,
+    out: &mut Vec<Instance>,
+) {
+    let r = size.x / 2.0;
+    let surface = c.y + size.y / 2.0;
+    let water = |at: Vec3, w: f32, depth: f32| {
+        shape(
+            Shape::Cylinder,
+            at,
+            Vec3::new(w, depth, w),
+            0.0,
+            color,
+            Material::Water,
+        )
+    };
+    match kind {
+        SceneKind::Kitchen => {
+            out.push(water(c, size.x, size.y));
+            for _ in 0..4 {
+                let a = d.range(0.0, TAU);
+                let w = size.x * d.range(0.35, 0.6);
+                let off = r * 0.75;
+                let at = Vec3::new(c.x + a.sin() * off, c.y - 0.004, c.z + a.cos() * off);
+                out.push(water(at, w, size.y * 0.8));
+            }
+        }
+        SceneKind::City => {
+            out.push(water(c, size.x, size.y));
+            let n = ((TAU * r) / 0.5).ceil() as usize;
+            for i in 0..n {
+                let a = i as f32 / n as f32 * TAU;
+                let ring = r + 0.08;
+                let at = Vec3::new(c.x + a.sin() * ring, 0.11, c.z + a.cos() * ring);
+                let span = TAU * ring / n as f32 + 0.03;
+                out.push(shape(
+                    Shape::Box,
+                    at,
+                    Vec3::new(span, 0.22, 0.18),
+                    a + std::f32::consts::FRAC_PI_2,
+                    scale(CURB, d.range(0.94, 1.04)),
+                    Material::Stone,
+                ));
+            }
+        }
+        SceneKind::Park => {
+            out.push(shape(
+                Shape::Cylinder,
+                Vec3::new(c.x, 0.008, c.z),
+                Vec3::new(size.x + 0.7, 0.016, size.x + 0.7),
+                0.0,
+                MUD,
+                Material::Stone,
+            ));
+            out.push(water(c, size.x, size.y));
+            let n = ((TAU * r) / 0.42).ceil() as usize;
+            for i in 0..n {
+                let a = i as f32 / n as f32 * TAU + d.range(-0.05, 0.05);
+                let ring = r + d.range(-0.02, 0.1);
+                let s = d.range(0.32, 0.55);
+                let at = Vec3::new(c.x + a.sin() * ring, s * 0.12, c.z + a.cos() * ring);
+                out.push(shape(
+                    Shape::Blob,
+                    at,
+                    Vec3::new(s, s * d.range(0.4, 0.6), s * 0.8),
+                    a + d.range(-0.4, 0.4),
+                    scale(ROCK, d.range(0.75, 1.15)),
+                    Material::Stone,
+                ));
+            }
+            for _ in 0..3 {
+                let a = d.range(0.0, TAU);
+                let ring = r + 0.3;
+                let root = Vec3::new(c.x + a.sin() * ring, 0.0, c.z + a.cos() * ring);
+                for _ in 0..6 {
+                    // Short enough that no one hides in them.
+                    let tall = d.range(0.3, 0.5);
+                    let at =
+                        root + Vec3::new(d.range(-0.15, 0.15), tall / 2.0, d.range(-0.15, 0.15));
+                    out.push(shape(
+                        Shape::Cone,
+                        at,
+                        Vec3::new(0.035, tall, 0.035),
+                        0.0,
+                        scale(REED, d.range(0.8, 1.2)),
+                        Material::Plain,
+                    ));
+                }
+            }
+            if r > 1.5 {
+                for _ in 0..(r * 1.5) as usize {
+                    let a = d.range(0.0, TAU);
+                    let off = r * d.range(0.25, 0.75);
+                    let at = Vec3::new(c.x + a.sin() * off, surface + 0.004, c.z + a.cos() * off);
+                    let w = d.range(0.3, 0.45);
+                    out.push(shape(
+                        Shape::Cylinder,
+                        at,
+                        Vec3::new(w, 0.008, w),
+                        0.0,
+                        LILY,
+                        Material::Foliage,
+                    ));
+                    if d.chance(0.35) {
+                        out.push(shape(
+                            Shape::Blob,
+                            at + Vec3::Y * 0.04,
+                            Vec3::new(0.12, 0.08, 0.12),
+                            a,
+                            PETAL,
+                            Material::Plain,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A city wall or building: a dark stone plinth, a coping along its top,
+/// and, on anything taller than a wall, rows of windows with sills.
+fn wall(c: Vec3, size: Vec3, color: [f32; 3], m: game::Material, out: &mut Vec<Instance>) {
+    let h = size.y;
+    out.push(shape(
+        Shape::Box,
+        c,
+        size,
+        0.0,
+        color,
+        crate::draw::material(m),
+    ));
+    let plinth = (h * 0.08).clamp(0.2, 0.4);
+    out.push(shape(
+        Shape::Box,
+        Vec3::new(c.x, plinth / 2.0, c.z),
+        Vec3::new(size.x + 0.06, plinth, size.z + 0.06),
+        0.0,
+        PLINTH,
+        Material::Stone,
+    ));
+    out.push(shape(
+        Shape::Box,
+        Vec3::new(c.x, h + 0.01, c.z),
+        Vec3::new(size.x + 0.12, 0.14, size.z + 0.12),
+        0.0,
+        scale(color, 1.12),
+        Material::Stone,
+    ));
+    if h < 4.0 {
+        return;
+    }
+    const FLOOR: f32 = 1.5;
+    const BAY: f32 = 1.3;
+    let floors = ((h - 1.4) / FLOOR).floor() as usize;
+    // Each face: its outward normal, its width, and the axis along it.
+    for (normal, width) in [
+        (Vec3::X, size.z),
+        (Vec3::NEG_X, size.z),
+        (Vec3::Z, size.x),
+        (Vec3::NEG_Z, size.x),
+    ] {
+        let across = Vec3::Y.cross(normal);
+        let half = normal.abs().dot(size) / 2.0;
+        let bays = ((width - 0.6) / BAY).floor().max(0.0) as usize;
+        if bays == 0 {
+            continue;
+        }
+        let yaw = normal.x.atan2(normal.z);
+        let spread = (bays as f32 - 1.0) * BAY;
+        for f in 0..floors {
+            let y = 0.9 + FLOOR * 0.5 + f as f32 * FLOOR;
+            for b in 0..bays {
+                let t = -spread / 2.0 + b as f32 * BAY;
+                let face = Vec3::new(c.x, y, c.z) + normal * half + across * t;
+                out.push(shape(
+                    Shape::Box,
+                    face + normal * 0.005,
+                    Vec3::new(0.76, 0.98, 0.05),
+                    yaw,
+                    SILL,
+                    Material::Stone,
+                ));
+                out.push(shape(
+                    Shape::Box,
+                    face + normal * 0.02,
+                    Vec3::new(0.62, 0.85, 0.06),
+                    yaw,
+                    GLASS,
+                    Material::Metal,
+                ));
+                out.push(shape(
+                    Shape::Box,
+                    face + normal * 0.04 - Vec3::Y * 0.46,
+                    Vec3::new(0.78, 0.07, 0.12),
+                    yaw,
+                    SILL,
+                    Material::Stone,
+                ));
+            }
+        }
+    }
+}
+
+const PAD_BASE: [f32; 3] = [0.2, 0.21, 0.23];
+const PAD_COIL: [f32; 3] = [0.55, 0.57, 0.6];
+const PAD_TOP: [f32; 3] = [0.34, 0.36, 0.4];
+
+/// A jump pad `radius` across at `at`: a steel plate sprung on a coil over
+/// a heavy base, its rim and a target at its heart lit `glow`.
+pub fn pad(at: Vec3, radius: f32, glow: [f32; 3], out: &mut Vec<Instance>) {
+    let d = 2.0 * radius;
+    out.push(shape(
+        Shape::Cylinder,
+        at + Vec3::Y * 0.12,
+        Vec3::new(d * 0.98, 0.04, d * 0.98),
+        0.0,
+        PAD_TOP,
+        Material::Metal,
+    ));
+    out.push(shape(
+        Shape::Ring,
+        at + Vec3::Y * 0.135,
+        Vec3::new(d, 0.9, d),
+        0.0,
+        glow,
+        Material::Glow,
+    ));
+    out.push(shape(
+        Shape::Cylinder,
+        at + Vec3::Y * 0.142,
+        Vec3::new(d * 0.32, 0.01, d * 0.32),
+        0.0,
+        glow,
+        Material::Glow,
+    ));
+    out.push(shape(
+        Shape::Cylinder,
+        at + Vec3::Y * 0.025,
+        Vec3::new(d * 1.04, 0.05, d * 1.04),
+        0.0,
+        PAD_BASE,
+        Material::Metal,
+    ));
+    for k in 0..2 {
+        out.push(shape(
+            Shape::Ring,
+            at + Vec3::Y * (0.055 + 0.025 * k as f32),
+            Vec3::new(d * 0.7, 0.35, d * 0.7),
+            0.0,
+            PAD_COIL,
+            Material::Metal,
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn centre(i: &Instance) -> Vec3 {
+        i.model.transform_point3(Vec3::ZERO)
+    }
+
+    /// The farthest any corner of `i`'s unit cube reaches from its centre,
+    /// on the ground plane and up.
+    fn reach(i: &Instance) -> (f32, f32) {
+        let mut flat: f32 = 0.0;
+        let mut top = f32::MIN;
+        for x in [-0.5f32, 0.5] {
+            for y in [-0.5f32, 0.5] {
+                for z in [-0.5f32, 0.5] {
+                    let p = i.model.transform_point3(Vec3::new(x, y, z));
+                    flat = flat.max(p.x.abs().max(p.z.abs()));
+                    top = top.max(p.y);
+                }
+            }
+        }
+        (flat, top)
+    }
+
+    fn prop(
+        shape: game::Shape,
+        center: [f32; 3],
+        size: [f32; 3],
+        material: game::Material,
+    ) -> Prop {
+        Prop {
+            shape,
+            center: game::Vec3::new(center[0], center[1], center[2]),
+            size: game::Vec3::new(size[0], size[1], size[2]),
+            color: [60, 130, 60],
+            material,
+        }
+    }
+
+    fn dressed(kind: SceneKind, p: &Prop) -> Vec<Instance> {
+        let mut out = Vec::new();
+        super::prop(kind, p, &mut out);
+        out
+    }
+
+    #[test]
+    fn a_crown_is_leafy_clumps_that_stay_over_its_drum_and_under_its_top() {
+        let p = prop(
+            game::Shape::Cylinder,
+            [0.0, 2.6, 0.0],
+            [3.0, 1.6, 3.0],
+            game::Material::Foliage,
+        );
+        let leaves = dressed(SceneKind::Park, &p);
+        assert!(leaves.len() >= 8, "{} clumps", leaves.len());
+        for i in &leaves {
+            assert_eq!((i.shape, i.material), (Shape::Blob, Material::Foliage));
+            let c = centre(i);
+            assert!(c.x.hypot(c.z) < 1.5, "{c} over the drum");
+            assert!(c.y > 1.8 && c.y < 3.4, "{c} inside its height");
+        }
+        let top = leaves.iter().map(|i| reach(i).1).fold(f32::MIN, f32::max);
+        assert!(top < 3.4 + 0.6, "top {top}: an avatar on it is not buried");
+    }
+
+    #[test]
+    fn the_same_prop_dresses_the_same_way_every_time() {
+        let p = prop(
+            game::Shape::Cylinder,
+            [4.0, 0.5, -2.0],
+            [1.6, 1.0, 1.6],
+            game::Material::Foliage,
+        );
+        assert_eq!(dressed(SceneKind::Park, &p), dressed(SceneKind::Park, &p));
+        let q = prop(
+            game::Shape::Cylinder,
+            [-4.0, 0.5, 2.0],
+            [1.6, 1.0, 1.6],
+            game::Material::Foliage,
+        );
+        assert_ne!(
+            dressed(SceneKind::Park, &p),
+            dressed(SceneKind::Park, &q),
+            "two bushes differ"
+        );
+    }
+
+    #[test]
+    fn a_hedge_covers_its_whole_length_without_spilling_far_past_it() {
+        let p = prop(
+            game::Shape::Box,
+            [0.0, 0.7, 0.0],
+            [6.0, 1.4, 1.2],
+            game::Material::Foliage,
+        );
+        let parts = dressed(SceneKind::Park, &p);
+        let xs: Vec<f32> = parts.iter().map(|i| centre(i).x).collect();
+        assert!(
+            xs.iter().any(|&x| x < -2.5) && xs.iter().any(|&x| x > 2.5),
+            "end to end"
+        );
+        for i in &parts {
+            let c = centre(i);
+            assert!(c.x.abs() < 3.2 && c.z.abs() < 0.2, "{c} along it");
+            assert!(reach(i).1 < 1.4 + 0.3, "no taller than it, give or take");
+        }
+    }
+
+    #[test]
+    fn a_park_trunk_is_bark_on_a_flare_and_other_wood_is_left_alone() {
+        let post = prop(
+            game::Shape::Cylinder,
+            [0.0, 0.9, 0.0],
+            [0.6, 1.8, 0.6],
+            game::Material::Wood,
+        );
+        let tree = dressed(SceneKind::Park, &post);
+        assert!(tree.len() > 2);
+        assert!(tree.iter().all(|i| i.material == Material::Bark));
+        assert!(
+            tree.iter().any(|i| i.shape == Shape::Cone),
+            "a flare and limbs"
+        );
+        let leg = dressed(SceneKind::Kitchen, &post);
+        assert_eq!(leg.len(), 1);
+        assert_eq!(
+            (leg[0].shape, leg[0].material),
+            (Shape::Cylinder, Material::Wood)
+        );
+    }
+
+    #[test]
+    fn every_pool_keeps_its_water_where_the_spring_is_and_its_bank_low() {
+        let p = prop(
+            game::Shape::Cylinder,
+            [2.0, 0.02, 3.0],
+            [2.0, 0.04, 2.0],
+            game::Material::Water,
+        );
+        for kind in SceneKind::ALL {
+            let parts = dressed(kind, &p);
+            let water: Vec<&Instance> = parts
+                .iter()
+                .filter(|i| i.material == Material::Water)
+                .collect();
+            assert!(
+                water
+                    .iter()
+                    .any(|i| centre(i).abs_diff_eq(Vec3::new(2.0, 0.02, 3.0), 1e-5)),
+                "{kind:?}: the spring itself"
+            );
+            for i in &parts {
+                assert!(
+                    reach(i).1 < 0.6,
+                    "{kind:?}: {:?} low enough to see over",
+                    i.shape
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_city_building_has_windows_on_every_side_but_a_low_wall_does_not() {
+        let tower = prop(
+            game::Shape::Box,
+            [0.0, 4.0, 0.0],
+            [6.0, 8.0, 4.0],
+            game::Material::Brick,
+        );
+        let parts = dressed(SceneKind::City, &tower);
+        let glass: Vec<Vec3> = parts
+            .iter()
+            .filter(|i| i.color == GLASS)
+            .map(centre)
+            .collect();
+        for (side, hit) in [
+            ("east", glass.iter().any(|c| c.x > 3.0)),
+            ("west", glass.iter().any(|c| c.x < -3.0)),
+            ("north", glass.iter().any(|c| c.z > 2.0)),
+            ("south", glass.iter().any(|c| c.z < -2.0)),
+        ] {
+            assert!(hit, "windows on the {side}");
+        }
+        assert!(
+            glass.iter().all(|c| c.y > 0.5 && c.y < 8.0),
+            "between plinth and roof"
+        );
+        let fence = prop(
+            game::Shape::Box,
+            [0.0, 1.5, 0.0],
+            [10.0, 3.0, 0.5],
+            game::Material::Concrete,
+        );
+        assert!(
+            dressed(SceneKind::City, &fence)
+                .iter()
+                .all(|i| i.color != GLASS)
+        );
+    }
+
+    #[test]
+    fn a_pad_sits_on_its_surface_with_a_glowing_rim_and_heart() {
+        let mut out = Vec::new();
+        pad(Vec3::new(3.0, 1.5, -2.0), 0.7, [0.2, 0.9, 1.0], &mut out);
+        let glows: Vec<&Instance> = out
+            .iter()
+            .filter(|i| i.material == Material::Glow)
+            .collect();
+        assert_eq!(glows.len(), 2, "rim and heart");
+        for i in &out {
+            let c = centre(i);
+            assert!(
+                Vec3::new(c.x - 3.0, 0.0, c.z + 2.0).length() < 1e-5,
+                "{c} centred"
+            );
+            assert!(c.y >= 1.5 && c.y < 1.7, "{c} on the surface");
+        }
+    }
+}

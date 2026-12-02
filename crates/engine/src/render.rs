@@ -27,11 +27,13 @@ const SHADOW_DEPTH: f32 = 150.0;
 struct Globals {
     view_proj: [[f32; 4]; 4],
     sun_view_proj: [[f32; 4]; 4],
+    inv_view_proj: [[f32; 4]; 4],
     eye: [f32; 4],
     sun: [f32; 4],
     sky: [f32; 4],
     ground: [f32; 4],
     fog: [f32; 4],
+    clock: [f32; 4],
 }
 
 /// Model matrix columns, then linear colour with the material id in w.
@@ -65,11 +67,12 @@ pub struct Renderer {
     shadow_map: wgpu::TextureView,
     shadow: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
+    sky: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
     wedge: wgpu::RenderPipeline,
     figure: wgpu::RenderPipeline,
     figure_shadow: wgpu::RenderPipeline,
-    meshes: [Mesh; 4],
+    meshes: [Mesh; Shape::ALL.len()],
     /// Each character's mesh and texture, in `Character::ALL` order.
     characters: Vec<(Mesh, wgpu::TextureView)>,
     albedo_sampler: wgpu::Sampler,
@@ -382,6 +385,38 @@ impl Renderer {
             &skin_buffers,
         );
         let ground = pipeline("ground", "vs_ground", "fs_ground", &[], None, true);
+        // Behind everything: drawn first, it neither tests nor writes depth.
+        let sky = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_sky"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_sky"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: output,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let fan_attrs = wgpu::vertex_attr_array![0 => Float32x2];
         let wedge_attrs = wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
         let wedge = pipeline(
@@ -456,6 +491,7 @@ impl Renderer {
             shadow_map,
             shadow,
             ground,
+            sky,
             solid,
             wedge,
             figure,
@@ -491,6 +527,7 @@ impl Renderer {
         let globals = Globals {
             view_proj: view.view_proj().to_cols_array_2d(),
             sun_view_proj: sun_view_proj(view, env.sun).to_cols_array_2d(),
+            inv_view_proj: view.view_proj().inverse().to_cols_array_2d(),
             eye: view.eye.extend(1.0).into(),
             sun: env.sun.normalize_or(glam::Vec3::Y).extend(0.0).into(),
             sky: [sky[0], sky[1], sky[2], 1.0],
@@ -501,13 +538,14 @@ impl Renderer {
                 if self.srgb_target { 0.0 } else { 1.0 },
                 0.0,
             ],
+            clock: [scene.seconds, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
         // Grouped by shape, so each shape draws as one run from offset zero:
         // WebGL2 cannot start an instanced draw past the first instance.
         self.staging.clear();
-        let mut runs = [0u32; 4];
+        let mut runs = [0u32; Shape::ALL.len()];
         for (run, shape) in runs.iter_mut().zip(Shape::ALL) {
             let before = self.staging.len();
             self.staging.extend(
@@ -613,6 +651,8 @@ impl Renderer {
         });
         pass.set_bind_group(0, &self.globals_group, &[]);
         pass.set_bind_group(1, &self.shadow_group, &[]);
+        pass.set_pipeline(&self.sky);
+        pass.draw(0..3, 0..1);
         pass.set_pipeline(&self.ground);
         pass.draw(0..6, 0..1);
 
@@ -632,7 +672,7 @@ impl Renderer {
 
 impl Renderer {
     /// Each shape's run of the uploaded instances, `runs[i]` long.
-    fn draw_instances(&self, pass: &mut wgpu::RenderPass<'_>, runs: &[u32; 4]) {
+    fn draw_instances(&self, pass: &mut wgpu::RenderPass<'_>, runs: &[u32; Shape::ALL.len()]) {
         let stride = std::mem::size_of::<GpuInstance>() as u64;
         let mut start = 0u64;
         for (mesh, &n) in self.meshes.iter().zip(runs) {
@@ -967,6 +1007,8 @@ mod tests {
             (Material::Metal, "METAL"),
             (Material::Water, "WATER"),
             (Material::Glow, "GLOW"),
+            (Material::Bark, "BARK"),
+            (Material::Stone, "STONE"),
         ] {
             let want = format!("const {name}: u32 = {}u;", m.id());
             assert!(source.contains(&want), "shader.wgsl lacks `{want}`");
@@ -1025,7 +1067,7 @@ mod tests {
             version: glsl::Version::new_gles(300),
             ..Default::default()
         };
-        assert_eq!(module.entry_points.len(), 10);
+        assert_eq!(module.entry_points.len(), 12);
         for ep in &module.entry_points {
             let pipeline = glsl::PipelineOptions {
                 shader_stage: ep.stage,

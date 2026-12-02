@@ -21,10 +21,32 @@ pub enum Shape {
     Capsule,
     /// Radius 0.5.
     Sphere,
+    /// Axis along Y: a base of radius 0.5 at y = -0.5, the tip at 0.5.
+    Cone,
+    /// A ring about Y, 0.5 across and 0.3 thick: half as tall as the
+    /// others, so a size scales it to `size.y * 0.3` thick.
+    Torus,
+    /// A thin ring about Y, 0.5 across and 0.08 thick: a hoop, a rim.
+    Ring,
+    /// A lumpy ball at most 0.5 from its centre: foliage, rocks, dough.
+    Blob,
+    /// A wedge: a flat base on y = -0.5 rising to a ridge along Z at the
+    /// top. Blades, cheese, roofs.
+    Prism,
 }
 
 impl Shape {
-    pub const ALL: [Shape; 4] = [Shape::Box, Shape::Cylinder, Shape::Capsule, Shape::Sphere];
+    pub const ALL: [Shape; 9] = [
+        Shape::Box,
+        Shape::Cylinder,
+        Shape::Capsule,
+        Shape::Sphere,
+        Shape::Cone,
+        Shape::Torus,
+        Shape::Ring,
+        Shape::Blob,
+        Shape::Prism,
+    ];
 }
 
 /// The pattern a surface shows over its colour. Patterns are generated in
@@ -47,6 +69,10 @@ pub enum Material {
     Water,
     /// Lit from within: unshaded, casts no shadow, barely fogged.
     Glow,
+    /// A tree's: fissured, running along the shape's Y.
+    Bark,
+    /// Mottled rock, flecked and veined.
+    Stone,
 }
 
 impl Material {
@@ -130,6 +156,8 @@ pub struct SceneDraw<'a> {
     pub figures: &'a [Figure],
     pub wedges: &'a [Wedge],
     pub env: Environment,
+    /// A clock in seconds that water ripples by.
+    pub seconds: f32,
 }
 
 /// The unit direction a yaw faces, on the ground plane.
