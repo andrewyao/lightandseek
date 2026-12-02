@@ -53,7 +53,16 @@ fn pointer_locked() -> bool {
 }
 
 fn on_key(sv: Sv, e: &KeyboardEvent, down: bool) {
+    if down {
+        sv.with_value(|sh| sh.borrow_mut().audio.wake());
+    }
     if typing_into(e) {
+        return;
+    }
+    if e.code() == "KeyM" {
+        if down && !e.repeat() {
+            sv.with_value(|sh| sh.borrow_mut().audio.toggle_mute());
+        }
         return;
     }
     if e.code() == "Tab" {
@@ -225,6 +234,9 @@ pub fn App() -> impl IntoView {
 
     let keys = window_event_listener(ev::keydown, move |e| on_key(sv, &e, true));
     let keys_up = window_event_listener(ev::keyup, move |e| on_key(sv, &e, false));
+    let wake = window_event_listener(ev::pointerdown, move |_| {
+        sv.with_value(|sh| sh.borrow_mut().audio.wake());
+    });
     let blur = window_event_listener(ev::blur, move |_| {
         sv.with_value(|sh| sh.borrow_mut().controls.release_keys());
     });
@@ -236,6 +248,7 @@ pub fn App() -> impl IntoView {
     on_cleanup(move || {
         keys.remove();
         keys_up.remove();
+        wake.remove();
         blur.remove();
         hash_change.remove();
     });
@@ -620,6 +633,15 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
     let hud = move || ui.hud.get();
     view! {
         <ToLobby sv ui label="Lobby"/>
+        <button
+            class="mute"
+            data-testid="mute"
+            title="Sound (M)"
+            on:mousedown=|e: MouseEvent| e.prevent_default()
+            on:click=move |_| sv.with_value(|sh| sh.borrow_mut().audio.toggle_mute())
+        >
+            {move || if ui.muted.get() { "Sound off" } else { "Sound on" }}
+        </button>
         {move || {
             hud()
                 .map(|h| {
@@ -742,7 +764,7 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 }
                             })}
                         <p class="hint mouse-only">
-                            "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · hold E to eat · F or click to shoot a bow · click to look with the mouse · Esc frees it"
+                            "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · hold E to eat · F or click to shoot a bow · click to look with the mouse · Esc frees it · M for sound"
                         </p>
                         <p class="hint touch-only">
                             "Left thumb to move · drag on the right to look · Jump to jump · hold Eat to eat · Shoot with a bow"

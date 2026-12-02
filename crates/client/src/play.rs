@@ -12,12 +12,15 @@ use std::time::Duration;
 use client::draw;
 use client::gait::Gaits;
 use client::input::{Controls, Ticker};
+use client::music::Mood;
+use client::sound::{self, Ears};
 use client::touch::Touches;
 use client::ui::{self, Camera, Hud, Screen};
 use game::{Event, LobbyConfig, Mode, Phase};
 use leptos::prelude::*;
 use web_sys::HtmlCanvasElement;
 
+use crate::audio::Audio;
 use crate::collab::{Got, Session, Socket};
 
 pub type Shared = Rc<RefCell<Play>>;
@@ -60,6 +63,7 @@ pub struct Ui {
     pub toasts: RwSignal<Vec<Toast>>,
     /// The touch stick's centre and knob, in CSS pixels, while held.
     pub stick: RwSignal<Option<([f64; 2], [f64; 2])>>,
+    pub muted: RwSignal<bool>,
 }
 
 impl Ui {
@@ -74,6 +78,7 @@ impl Ui {
             winner: RwSignal::new(None),
             toasts: RwSignal::new(Vec::new()),
             stick: RwSignal::new(None),
+            muted: RwSignal::new(false),
         }
     }
 }
@@ -107,6 +112,8 @@ pub struct Play {
     pub canvas: Option<HtmlCanvasElement>,
     size: [u32; 2],
     toasts: Vec<Toast>,
+    pub audio: Audio,
+    ears: Ears,
 }
 
 impl Play {
@@ -128,6 +135,8 @@ impl Play {
             canvas: None,
             size: [0, 0],
             toasts: Vec::new(),
+            audio: Audio::new(),
+            ears: Ears::default(),
         }
     }
 
@@ -142,6 +151,9 @@ impl Play {
             }
             Ok(Got::Event(e)) => e,
         };
+        if let Some(e) = &event {
+            self.hear(e, now);
+        }
         match event {
             Some(Event::RoundStart) => {
                 self.align = true;
@@ -210,6 +222,32 @@ impl Play {
         true
     }
 
+    fn hear(&mut self, e: &Event, now: f64) {
+        let Some(r) = self.session.replica() else {
+            return;
+        };
+        let view = r.view(now);
+        let at = sound::listener(&view, self.camera.resolve(&view));
+        if let Some(cue) = sound::event(&view, at, e) {
+            self.audio.play(cue);
+        }
+    }
+
+    /// Plays what your own avatar did since the last frame, and keeps the
+    /// music in step with the game.
+    fn listen(&mut self, now: f64) {
+        let Some(r) = self.session.replica() else {
+            self.audio.music(None);
+            return;
+        };
+        let view = r.view(now);
+        for cue in self.ears.hear(&view, now) {
+            self.audio.play(cue);
+        }
+        let at = sound::listener(&view, self.camera.resolve(&view));
+        self.audio.music(Some(Mood::of(&view, at)));
+    }
+
     /// Sends every input tick that is due: one per 50 ms, zero moves too.
     fn pump(&mut self, now: f64) {
         for _ in 0..self.ticker.due(now) {
@@ -243,6 +281,7 @@ impl Play {
     fn frame(&mut self, now: f64) {
         self.controls.spin(now);
         self.pump(now);
+        self.listen(now);
         self.fit_canvas();
         let Some(gpu) = &mut self.gpu else { return };
         let aspect = gpu.aspect();
@@ -339,6 +378,7 @@ pub fn sync(sh: &Shared) {
     let toasts = p.toasts.clone();
     let gpu = p.gpu_status.clone();
     let camera = p.camera;
+    let muted = p.audio.muted();
     let (screen, lobby, hud, winner, camera) = match p.session.replica() {
         None => (Screen::Connecting, None, None, None, camera),
         Some(r) => {
@@ -377,6 +417,7 @@ pub fn sync(sh: &Shared) {
     set(ui.winner, winner);
     set(ui.toasts, toasts);
     set(ui.gpu, gpu);
+    set(ui.muted, muted);
 }
 
 /// Opens a socket to the room and keeps reopening it with backoff.

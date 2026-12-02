@@ -7,6 +7,9 @@
 //!   reads them; a truthy `jump`, `eat`, or `shoot` holds it down. Holding
 //!   `shoot` fires one shot from a single-shot weapon (send it falsy, then
 //!   truthy, for another) and a stream from a machine gun.
+//! - `sounds()` the names of the last cues played, oldest first, recorded
+//!   even while muted or before a gesture starts the audio.
+//! - `music()` the music's mood, or null.
 
 use client::input::Script;
 use client::probe;
@@ -60,6 +63,25 @@ pub fn install(sh: &Shared) {
     let s = sh.clone();
     let c = Closure::<dyn Fn()>::new(move || s.borrow_mut().controls.script(None));
     set(&hook, "release", c.as_ref());
+    c.forget();
+
+    let s = sh.clone();
+    let c = Closure::<dyn Fn() -> JsValue>::new(move || {
+        let heard = s.borrow().audio.heard();
+        let names = heard.iter().map(|&n| JsValue::from_str(n));
+        names.collect::<js_sys::Array>().into()
+    });
+    set(&hook, "sounds", c.as_ref());
+    c.forget();
+
+    let s = sh.clone();
+    let c = Closure::<dyn Fn() -> JsValue>::new(move || {
+        s.borrow()
+            .audio
+            .mood()
+            .map_or(JsValue::NULL, |m| m.name().into())
+    });
+    set(&hook, "music", c.as_ref());
     c.forget();
 
     set(&window, "__lightseek", &hook);
