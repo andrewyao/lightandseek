@@ -17,7 +17,7 @@ const MUTED_KEY: &str = "lightseek.muted";
 const HEARD: usize = 32;
 const MASTER: f32 = 0.8;
 const SFX: f32 = 0.9;
-const MUSIC: f32 = 0.55;
+const MUSIC: f32 = 0.35;
 /// Bars are scheduled this far ahead of the audio clock, so a late frame
 /// does not leave a gap.
 const LOOKAHEAD_S: f64 = 0.2;
