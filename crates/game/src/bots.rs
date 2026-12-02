@@ -128,6 +128,10 @@ struct Skill {
     strafe: bool,
     /// The bot tells its side whom it sees, and acts on what they tell.
     share: bool,
+    /// Cells a hider weighs when choosing cover, and a searching seeker
+    /// when choosing where to search next.
+    hide_picks: u32,
+    search_picks: u32,
 }
 
 impl Skill {
@@ -145,14 +149,17 @@ impl Skill {
             sly: false,
             strafe: false,
             share: false,
+            hide_picks: 40,
+            search_picks: 12,
         };
         match level {
             Difficulty::Easy => Skill {
                 view_dist: 11.0,
                 fov_half: 25f32.to_radians(),
-                flee_dist: 6.0,
+                flee_dist: 4.0,
                 react: 12,
                 aim_jitter: 0.15,
+                hide_picks: 4,
                 ..medium
             },
             Difficulty::Medium => medium,
@@ -163,9 +170,11 @@ impl Skill {
                 scan: 0.6,
                 sly: true,
                 strafe: true,
+                search_picks: 24,
                 ..medium
             },
             Difficulty::Extreme => Skill {
+                view_dist: 18.0,
                 fov_half: 40f32.to_radians(),
                 flee_dist: 10.0,
                 memory: 8 * TICK_HZ,
@@ -175,6 +184,8 @@ impl Skill {
                 sly: true,
                 strafe: true,
                 share: true,
+                hide_picks: 80,
+                search_picks: 40,
                 ..medium
             },
         }
@@ -570,7 +581,7 @@ impl Brain {
                         *snack = hungry;
                     }
                     if self.path.is_empty() {
-                        self.path = explore(s, visited, skill.thorough, rng).unwrap_or_default();
+                        self.path = explore(s, visited, skill, rng).unwrap_or_default();
                     }
                 }
             }
@@ -673,7 +684,7 @@ impl Brain {
                             .nav
                             .nearest_walkable(near)
                             .and_then(|c| s.nav.path(pos, c)),
-                        None => explore(s, visited, false, rng),
+                        None => explore(s, visited, Skill::of(Difficulty::Medium), rng),
                     }
                     .unwrap_or_default();
                 }
@@ -742,7 +753,7 @@ impl Brain {
                         (Hide::Rescue(_), None) => *hide = Hide::Choosing,
                         (Hide::Choosing | Hide::Errand(_), None) => {
                             let from = seeker.map_or(me.body.pos, |k| k.body.pos);
-                            self.path = cover(s, from, skill.sly, rng).unwrap_or_default();
+                            self.path = cover(s, from, skill, rng).unwrap_or_default();
                             *hide = Hide::Covered;
                         }
                         (Hide::Fleeing { .. }, None) => *hide = Hide::Covered,
@@ -1067,18 +1078,18 @@ fn sweep(s: &Senses, near: Vec2, rng: &mut Rng) -> Option<Vec<Vec2>> {
 const STALE_SECS: u32 = 30;
 
 /// A path to a reachable cell, preferring regions not yet visited. A
-/// `thorough` searcher weighs more cells and prefers the regions it has
-/// been away from longest, covered cells where hiders tuck in, and ground
-/// no other seeker is on.
+/// thorough searcher prefers the regions it has been away from longest,
+/// covered cells where hiders tuck in, and ground no other seeker is on.
 fn explore(
     s: &Senses,
     visited: &BTreeMap<usize, Tick>,
-    thorough: bool,
+    skill: Skill,
     rng: &mut Rng,
 ) -> Option<Vec<Vec2>> {
     let me = s.me;
+    let thorough = skill.thorough;
     let mut best: Option<(f32, usize)> = None;
-    for _ in 0..if thorough { 24 } else { 12 } {
+    for _ in 0..skill.search_picks {
         let c = s.nav.random_reachable(rng)?;
         let at = s.nav.center(c);
         let last = region(s.world, at).and_then(|r| visited.get(&r));
@@ -1179,16 +1190,16 @@ fn rescue(s: &Senses, at: Vec2) -> Option<Vec<Vec2>> {
 }
 
 /// A path to a cell inside the final zone, surrounded by solids and far
-/// from `seeker`, preferring cells it can reach before hiding ends. A `sly`
+/// from `seeker`, preferring cells it can reach before hiding ends. A sly
 /// hider also shuns cells open to view from many places.
-fn cover(s: &Senses, seeker: Vec2, sly: bool, rng: &mut Rng) -> Option<Vec<Vec2>> {
+fn cover(s: &Senses, seeker: Vec2, skill: Skill, rng: &mut Rng) -> Option<Vec<Vec2>> {
     let left = match s.phase {
         Phase::Hiding { until } => s.now.until(until),
         _ => 0,
     };
     let reach = (left as f32 * s.tuning.hider_speed * DT * 0.6).max(3.0);
     let safe = s.safe;
-    let watch: Vec<Body> = if sly {
+    let watch: Vec<Body> = if skill.sly {
         (0..8)
             .filter_map(|_| s.nav.random_reachable(rng))
             .map(|c| on_ground(s.nav.center(c)))
@@ -1197,7 +1208,7 @@ fn cover(s: &Senses, seeker: Vec2, sly: bool, rng: &mut Rng) -> Option<Vec<Vec2>
         Vec::new()
     };
     let mut best: Option<(f32, usize)> = None;
-    for _ in 0..40 {
+    for _ in 0..skill.hide_picks {
         let c = s.nav.random_reachable(rng)?;
         let at = s.nav.center(c);
         if !safe.contains(on_ground(at)) {
@@ -1489,7 +1500,8 @@ mod tests {
         let covered = |thorough| {
             (0..20)
                 .filter(|&seed| {
-                    let path = explore(&s, &BTreeMap::new(), thorough, &mut Rng::new(seed));
+                    let level = if thorough { Difficulty::Hard } else { Difficulty::Medium };
+                    let path = explore(&s, &BTreeMap::new(), Skill::of(level), &mut Rng::new(seed));
                     let end = path.and_then(|p| p.last().copied()).expect("a path");
                     nav.cell(end).is_some_and(|c| nav.cover(c, 2) > 0)
                 })

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use crate::geom::Footprint;
 use crate::model::Projectile;
-use crate::model::{Beast, Costume};
+use crate::model::{Beast, Costume, Difficulty};
 use crate::physics::{self, Stride};
 use crate::rules::{
     DOWN_SECS, FLASK_REFILL_SECS, HUNGRY_PACE, RACK_REFILL_SECS, STARVING_PACE, TURN_SECS,
@@ -2623,4 +2623,79 @@ fn a_crocodile_in_the_water_is_hidden_from_rivals_until_they_come_close() {
     assert!(seen(&warrior, &croc), "nor hide from its own side");
     let ashore = state(2, Role::Seeker, Vec2::new(8.0, 0.0));
     assert!(seen(&far, &ashore), "out of the water it shows");
+}
+
+/// A classic round on `scene` of five bots, seekers playing at `seeker`
+/// and hiders at `hider`. The host's seat goes to a bot too. How many
+/// hiders were caught, and how many there were.
+fn bot_round(seed: u64, scene: SceneKind, seeker: Difficulty, hider: Difficulty) -> (usize, usize) {
+    let mut net = Net::new(99);
+    net.join(1, None);
+    net.configure(
+        1,
+        LobbyConfig {
+            scene: Some(scene),
+            seed: Some(seed),
+            hide_secs: 15,
+            seek_secs: 60,
+            ..config(1, 4)
+        },
+    );
+    net.send(1, &ClientMsg::Start);
+    let mut hiders = 0;
+    for a in round(&mut net).avatars.values_mut() {
+        let role = a.state.role;
+        hiders += usize::from(role == Role::Hider);
+        let level = if role == Role::Seeker { seeker } else { hider };
+        a.driver = Driver::Bot(Box::new(Brain::new(role, Mode::Classic, level)));
+    }
+    net.tick_until(20 * 90, |p| matches!(p, Phase::Results { .. }));
+    let caught = net
+        .take(1)
+        .iter()
+        .filter(|m| matches!(m, ServerMsg::Caught { .. }))
+        .count();
+    (caught, hiders)
+}
+
+/// The share of hiders caught over every scene and `seeds`.
+fn catch_rate(seeds: std::ops::Range<u64>, seeker: Difficulty, hider: Difficulty) -> f32 {
+    let (mut caught, mut all) = (0, 0);
+    for seed in seeds {
+        for scene in SceneKind::ALL {
+            let (c, n) = bot_round(seed, scene, seeker, hider);
+            caught += c;
+            all += n;
+        }
+    }
+    caught as f32 / all.max(1) as f32
+}
+
+/// Prints how often bot seekers catch bot hiders at each pair of levels.
+/// Run with `cargo test --release -p game bot_benchmark -- --ignored --nocapture`.
+#[test]
+#[ignore = "slow: a table for tuning the bot levels"]
+fn bot_benchmark() {
+    print!("seeker \\ hider");
+    for h in Difficulty::ALL {
+        print!("{:>9?}", h);
+    }
+    println!();
+    for k in Difficulty::ALL {
+        print!("{:<14?}", k);
+        for h in Difficulty::ALL {
+            print!("{:>9.2}", catch_rate(0..10, k, h));
+        }
+        println!();
+    }
+}
+
+#[test]
+fn cleverer_bots_catch_more_and_hide_better() {
+    use Difficulty::{Easy, Hard, Medium};
+    let rate = |seeker, hider| catch_rate(0..2, seeker, hider);
+    let (easy, medium, hard) = (rate(Easy, Medium), rate(Medium, Medium), rate(Hard, Medium));
+    assert!(easy < medium && medium < hard, "seekers: {easy} {medium} {hard}");
+    let sly = rate(Medium, Hard);
+    assert!(sly < medium, "hard hiders get caught at {sly}, medium at {medium}");
 }
