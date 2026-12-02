@@ -219,6 +219,10 @@ struct Sighting {
     at: Tick,
 }
 
+/// Faster than anyone runs, Swift and all: a jump this fast between
+/// sightings was a respawn, not a run.
+const MAX_RUN: f32 = 12.0;
+
 /// Records seeing `a` at `now`. Velocity comes from a sighting a few ticks
 /// before, smoothed, so one bump on a wall does not throw it.
 fn spot(seen: &mut BTreeMap<PlayerId, Sighting>, a: &AvatarState, now: Tick) {
@@ -226,7 +230,12 @@ fn spot(seen: &mut BTreeMap<PlayerId, Sighting>, a: &AvatarState, now: Tick) {
         Some(was) if was.at == now => return,
         Some(was) if (1..=4).contains(&was.at.until(now)) => {
             let secs = was.at.until(now) as f32 * DT;
-            (was.vel + (a.body.pos - was.pos) * (1.0 / secs)) * 0.5
+            let run = (a.body.pos - was.pos) * (1.0 / secs);
+            if run.length() > MAX_RUN {
+                Vec2::ZERO
+            } else {
+                (was.vel + run) * 0.5
+            }
         }
         _ => Vec2::ZERO,
     };
@@ -550,7 +559,7 @@ impl Brain {
                             .unwrap_or_default();
                     }
                 }
-                if hunt.is_some_and(|h| h.until.until(s.now) > 0) {
+                if hunt.is_some_and(|h| s.now >= h.until) {
                     *hunt = None;
                 }
                 if hunt.is_none()
@@ -1701,6 +1710,19 @@ mod tests {
         assert!(!near_tip(heads_for(Difficulty::Hard, 25)), "hard never heard");
         let stale = 20 + 8 * TICK_HZ;
         assert!(!near_tip(heads_for(Difficulty::Extreme, stale)), "old news");
+    }
+
+    #[test]
+    fn a_rival_that_respawns_elsewhere_is_not_read_as_running_there() {
+        let mut seen = BTreeMap::new();
+        let mut rival = avatar(2, Role::Hider, Vec2::ZERO);
+        spot(&mut seen, &rival, Tick(10));
+        rival.body.pos = Vec2::new(0.2, 0.0);
+        spot(&mut seen, &rival, Tick(11));
+        assert!(seen[&rival.id].vel.x > 0.0, "a step is a run");
+        rival.body.pos = Vec2::new(15.0, 9.0);
+        spot(&mut seen, &rival, Tick(12));
+        assert_eq!(seen[&rival.id].vel, Vec2::ZERO, "a jump across the map is not");
     }
 
     #[test]
