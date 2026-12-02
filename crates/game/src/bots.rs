@@ -92,6 +92,10 @@ struct Skill {
     /// How far, in radians, a searching seeker glances either side of
     /// where it walks.
     scan: f32,
+    /// A hider flees out of sight rather than just away, picks cover few
+    /// places can see, slips off from a seeker heading its way, and leaves
+    /// a guarded teammate frozen.
+    sly: bool,
 }
 
 impl Skill {
@@ -106,6 +110,7 @@ impl Skill {
             lead: 0.0,
             thorough: false,
             scan: 0.0,
+            sly: false,
         };
         match level {
             Difficulty::Easy => Skill {
@@ -122,6 +127,7 @@ impl Skill {
                 lead: 0.7,
                 thorough: true,
                 scan: 0.6,
+                sly: true,
                 ..medium
             },
             Difficulty::Extreme => Skill {
@@ -131,6 +137,7 @@ impl Skill {
                 lead: 1.0,
                 thorough: true,
                 scan: 0.8,
+                sly: true,
                 ..medium
             },
         }
@@ -581,20 +588,41 @@ impl Brain {
                 let seekers = s.avatars.iter().filter(|a| a.role == Role::Seeker);
                 let seeker = seekers.clone().min_by(nearest);
                 let parched = s.vitals.is_some_and(|v| v.water < PARCHED);
+                // A sly hider also slips off from a seeker it sees farther
+                // out that is heading its way.
+                let coming = |k: &AvatarState| {
+                    let to_me = (me.body.pos - k.body.pos).normalize_or_zero();
+                    skill.sly
+                        && facing(k.body.yaw).dot(to_me) > 0.7
+                        && s.sees(k.body, skill.view_dist, None)
+                };
                 let threat = seekers
+                    .clone()
                     .filter(|_| matches!(s.phase, Phase::Seeking { .. }) && !parched)
-                    .filter(|k| k.status == Status::Active && s.sees(k.body, skill.flee_dist, None))
+                    .filter(|k| {
+                        k.status == Status::Active
+                            && (s.sees(k.body, skill.flee_dist, None) || coming(k))
+                    })
                     .min_by(nearest);
+                let guarded = |f: &AvatarState| {
+                    skill.sly
+                        && seekers.clone().any(|k| {
+                            k.status == Status::Active
+                                && k.body.pos.distance(f.body.pos) < skill.flee_dist
+                                && s.sees(k.body, skill.view_dist, None)
+                        })
+                };
                 let frozen = s
                     .avatars
                     .iter()
                     .filter(|a| a.status == Status::Frozen)
                     .filter(|a| a.body.pos.distance(me.body.pos) < RESCUE_DIST)
+                    .filter(|a| !guarded(a))
                     .min_by(nearest);
                 match (*hide, threat) {
                     (Hide::Fleeing { until }, _) if s.now < until && !self.path.is_empty() => {}
                     (_, Some(k)) => {
-                        self.path = flee(s, k.body.pos, rng).unwrap_or_default();
+                        self.path = flee(s, k.body, skill.sly, rng).unwrap_or_default();
                         *hide = Hide::Fleeing {
                             until: s.now.plus(20),
                         };
@@ -613,7 +641,7 @@ impl Brain {
                         (Hide::Rescue(_), None) => *hide = Hide::Choosing,
                         (Hide::Choosing | Hide::Errand(_), None) => {
                             let from = seeker.map_or(me.body.pos, |k| k.body.pos);
-                            self.path = cover(s, from, rng).unwrap_or_default();
+                            self.path = cover(s, from, skill.sly, rng).unwrap_or_default();
                             *hide = Hide::Covered;
                         }
                         (Hide::Fleeing { .. }, None) => *hide = Hide::Covered,
@@ -1032,27 +1060,38 @@ fn rescue(s: &Senses, at: Vec2) -> Option<Vec<Vec2>> {
 }
 
 /// A path to a cell inside the final zone, surrounded by solids and far
-/// from `seeker`, preferring cells it can reach before hiding ends.
-fn cover(s: &Senses, seeker: Vec2, rng: &mut Rng) -> Option<Vec<Vec2>> {
+/// from `seeker`, preferring cells it can reach before hiding ends. A `sly`
+/// hider also shuns cells open to view from many places.
+fn cover(s: &Senses, seeker: Vec2, sly: bool, rng: &mut Rng) -> Option<Vec<Vec2>> {
     let left = match s.phase {
         Phase::Hiding { until } => s.now.until(until),
         _ => 0,
     };
     let reach = (left as f32 * s.tuning.hider_speed * DT * 0.6).max(3.0);
     let safe = s.safe;
+    let watch: Vec<Body> = if sly {
+        (0..8)
+            .filter_map(|_| s.nav.random_reachable(rng))
+            .map(|c| on_ground(s.nav.center(c)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut best: Option<(f32, usize)> = None;
     for _ in 0..40 {
         let c = s.nav.random_reachable(rng)?;
         let at = s.nav.center(c);
-        if !safe.contains(Body {
-            pos: at,
-            ..Body::default()
-        }) {
+        if !safe.contains(on_ground(at)) {
             continue;
         }
         let far = at.distance(s.me.body.pos);
         let late = if far > reach { 100.0 + far } else { 0.0 };
-        let score = s.nav.cover(c, 2) as f32 + at.distance(seeker) * 0.3 - late;
+        let seen_from = watch
+            .iter()
+            .filter(|w| in_sight(**w, on_ground(at), s.world))
+            .count();
+        let score =
+            s.nav.cover(c, 2) as f32 + at.distance(seeker) * 0.3 - late - seen_from as f32 * 3.0;
         if best.is_none_or(|(b, _)| score > b) {
             best = Some((score, c));
         }
@@ -1060,23 +1099,34 @@ fn cover(s: &Senses, seeker: Vec2, rng: &mut Rng) -> Option<Vec<Vec2>> {
     s.nav.path(s.me.body.pos, best?.1)
 }
 
-/// A path to the sampled cell farthest from `seeker` that does not lie past it.
-fn flee(s: &Senses, seeker: Vec2, rng: &mut Rng) -> Option<Vec<Vec2>> {
+/// A body standing on the ground at `pos`.
+fn on_ground(pos: Vec2) -> Body {
+    Body {
+        pos,
+        ..Body::default()
+    }
+}
+
+/// A path to the sampled cell farthest from `seeker` that does not lie
+/// past it. A `sly` hider would rather reach a cell out of the seeker's
+/// sight, and soon.
+fn flee(s: &Senses, seeker: Body, sly: bool, rng: &mut Rng) -> Option<Vec<Vec2>> {
     let me = s.me.body.pos;
-    let away = (me - seeker).normalize_or_zero();
+    let away = (me - seeker.pos).normalize_or_zero();
     let mut best: Option<(f32, usize)> = None;
     for _ in 0..30 {
         let c = s.nav.random_reachable(rng)?;
         let at = s.nav.center(c);
-        if (at - me).dot(away) < 0.0
-            || !s.zone.contains(Body {
-                pos: at,
-                ..Body::default()
-            })
-        {
+        if (at - me).dot(away) < 0.0 || !s.zone.contains(on_ground(at)) {
             continue;
         }
-        let score = at.distance(seeker);
+        let score = if sly {
+            let hidden = !in_sight(seeker, on_ground(at), s.world);
+            at.distance(seeker.pos) * 0.5 - at.distance(me) * 0.5
+                + if hidden { 25.0 } else { 0.0 }
+        } else {
+            at.distance(seeker.pos)
+        };
         if best.is_none_or(|(b, _)| score > b) {
             best = Some((score, c));
         }
@@ -1326,6 +1376,85 @@ mod tests {
         let (plain, thorough) = (covered(false), covered(true));
         assert!(thorough >= 15, "thorough ended in cover {thorough} of 20");
         assert!(plain <= 5, "plain ended in cover {plain} of 20");
+    }
+
+    #[test]
+    fn a_sly_hider_bot_flees_out_of_the_seekers_sight() {
+        let mut world = World::open(SceneKind::Park);
+        for x in [-12.0, -4.0, 4.0, 12.0] {
+            let post = crate::geom::Aabb2::centered(Vec2::new(x, 8.0), Vec2::new(1.5, 1.0));
+            world.solids.push(crate::world::Solid::ground(
+                crate::geom::Footprint::Aabb(post),
+                3.0,
+            ));
+        }
+        let nav = NavGrid::new(&world);
+        let hider = avatar(1, Role::Hider, Vec2::ZERO);
+        let seeker = facing_toward(avatar(2, Role::Seeker, Vec2::new(0.0, -6.0)), hider);
+        let avatars = [hider, seeker];
+        let s = senses(hider, &avatars, &world, &nav, 0);
+        let hidden = |sly| {
+            (0..20)
+                .filter(|&seed| {
+                    let path = flee(&s, seeker.body, sly, &mut Rng::new(seed));
+                    let end = path.and_then(|p| p.last().copied()).expect("a path");
+                    !in_sight(seeker.body, on_ground(end), &world)
+                })
+                .count()
+        };
+        let (plain, sly) = (hidden(false), hidden(true));
+        assert!(sly >= 18, "sly hid {sly} of 20");
+        assert!(plain <= 10, "plain hid {plain} of 20");
+    }
+
+    /// How a hider bot at `level`, holding cover at the origin, takes the
+    /// room's other avatars.
+    fn hider_takes(level: Difficulty, others: &[AvatarState]) -> Hide {
+        let world = World::open(SceneKind::Park);
+        let nav = NavGrid::new(&world);
+        let hider = avatar(1, Role::Hider, Vec2::ZERO);
+        let avatars: Vec<AvatarState> = std::iter::once(hider).chain(others.iter().copied()).collect();
+        let mut brain = Brain::new(Role::Hider, Mode::Freeze, level);
+        brain.mind = Mind::Hider(Hide::Covered);
+        let s = Senses {
+            mode: Mode::Freeze,
+            ..senses(hider, &avatars, &world, &nav, 0)
+        };
+        brain.think(&s, &mut Rng::new(1));
+        let Mind::Hider(hide) = brain.mind else {
+            unreachable!("a hider stays a hider")
+        };
+        hide
+    }
+
+    #[test]
+    fn a_sly_hider_bot_slips_off_from_a_seeker_heading_its_way() {
+        let hider = avatar(1, Role::Hider, Vec2::ZERO);
+        let seeker = facing_toward(avatar(2, Role::Seeker, Vec2::new(0.0, -12.0)), hider);
+        let fled = |level| matches!(hider_takes(level, &[seeker]), Hide::Fleeing { .. });
+        assert!(!fled(Difficulty::Medium), "medium waits for it to come close");
+        assert!(fled(Difficulty::Hard), "hard slips off");
+        let mut away = seeker;
+        away.body.yaw += std::f32::consts::PI;
+        assert!(
+            !matches!(hider_takes(Difficulty::Hard, &[away]), Hide::Fleeing { .. }),
+            "nor bolts from one walking away"
+        );
+    }
+
+    #[test]
+    fn a_sly_hider_bot_leaves_a_guarded_teammate_frozen() {
+        let mut mate = avatar(3, Role::Hider, Vec2::new(0.0, 10.0));
+        mate.status = Status::Frozen;
+        // Beside the frozen hider, looking off to the side.
+        let mut guard = avatar(2, Role::Seeker, Vec2::new(2.0, 10.0));
+        guard.body.yaw = std::f32::consts::FRAC_PI_2;
+        let rescues = |level, others: &[AvatarState]| {
+            matches!(hider_takes(level, others), Hide::Rescue(_))
+        };
+        assert!(rescues(Difficulty::Medium, &[mate, guard]));
+        assert!(!rescues(Difficulty::Hard, &[mate, guard]));
+        assert!(rescues(Difficulty::Hard, &[mate]), "unguarded");
     }
 
     #[test]
