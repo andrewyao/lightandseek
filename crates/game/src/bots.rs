@@ -697,11 +697,20 @@ fn need(s: &Senses, hide: Hide) -> Option<Need> {
 }
 
 /// The food spot to eat at now, if any: the one under way while it is
-/// ripe, else the nearest ripe one once hungry.
+/// ripe and safe, else the nearest ripe one inside the zone once hungry.
+/// Food the zone has closed past is left alone: the walk out and back
+/// can outlast the danger.
 fn hunger(s: &Senses, eating: Option<usize>) -> Option<usize> {
     let v = s.vitals?;
+    let edible = |i: usize| {
+        ripe(s, i)
+            && s.world
+                .food
+                .get(i)
+                .is_some_and(|f| s.zone.covers(ground(f.at), FOOD_REACH))
+    };
     if let Some(i) = eating
-        && ripe(s, i)
+        && edible(i)
     {
         return Some(i);
     }
@@ -710,7 +719,7 @@ fn hunger(s: &Senses, eating: Option<usize>) -> Option<usize> {
     }
     let me = s.me.body.pos;
     (0..s.world.food.len().min(MAX_FOOD))
-        .filter(|&i| ripe(s, i))
+        .filter(|&i| edible(i))
         .min_by(|&a, &b| {
             let d = |i: usize| ground(s.world.food[i].at).distance(me);
             d(a).total_cmp(&d(b))
@@ -1194,5 +1203,56 @@ mod tests {
         }
         assert!(ate, "never ate");
         assert!(me.body.pos.distance(Vec2::new(0.0, 4.0)) < FOOD_REACH);
+    }
+
+    #[test]
+    fn a_hungry_hider_bot_leaves_food_the_zone_has_closed_past() {
+        let mut world = World::open(SceneKind::Park);
+        for x in [-15.0, 6.0] {
+            world.food.push(crate::world::Food {
+                at: crate::geom::Vec3::new(x, 0.0, 0.0),
+                dish: crate::world::Dish::Apple,
+            });
+        }
+        let nav = NavGrid::new(&world);
+        let me = avatar(1, Role::Hider, Vec2::new(-10.0, 0.0));
+        let zone = Zone {
+            center: Vec2::ZERO,
+            half: Vec2::new(10.0, 10.0),
+            ceiling: 10.0,
+        };
+        let hungry = Vitals {
+            food: 0.1,
+            ..Vitals::FULL
+        };
+        let avatars = [me];
+        let senses = Senses {
+            me,
+            now: Tick(0),
+            phase: Phase::Seeking {
+                until: Tick(10_000),
+            },
+            avatars: &avatars,
+            world: &world,
+            nav: &nav,
+            zone,
+            safe: zone,
+            racks: 0,
+            mode: Mode::Classic,
+            vitals: Some(hungry),
+            food: 0b11,
+            tuning: Tuning::default(),
+            arms: None,
+        };
+        assert_eq!(
+            hunger(&senses, None),
+            Some(1),
+            "the nearer food lies outside"
+        );
+        assert_eq!(
+            hunger(&senses, Some(0)),
+            Some(1),
+            "nor keeps eating out there"
+        );
     }
 }
