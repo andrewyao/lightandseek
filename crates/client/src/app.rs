@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use client::input::Dir;
+use client::minimap;
 use client::ui::{self, Camera, Count, Screen};
 use game::{LobbyConfig, Mode, SceneKind};
 use leptos::ev;
@@ -642,6 +643,7 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
         >
             {move || if ui.muted.get() { "Sound off" } else { "Sound on" }}
         </button>
+        <MinimapPanel ui/>
         {move || {
             hud()
                 .map(|h| {
@@ -773,6 +775,21 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                     }
                 })
         }}
+    }
+}
+
+/// The minimap while you are in play. The `<svg>` outlives each redraw so
+/// its pulses keep time.
+#[component]
+fn MinimapPanel(ui: Ui) -> impl IntoView {
+    let body = move || {
+        ui.minimap
+            .with(|m| m.as_ref().map(minimap::svg).unwrap_or_default())
+    };
+    view! {
+        <Show when=move || ui.minimap.with(Option::is_some)>
+            <svg class="minimap" data-testid="minimap" viewBox=minimap::VIEW_BOX inner_html=body></svg>
+        </Show>
     }
 }
 

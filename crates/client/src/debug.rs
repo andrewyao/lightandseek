@@ -24,7 +24,7 @@ fn state(sh: &Shared) -> JsValue {
     let p = sh.borrow();
     let view = p.session.replica().map(|r| r.view(now_ms()));
     let camera = view.as_ref().map_or(p.camera, |v| p.camera.resolve(v));
-    let probe = probe::probe(view.as_ref(), camera, &p.gpu_status);
+    let probe = probe::probe(view.as_ref(), camera, p.controls.intent().1, &p.gpu_status);
     let json = serde_json::to_string(&probe).unwrap_or_default();
     JSON::parse(&json).unwrap_or(JsValue::NULL)
 }

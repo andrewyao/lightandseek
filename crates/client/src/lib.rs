@@ -5,6 +5,7 @@ pub mod archery;
 pub mod draw;
 pub mod gait;
 pub mod input;
+pub mod minimap;
 pub mod models;
 pub mod music;
 pub mod probe;

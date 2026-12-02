@@ -4,6 +4,7 @@
 
 use serde::Serialize;
 
+use crate::minimap::{self, Blip};
 use crate::ui::{Camera, Screen};
 use game::{Phase, PlayerId, ViewState};
 
@@ -50,6 +51,9 @@ pub struct Probe {
     /// The weapon you hold and its shots left.
     pub weapon: Option<String>,
     pub ammo: u8,
+    /// The minimap's blips in its local metres (you at the origin, the
+    /// camera looking toward -y, +x to the right), while it shows.
+    pub minimap: Option<Vec<Blip>>,
     pub gpu: String,
 }
 
@@ -93,7 +97,8 @@ fn name(v: impl std::fmt::Debug) -> String {
     format!("{v:?}")
 }
 
-pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
+/// `yaw` is the camera's, which turns the minimap.
+pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) -> Probe {
     let (camera, watching) = match camera {
         Camera::Follow => ("follow", None),
         Camera::Spectate(PlayerId(id)) => ("spectate", Some(id)),
@@ -130,6 +135,7 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
         rack_weapons: Vec::new(),
         weapon: None,
         ammo: 0,
+        minimap: None,
         gpu: gpu.into(),
     };
     let Some(v) = view else { return p };
@@ -217,6 +223,7 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
     p.hiders_left = v.hiders_left;
     p.seconds_left = v.seconds_left;
     p.blind = v.blind();
+    p.minimap = minimap::build(v, yaw).map(|m| m.blips);
     p
 }
 
@@ -268,7 +275,7 @@ mod tests {
         let rep = rep.unwrap();
 
         let view = rep.view(0.0);
-        let json = serde_json::to_value(probe(Some(&view), Camera::Follow, "ok")).unwrap();
+        let json = serde_json::to_value(probe(Some(&view), Camera::Follow, 0.0, "ok")).unwrap();
         assert_eq!(json["screen"], "Game");
         assert_eq!(json["phase"], "Hiding");
         assert_eq!(json["you"], rep.you().0);
@@ -309,8 +316,13 @@ mod tests {
         assert_eq!(kinds, ["Bow", "Daggers", "MachineGun", "Pistol", "Rifle"]);
         assert_eq!(json["weapon"], serde_json::Value::Null);
         assert_eq!(me["armed"], serde_json::Value::Null);
+        assert_eq!(
+            json["minimap"].is_array(),
+            json["blind"] == false,
+            "everyone in play but a blind seeker has a minimap"
+        );
 
-        let none = serde_json::to_value(probe(None, Camera::Follow, "")).unwrap();
+        let none = serde_json::to_value(probe(None, Camera::Follow, 0.0, "")).unwrap();
         assert_eq!(none["screen"], "Connecting");
     }
 }

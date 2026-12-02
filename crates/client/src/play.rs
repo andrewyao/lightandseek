@@ -12,6 +12,7 @@ use std::time::Duration;
 use client::draw;
 use client::gait::Gaits;
 use client::input::{Controls, Ticker};
+use client::minimap::{self, Minimap};
 use client::music::Mood;
 use client::sound::{self, Ears};
 use client::touch::Touches;
@@ -64,6 +65,7 @@ pub struct Ui {
     /// The touch stick's centre and knob, in CSS pixels, while held.
     pub stick: RwSignal<Option<([f64; 2], [f64; 2])>>,
     pub muted: RwSignal<bool>,
+    pub minimap: RwSignal<Option<Minimap>>,
 }
 
 impl Ui {
@@ -79,6 +81,7 @@ impl Ui {
             toasts: RwSignal::new(Vec::new()),
             stick: RwSignal::new(None),
             muted: RwSignal::new(false),
+            minimap: RwSignal::new(None),
         }
     }
 }
@@ -379,8 +382,9 @@ pub fn sync(sh: &Shared) {
     let gpu = p.gpu_status.clone();
     let camera = p.camera;
     let muted = p.audio.muted();
-    let (screen, lobby, hud, winner, camera) = match p.session.replica() {
-        None => (Screen::Connecting, None, None, None, camera),
+    let yaw = p.controls.intent().1;
+    let (screen, lobby, hud, winner, camera, map) = match p.session.replica() {
+        None => (Screen::Connecting, None, None, None, camera, None),
         Some(r) => {
             let view = r.view(now);
             let camera = camera.resolve(&view);
@@ -406,6 +410,7 @@ pub fn sync(sh: &Shared) {
                 Some(ui::hud(&view, camera)),
                 winner,
                 camera,
+                minimap::build(&view, yaw),
             )
         }
     };
@@ -415,6 +420,7 @@ pub fn sync(sh: &Shared) {
     set(ui.lobby, lobby);
     set(ui.hud, hud);
     set(ui.winner, winner);
+    set(ui.minimap, map);
     set(ui.toasts, toasts);
     set(ui.gpu, gpu);
     set(ui.muted, muted);
