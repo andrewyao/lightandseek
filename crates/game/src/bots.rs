@@ -17,11 +17,6 @@ use crate::world::PAD_RADIUS;
 use crate::world::nav::NavGrid;
 use crate::world::{Solid, World};
 
-/// Half of the seeker bot's 70 degree field of view.
-const FOV_HALF: f32 = 35.0 * std::f32::consts::PI / 180.0;
-const VIEW_DIST: f32 = 15.0;
-/// A hider bot bolts when it sees the seeker this close.
-const FLEE_DIST: f32 = 8.0;
 /// How far a hider goes to thaw a frozen teammate.
 const RESCUE_DIST: f32 = 30.0;
 /// Exploration memory is a grid of squares this wide.
@@ -74,9 +69,52 @@ impl Senses<'_> {
     }
 }
 
+/// What a brain at one `Difficulty` may do.
+#[derive(Copy, Clone, Debug)]
+struct Skill {
+    /// How far a bot sees a rival.
+    view_dist: f32,
+    /// Half a seeker's field of view, in radians.
+    fov_half: f32,
+    /// A hider bolts when it sees the seeker this close.
+    flee_dist: f32,
+    /// Ticks a seeker watches a hider it is not chasing before it gives chase.
+    react: u32,
+    /// The most a shot wobbles off its mark, in radians.
+    aim_jitter: f32,
+}
+
+impl Skill {
+    fn of(level: Difficulty) -> Skill {
+        let medium = Skill {
+            view_dist: 15.0,
+            fov_half: 35f32.to_radians(),
+            flee_dist: 8.0,
+            react: 0,
+            aim_jitter: 0.0,
+        };
+        match level {
+            Difficulty::Easy => Skill {
+                view_dist: 11.0,
+                fov_half: 25f32.to_radians(),
+                flee_dist: 6.0,
+                react: 12,
+                aim_jitter: 0.15,
+            },
+            Difficulty::Medium | Difficulty::Hard => medium,
+            Difficulty::Extreme => Skill {
+                fov_half: 40f32.to_radians(),
+                flee_dist: 10.0,
+                ..medium
+            },
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Brain {
     level: Difficulty,
+    skill: Skill,
     mind: Mind,
     path: Vec<Vec2>,
     last_pos: Vec2,
@@ -84,6 +122,8 @@ pub(crate) struct Brain {
     /// Shoot was held last tick. A single-shot weapon lets go for a tick
     /// before the next shot; an automatic one keeps holding.
     drew: bool,
+    /// The hider a seeker has been watching, and for how many ticks.
+    glimpse: Option<(PlayerId, u32)>,
 }
 
 #[derive(Debug)]
@@ -157,6 +197,7 @@ impl Brain {
     pub fn new(role: Role, mode: Mode, level: Difficulty) -> Brain {
         Brain {
             level,
+            skill: Skill::of(level),
             mind: match role {
                 _ if mode.combat() => Mind::Fighter {
                     visited: BTreeSet::new(),
@@ -174,6 +215,7 @@ impl Brain {
             last_pos: Vec2::ZERO,
             stuck: 0,
             drew: false,
+            glimpse: None,
         }
     }
 
@@ -191,7 +233,7 @@ impl Brain {
             aim(s, input.yaw)
         };
         self.drew = aim.is_some();
-        match aim {
+        let mut out = match aim {
             // Mid-chase a seeker is already turned on its mark. A hider
             // stops and turns to loose.
             Some(yaw) if yaw != input.yaw => Input {
@@ -203,11 +245,17 @@ impl Brain {
                 ..input
             },
             None => input,
+        };
+        let wobble = self.skill.aim_jitter;
+        if out.shoot && wobble > 0.0 {
+            out.yaw += rng.range(-wobble, wobble);
         }
+        out
     }
 
     fn steer(&mut self, s: &Senses, rng: &mut Rng) -> Input {
         let me = s.me;
+        let skill = self.skill;
         if me.status != Status::Active {
             return still(me.body.yaw);
         }
@@ -257,8 +305,8 @@ impl Brain {
                     .iter()
                     .filter(|a| a.role == Role::Hider && a.status.in_play())
                     .filter(|a| {
-                        let fov = (*chasing != Some(a.id)).then_some(FOV_HALF);
-                        s.sees(a.body, VIEW_DIST, fov)
+                        let fov = (*chasing != Some(a.id)).then_some(skill.fov_half);
+                        s.sees(a.body, skill.view_dist, fov)
                     })
                     .min_by(|a, b| {
                         let (da, db) = (
@@ -267,6 +315,22 @@ impl Brain {
                         );
                         da.total_cmp(&db)
                     });
+                // A hider newly in view is chased only once it has been
+                // watched for `react` ticks running.
+                let target = match target {
+                    Some(t) if *chasing != Some(t.id) && skill.react > 0 => {
+                        let n = match self.glimpse {
+                            Some((id, n)) if id == t.id => n + 1,
+                            _ => 1,
+                        };
+                        self.glimpse = Some((t.id, n));
+                        (n > skill.react).then_some(t)
+                    }
+                    t => {
+                        self.glimpse = None;
+                        t
+                    }
+                };
                 if let Some(t) = target {
                     *snack = None;
                     let above = t.body.y - me.body.y;
@@ -338,8 +402,8 @@ impl Brain {
                 // An arena brawls with anyone in sight. With one life to
                 // lose, a fighter takes on only rivals already in its range.
                 let reach = |arms: Arms| match s.mode {
-                    Mode::Arena => VIEW_DIST,
-                    _ => arms.weapon.spec().range(s.tuning).min(VIEW_DIST),
+                    Mode::Arena => skill.view_dist,
+                    _ => arms.weapon.spec().range(s.tuning).min(skill.view_dist),
                 };
                 if let Some(arms) = s.arms
                     && !outside
@@ -421,7 +485,7 @@ impl Brain {
                 let parched = s.vitals.is_some_and(|v| v.water < PARCHED);
                 let threat = seekers
                     .filter(|_| matches!(s.phase, Phase::Seeking { .. }) && !parched)
-                    .filter(|k| k.status == Status::Active && s.sees(k.body, FLEE_DIST, None))
+                    .filter(|k| k.status == Status::Active && s.sees(k.body, skill.flee_dist, None))
                     .min_by(nearest);
                 let frozen = s
                     .avatars
@@ -837,6 +901,81 @@ mod tests {
             status: Status::Active,
             armed: None,
         }
+    }
+
+    /// What a bot sees at tick `now` of a long seek on an open map.
+    fn senses<'a>(
+        me: AvatarState,
+        avatars: &'a [AvatarState],
+        world: &'a World,
+        nav: &'a NavGrid,
+        now: u32,
+    ) -> Senses<'a> {
+        Senses {
+            me,
+            now: Tick(now),
+            phase: Phase::Seeking {
+                until: Tick(10_000),
+            },
+            avatars,
+            world,
+            nav,
+            zone: Zone::EVERYWHERE,
+            safe: crate::rules::zone(world, 1.0),
+            racks: 0,
+            mode: Mode::Classic,
+            vitals: Some(Vitals::FULL),
+            food: 0,
+            tuning: Tuning::default(),
+            arms: None,
+        }
+    }
+
+    /// The first tick, within 30, that a still seeker at `level` gives chase
+    /// to a still hider `dist` straight ahead.
+    fn notices(level: Difficulty, dist: f32) -> Option<u32> {
+        let world = World::open(SceneKind::Park);
+        let nav = NavGrid::new(&world);
+        let hider = avatar(2, Role::Hider, Vec2::new(0.0, dist));
+        let seeker = facing_toward(avatar(1, Role::Seeker, Vec2::ZERO), hider);
+        let avatars = [seeker, hider];
+        let mut brain = Brain::new(Role::Seeker, Mode::Classic, level);
+        let mut rng = Rng::new(1);
+        (0..30).find(|&t| {
+            brain.think(&senses(seeker, &avatars, &world, &nav, t), &mut rng);
+            matches!(brain.mind, Mind::Seeker { chasing: Some(_), .. })
+        })
+    }
+
+    #[test]
+    fn an_easy_seeker_bot_sees_less_far_and_chases_late() {
+        assert_eq!(notices(Difficulty::Medium, 13.0), Some(0));
+        assert_eq!(notices(Difficulty::Easy, 13.0), None, "beyond its sight");
+        assert_eq!(notices(Difficulty::Medium, 6.0), Some(0));
+        assert_eq!(notices(Difficulty::Easy, 6.0), Some(12), "a beat late");
+    }
+
+    #[test]
+    fn an_easy_bot_shoots_a_little_wide_and_a_medium_one_dead_on() {
+        let world = World::open(SceneKind::Park);
+        let nav = NavGrid::new(&world);
+        let seeker = avatar(2, Role::Seeker, Vec2::new(3.0, 6.0));
+        let hider = avatar(1, Role::Hider, Vec2::ZERO);
+        let avatars = [hider, seeker];
+        let true_yaw = yaw_toward(seeker.body.pos - hider.body.pos);
+        let miss = |level| {
+            let mut brain = Brain::new(Role::Hider, Mode::Classic, level);
+            let s = Senses {
+                arms: Some(Arms::full(Weapon::Bow)),
+                ..senses(hider, &avatars, &world, &nav, 0)
+            };
+            let input = brain.think(&s, &mut Rng::new(3));
+            assert!(input.shoot, "{level:?} shoots");
+            (input.yaw - true_yaw).abs()
+        };
+        assert_eq!(miss(Difficulty::Medium), 0.0);
+        let easy = miss(Difficulty::Easy);
+        assert!(easy > 0.0 && easy <= 0.15, "off by {easy}");
     }
 
     #[test]
