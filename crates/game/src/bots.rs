@@ -96,6 +96,8 @@ struct Skill {
     /// places can see, slips off from a seeker heading its way, and leaves
     /// a guarded teammate frozen.
     sly: bool,
+    /// A fighter in range sidesteps rather than standing to shoot.
+    strafe: bool,
 }
 
 impl Skill {
@@ -111,6 +113,7 @@ impl Skill {
             thorough: false,
             scan: 0.0,
             sly: false,
+            strafe: false,
         };
         match level {
             Difficulty::Easy => Skill {
@@ -128,6 +131,7 @@ impl Skill {
                 thorough: true,
                 scan: 0.6,
                 sly: true,
+                strafe: true,
                 ..medium
             },
             Difficulty::Extreme => Skill {
@@ -138,6 +142,7 @@ impl Skill {
                 thorough: true,
                 scan: 0.8,
                 sly: true,
+                strafe: true,
                 ..medium
             },
         }
@@ -159,6 +164,8 @@ pub(crate) struct Brain {
     glimpse: Option<(PlayerId, u32)>,
     /// The last sighting of each rival the bot has had in its sights.
     seen: BTreeMap<PlayerId, Sighting>,
+    /// Which way a strafing fighter steps: 1 to its right, -1 to its left.
+    side: f32,
 }
 
 /// Where a bot last saw a rival, and its velocity then, per second.
@@ -173,6 +180,7 @@ struct Sighting {
 /// before, smoothed, so one bump on a wall does not throw it.
 fn spot(seen: &mut BTreeMap<PlayerId, Sighting>, a: &AvatarState, now: Tick) {
     let vel = match seen.get(&a.id) {
+        Some(was) if was.at == now => return,
         Some(was) if (1..=4).contains(&was.at.until(now)) => {
             let secs = was.at.until(now) as f32 * DT;
             (was.vel + (a.body.pos - was.pos) * (1.0 / secs)) * 0.5
@@ -291,6 +299,7 @@ impl Brain {
             drew: false,
             glimpse: None,
             seen: BTreeMap::new(),
+            side: 1.0,
         }
     }
 
@@ -301,22 +310,32 @@ impl Brain {
 
     pub fn think(&mut self, s: &Senses, rng: &mut Rng) -> Input {
         let input = self.steer(s, rng);
+        if self.skill.lead > 0.0 && s.arms.is_some() {
+            for a in s.avatars.iter().filter(|a| hostile(s.mode, &s.me, a)) {
+                if s.sees(a.body, self.skill.view_dist, None) {
+                    spot(&mut self.seen, a, s.now);
+                }
+            }
+        }
         let auto = s.arms.is_some_and(|a| a.weapon.spec().auto.is_some());
         let aim = if self.drew && !auto {
             None
         } else {
-            aim(s, input.yaw)
+            aim(s, input.yaw, &self.seen, self.skill.lead)
         };
         self.drew = aim.is_some();
+        let strafing = self.skill.strafe && matches!(self.mind, Mind::Fighter { .. });
         let mut out = match aim {
             // Mid-chase a seeker is already turned on its mark. A hider
-            // stops and turns to loose.
-            Some(yaw) if yaw != input.yaw => Input {
+            // stops and turns to loose, and so does a fighter that does
+            // not strafe.
+            Some(yaw) if yaw != input.yaw && !strafing => Input {
                 shoot: true,
                 ..still(yaw)
             },
-            Some(_) => Input {
+            Some(yaw) => Input {
                 shoot: true,
+                yaw,
                 ..input
             },
             None => input,
@@ -528,10 +547,25 @@ impl Brain {
                     *errand = None;
                     self.path.clear();
                     let range = arms.weapon.spec().range(s.tuning);
-                    return if t.body.pos.distance(pos) > range * 0.7 {
-                        toward(pos, t.body.pos)
-                    } else {
-                        still(yaw_toward(t.body.pos - pos))
+                    let face = yaw_toward(t.body.pos - pos);
+                    if t.body.pos.distance(pos) > range * 0.7 {
+                        return toward(pos, t.body.pos);
+                    }
+                    if !skill.strafe {
+                        return still(face);
+                    }
+                    // Sidestep, now and then the other way, and never
+                    // into a wall.
+                    if rng.chance(1.0 / TICK_HZ as f32) {
+                        self.side = -self.side;
+                    }
+                    let step = pos + right(face) * self.side;
+                    if !s.nav.cell(step).is_some_and(|c| s.nav.walkable(c)) {
+                        self.side = -self.side;
+                    }
+                    return Input {
+                        mv: Vec2::new(0.0, self.side),
+                        ..still(face)
                     };
                 }
                 let drinking = *errand == Some(Duty::Drink) && water < QUENCHED;
@@ -702,7 +736,9 @@ impl Brain {
 /// hider in play out of hand's reach, since catching by hand costs nothing.
 /// A hider turns on an active seeker in reach, never a teammate. In a
 /// combat mode, once the seek is on, anyone turns on any active rival.
-fn aim(s: &Senses, yaw: f32) -> Option<f32> {
+/// Turning on a mark, it leads it by `lead` of the way the mark will run
+/// while the shot flies, going by what it has `seen` of it this tick.
+fn aim(s: &Senses, yaw: f32, seen: &BTreeMap<PlayerId, Sighting>, lead: f32) -> Option<f32> {
     let me = s.me;
     let arms = s.arms?;
     mobility(
@@ -714,14 +750,28 @@ fn aim(s: &Senses, yaw: f32) -> Option<f32> {
         None,
         s.tuning,
     )?;
-    let hits = |yaw: f32, a: &AvatarState| {
+    let hits = |yaw: f32, at: Body| {
         shot_hits(
             Body { yaw, ..me.body },
             arms.weapon,
-            a.body,
+            at,
             s.world,
             s.tuning,
         )
+    };
+    let flight = arms.weapon.spec().speed;
+    let mark = |a: &AvatarState| -> (f32, Body) {
+        let body = match seen.get(&a.id) {
+            Some(v) if lead > 0.0 && v.at == s.now && flight > 0.0 => {
+                let secs = a.body.pos.distance(me.body.pos) / flight;
+                Body {
+                    pos: a.body.pos + v.vel * (secs * lead),
+                    ..a.body
+                }
+            }
+            _ => a.body,
+        };
+        (yaw_toward(body.pos - me.body.pos), body)
     };
     if s.mode.combat() {
         if !matches!(s.phase, Phase::Seeking { .. }) {
@@ -731,8 +781,8 @@ fn aim(s: &Senses, yaw: f32) -> Option<f32> {
             .avatars
             .iter()
             .filter(|a| a.status == Status::Active && hostile(s.mode, &me, a))
-            .map(|a| (yaw_toward(a.body.pos - me.body.pos), a))
-            .find(|(yaw, a)| hits(*yaw, a))
+            .map(mark)
+            .find(|(yaw, at)| hits(*yaw, *at))
             .map(|(yaw, _)| yaw);
     }
     match me.role {
@@ -740,14 +790,16 @@ fn aim(s: &Senses, yaw: f32) -> Option<f32> {
             .avatars
             .iter()
             .filter(|a| a.role == Role::Hider && a.status.in_play())
-            .any(|a| hits(yaw, a) && !can_catch(Body { yaw, ..me.body }, a.body, s.world, s.tuning))
+            .any(|a| {
+                hits(yaw, a.body) && !can_catch(Body { yaw, ..me.body }, a.body, s.world, s.tuning)
+            })
             .then_some(yaw),
         Role::Hider => s
             .avatars
             .iter()
             .filter(|a| a.role == Role::Seeker && a.status == Status::Active)
-            .map(|a| (yaw_toward(a.body.pos - me.body.pos), a))
-            .find(|(yaw, a)| hits(*yaw, a))
+            .map(mark)
+            .find(|(yaw, at)| hits(*yaw, *at))
             .map(|(yaw, _)| yaw),
     }
 }
@@ -1455,6 +1507,63 @@ mod tests {
         assert!(rescues(Difficulty::Medium, &[mate, guard]));
         assert!(!rescues(Difficulty::Hard, &[mate, guard]));
         assert!(rescues(Difficulty::Hard, &[mate]), "unguarded");
+    }
+
+    /// An arena fighter at `level` with a bow, shooting at a rival 10 m
+    /// north running east at hider speed. Per tick, whether it shot, how far
+    /// its shot led the rival, in radians, and where the fighter stood.
+    fn duel(level: Difficulty) -> Vec<(bool, f32, Vec2)> {
+        let world = World::open(SceneKind::Arena);
+        let nav = NavGrid::new(&world);
+        let mut brain = Brain::new(Role::Hider, Mode::Arena, level);
+        let mut me = avatar(1, Role::Hider, Vec2::ZERO);
+        let mut rival = avatar(2, Role::Hider, Vec2::new(-4.0, 10.0));
+        let mut rng = Rng::new(5);
+        (0..20)
+            .map(|t| {
+                let avatars = [me, rival];
+                let s = Senses {
+                    mode: Mode::Arena,
+                    arms: Some(Arms::full(Weapon::Bow)),
+                    ..senses(me, &avatars, &world, &nav, t)
+                };
+                let input = brain.think(&s, &mut rng).clamped();
+                let led = input.yaw - yaw_toward(rival.body.pos - me.body.pos);
+                me.body = physics::step(
+                    me.body,
+                    &input,
+                    physics::Stride::walk(crate::rules::HIDER_SPEED),
+                    &world,
+                );
+                rival.body.pos.x += crate::rules::HIDER_SPEED * DT;
+                (input.shoot, led, me.body.pos)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_hard_fighter_bot_leads_a_running_rival_and_sidesteps() {
+        let shots = |level| -> Vec<f32> {
+            duel(level)
+                .into_iter()
+                .skip(2)
+                .filter(|(shot, ..)| *shot)
+                .map(|(_, led, _)| led)
+                .collect()
+        };
+        let (medium, hard) = (shots(Difficulty::Medium), shots(Difficulty::Hard));
+        assert!(!medium.is_empty() && !hard.is_empty(), "both shoot");
+        assert!(medium.iter().all(|led| led.abs() < 1e-4), "medium aims at it: {medium:?}");
+        // 0.7 of the way the rival runs while an arrow flies 10 m.
+        let ahead = 0.7 * crate::rules::HIDER_SPEED * 10.0 / Weapon::Bow.spec().speed;
+        let want = ahead.atan2(10.0);
+        assert!(
+            hard.iter().skip(1).all(|led| (led - want).abs() < 0.015),
+            "hard leads by {hard:?}, want about {want}"
+        );
+        let moved = |level| duel(level).last().map_or(0.0, |(.., at)| at.length());
+        assert!(moved(Difficulty::Medium) < 1e-3, "medium stands to shoot");
+        assert!(moved(Difficulty::Hard) > 0.5, "hard sidesteps");
     }
 
     #[test]
