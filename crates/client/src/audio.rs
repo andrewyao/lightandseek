@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 
-use client::music::{self, BEATS_PER_BAR, Mood};
+use client::music::{self, Conductor, Mood};
 use client::sound::{Cue, Tone, Wave};
 use wasm_bindgen::JsValue;
 use web_sys::{
@@ -129,9 +129,7 @@ pub struct Audio {
     out: Option<Out>,
     muted: bool,
     mood: Option<Mood>,
-    /// The mood, bar index, and audio-clock start of the next bar to
-    /// schedule.
-    next: Option<(Mood, u32, f64)>,
+    conductor: Conductor,
     heard: VecDeque<&'static str>,
 }
 
@@ -148,7 +146,7 @@ impl Audio {
             out: None,
             muted,
             mood: None,
-            next: None,
+            conductor: Conductor::default(),
             heard: VecDeque::with_capacity(HEARD),
         }
     }
@@ -190,7 +188,7 @@ impl Audio {
                 .gain()
                 .set_target_at_time(level, o.ctx.current_time(), 0.05);
         }
-        self.next = None;
+        self.conductor.reset();
     }
 
     /// Plays `cue` now. It is recorded for `heard` even while silent.
@@ -213,30 +211,22 @@ impl Audio {
     /// tails.
     pub fn music(&mut self, mood: Option<Mood>) {
         self.mood = mood;
-        let Some(o) = self.live() else {
+        let Some(now) = self.live().map(|o| o.ctx.current_time()) else {
             return;
         };
         let Some(mood) = mood else {
-            self.next = None;
+            self.conductor.reset();
             return;
         };
-        let now = o.ctx.current_time();
-        let (bar, start) = match self.next {
-            Some((m, bar, start)) if start >= now => (if m == mood { bar } else { 0 }, start),
-            _ => (0, now + 0.05),
-        };
-        if start > now + LOOKAHEAD_S {
-            self.next = Some((mood, bar, start));
+        let (Some(due), Some(o)) = (self.conductor.tick(mood, now, LOOKAHEAD_S), self.live())
+        else {
             return;
-        }
-        let beat_s = 60.0 / mood.bpm();
-        for note in music::bar(mood, bar) {
-            for t in music::tones(&note, beat_s) {
-                let _ = o.play(&t, start, 1.0, &o.music);
+        };
+        for note in music::bar(mood, due.bar) {
+            for t in music::tones(&note, due.beat_s) {
+                let _ = o.play(&t, due.start, 1.0, &o.music);
             }
         }
-        let bar_s = f64::from(BEATS_PER_BAR * beat_s);
-        self.next = Some((mood, bar.wrapping_add(1), start + bar_s));
     }
 
     /// The names of the last cues played, oldest first.
