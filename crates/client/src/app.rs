@@ -235,7 +235,12 @@ pub fn App() -> impl IntoView {
 
     let keys = window_event_listener(ev::keydown, move |e| on_key(sv, &e, true));
     let keys_up = window_event_listener(ev::keyup, move |e| on_key(sv, &e, false));
+    // A mouse's press counts as a gesture that may start sound, but a touch
+    // counts only as the finger lifts.
     let wake = window_event_listener(ev::pointerdown, move |_| {
+        sv.with_value(|sh| sh.borrow_mut().audio.wake());
+    });
+    let wake_up = window_event_listener(ev::pointerup, move |_| {
         sv.with_value(|sh| sh.borrow_mut().audio.wake());
     });
     let blur = window_event_listener(ev::blur, move |_| {
@@ -250,6 +255,7 @@ pub fn App() -> impl IntoView {
         keys.remove();
         keys_up.remove();
         wake.remove();
+        wake_up.remove();
         blur.remove();
         hash_change.remove();
     });

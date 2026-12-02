@@ -165,6 +165,15 @@ impl Audio {
         }
     }
 
+    /// The output, if it is sounding: made, not muted, and running. A
+    /// suspended context's clock stands still, so what is scheduled on it
+    /// would all sound at once when it resumes.
+    fn live(&self) -> Option<&Out> {
+        self.out
+            .as_ref()
+            .filter(|o| !self.muted && o.ctx.state() == AudioContextState::Running)
+    }
+
     pub fn muted(&self) -> bool {
         self.muted
     }
@@ -190,7 +199,7 @@ impl Audio {
             self.heard.pop_front();
         }
         self.heard.push_back(cue.name());
-        let Some(o) = self.out.as_ref().filter(|_| !self.muted) else {
+        let Some(o) = self.live() else {
             return;
         };
         let now = o.ctx.current_time() + 0.01;
@@ -204,7 +213,7 @@ impl Audio {
     /// tails.
     pub fn music(&mut self, mood: Option<Mood>) {
         self.mood = mood;
-        let Some(o) = self.out.as_ref().filter(|_| !self.muted) else {
+        let Some(o) = self.live() else {
             return;
         };
         let Some(mood) = mood else {
