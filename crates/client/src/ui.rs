@@ -5,7 +5,7 @@ use game::rules::{
     BALANCE_STEP, DOWN_SECS, HUNGRY, MAX_BALANCE, MAX_HUMANS, TICK_HZ, max_bots, within_reach,
 };
 use game::{
-    Arms, AvatarView, Beast, Cause, Control, Costume, Dish, Link, LobbyConfig, Member, Mode, Phase,
+    Arms, AvatarView, Beast, Cause, Control, Costume, Difficulty, Dish, Link, LobbyConfig, Member, Mode, Phase,
     PlayerId, Potion, Refusal, Role, Status, ViewState, Weapon,
 };
 
@@ -296,6 +296,27 @@ pub fn mode_name(mode: Mode) -> &'static str {
         Mode::Arena => "Arena",
         Mode::Royale => "Royale",
         Mode::Warfront => "Warfront",
+    }
+}
+
+pub fn skill_name(skill: Difficulty) -> &'static str {
+    match skill {
+        Difficulty::Easy => "Easy",
+        Difficulty::Medium => "Medium",
+        Difficulty::Hard => "Hard",
+        Difficulty::Extreme => "Extreme",
+    }
+}
+
+/// How bots play at `skill`, for the lobby.
+pub fn skill_note(skill: Difficulty) -> &'static str {
+    match skill {
+        Difficulty::Easy => "Bots see less, react late, and shoot wide.",
+        Difficulty::Medium => "Bots search at random and forget whoever slips out of sight.",
+        Difficulty::Hard => {
+            "Bots chase where you were headed, search where you'd hide, and hide out of sight."
+        }
+        Difficulty::Extreme => "Hard, and bots on a side share what each of them saw.",
     }
 }
 
@@ -598,6 +619,16 @@ mod tests {
             Camera::Spectate(PlayerId(3)),
             "a frozen teammate is still worth watching"
         );
+    }
+
+    #[test]
+    fn each_bot_skill_has_its_own_name_and_note() {
+        let names: std::collections::BTreeSet<_> =
+            Difficulty::ALL.into_iter().map(skill_name).collect();
+        let notes: std::collections::BTreeSet<_> =
+            Difficulty::ALL.into_iter().map(skill_note).collect();
+        assert_eq!(names.len(), Difficulty::ALL.len());
+        assert_eq!(notes.len(), Difficulty::ALL.len());
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::rc::Rc;
 use client::input::Dir;
 use client::minimap;
 use client::ui::{self, Camera, Count, Screen};
-use game::{LobbyConfig, Mode, SceneKind};
+use game::{Difficulty, LobbyConfig, Mode, SceneKind};
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
@@ -500,6 +500,29 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 <p class="note" data-testid="mode-note">
                     {move || ui::mode_note(config.get().mode)}
                 </p>
+                <div class="row">
+                    <span class="label">"Bots"</span>
+                    {Difficulty::ALL
+                        .into_iter()
+                        .map(|k| {
+                            view! {
+                                <button
+                                    class:on=move || config.get().bot_skill == k
+                                    data-testid=format!("skill-{}", ui::skill_name(k).to_lowercase())
+                                    title=ui::skill_note(k)
+                                    on:click=move |_| {
+                                        send.run(LobbyConfig { bot_skill: k, ..config.get() })
+                                    }
+                                >
+                                    {ui::skill_name(k)}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+                <p class="note" data-testid="skill-note">
+                    {move || ui::skill_note(config.get().bot_skill)}
+                </p>
                 <label class="row">
                     <span class="label">"Seed"</span>
                     <input
@@ -560,10 +583,11 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
         view! {
             <p class="readonly" data-testid="config">
                 {format!(
-                    "{} · {} humans, {} bots · {} · hide {} s, seek {} s · balance {} · seed {seed}",
+                    "{} · {} humans, {} {} bots · {} · hide {} s, seek {} s · balance {} · seed {seed}",
                     ui::mode_name(c.mode),
                     c.humans,
                     c.bots,
+                    ui::skill_name(c.bot_skill).to_lowercase(),
                     scene_name(c.scene),
                     c.hide_secs,
                     c.seek_secs,

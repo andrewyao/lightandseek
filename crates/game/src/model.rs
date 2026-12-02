@@ -286,6 +286,28 @@ impl SceneKind {
     }
 }
 
+/// How clever the room's bots play. Medium is the original brain; each
+/// level up remembers more, anticipates more, and hides better.
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum Difficulty {
+    Easy,
+    #[default]
+    Medium,
+    Hard,
+    Extreme,
+}
+
+impl Difficulty {
+    pub const ALL: [Difficulty; 4] = [
+        Difficulty::Easy,
+        Difficulty::Medium,
+        Difficulty::Hard,
+        Difficulty::Extreme,
+    ];
+}
+
 /// What the host sets in the lobby. `seed`, `hide_secs`, and `seek_secs` are
 /// also test knobs.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,6 +326,8 @@ pub struct LobbyConfig {
     /// Who the round's numbers favour, -100 (hiders) to 100 (seekers) in
     /// steps of 5. `rules::Tuning::new` turns it into speeds and reach.
     pub balance: i8,
+    /// How clever every bot in the room plays.
+    pub bot_skill: Difficulty,
 }
 
 impl LobbyConfig {
@@ -325,6 +349,7 @@ impl Default for LobbyConfig {
             seek_secs: 180,
             mode: Mode::Classic,
             balance: 0,
+            bot_skill: Difficulty::Medium,
         }
     }
 }

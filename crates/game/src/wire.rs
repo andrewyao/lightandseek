@@ -18,7 +18,7 @@ use crate::rules::{Vitals, Zone};
 use crate::weapon::Arms;
 use crate::world::World;
 
-pub(crate) const VERSION: u8 = 14;
+pub(crate) const VERSION: u8 = 15;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -397,6 +397,27 @@ mod tests {
         world.props[0].center.y = f32::INFINITY;
         assert_eq!(
             decode::<ServerMsg>(&encode(&round_start(world))).err(),
+            Some(WireError::Malformed)
+        );
+    }
+
+    #[test]
+    fn a_lobby_config_carries_each_bot_skill_and_rejects_an_unknown_one() {
+        use crate::model::Difficulty;
+        for bot_skill in Difficulty::ALL {
+            let config = LobbyConfig {
+                bot_skill,
+                ..LobbyConfig::default()
+            };
+            assert_eq!(decode::<LobbyConfig>(&encode(&config)), Ok(config));
+        }
+        // The skill is the config's last byte.
+        let mut bytes = encode(&LobbyConfig::default());
+        let last = bytes.len() - 1;
+        assert_eq!(bytes[last], Difficulty::Medium as u8);
+        bytes[last] = Difficulty::ALL.len() as u8;
+        assert_eq!(
+            decode::<LobbyConfig>(&bytes).err(),
             Some(WireError::Malformed)
         );
     }

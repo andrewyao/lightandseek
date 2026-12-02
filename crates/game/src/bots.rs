@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use crate::geom::{Vec2, facing, yaw_toward};
 use crate::model::Body;
-use crate::model::{AvatarState, Costume, Input, Mode, Phase, PlayerId, Role, Status, Tick};
+use crate::model::{AvatarState, Costume, Difficulty, Input, Mode, Phase, PlayerId, Role, Status, Tick};
 use crate::physics::{GRAVITY, JUMP_APEX, RADIUS, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
@@ -76,6 +76,7 @@ impl Senses<'_> {
 
 #[derive(Debug)]
 pub(crate) struct Brain {
+    level: Difficulty,
     mind: Mind,
     path: Vec<Vec2>,
     last_pos: Vec2,
@@ -153,8 +154,9 @@ enum Need {
 }
 
 impl Brain {
-    pub fn new(role: Role, mode: Mode) -> Brain {
+    pub fn new(role: Role, mode: Mode, level: Difficulty) -> Brain {
         Brain {
+            level,
             mind: match role {
                 _ if mode.combat() => Mind::Fighter {
                     visited: BTreeSet::new(),
@@ -173,6 +175,11 @@ impl Brain {
             stuck: 0,
             drew: false,
         }
+    }
+
+    /// Starts over playing `role`, as cleverly as before.
+    pub fn turn(&mut self, role: Role, mode: Mode) {
+        *self = Brain::new(role, mode, self.level);
     }
 
     pub fn think(&mut self, s: &Senses, rng: &mut Rng) -> Input {
@@ -842,7 +849,7 @@ mod tests {
             (3, Vec2::new(0.0, -6.0)),
         ] {
             let mut rng = Rng::new(seed);
-            let mut brain = Brain::new(Role::Seeker, Mode::Classic);
+            let mut brain = Brain::new(Role::Seeker, Mode::Classic, Difficulty::Medium);
             let mut seeker = avatar(1, Role::Seeker, Vec2::ZERO);
             let hider = avatar(2, Role::Hider, hider_at);
             let phase = Phase::Seeking {
@@ -898,7 +905,7 @@ mod tests {
         });
         let nav = NavGrid::new(&world);
         let mut rng = Rng::new(4);
-        let mut brain = Brain::new(Role::Seeker, Mode::Classic);
+        let mut brain = Brain::new(Role::Seeker, Mode::Classic, Difficulty::Medium);
         let mut seeker = avatar(1, Role::Seeker, Vec2::new(0.0, -6.0));
         let mut hider = avatar(2, Role::Hider, Vec2::new(0.0, 6.8));
         hider.body.y = 9.0;
@@ -955,7 +962,7 @@ mod tests {
     ) -> (Option<u32>, u32) {
         let nav = NavGrid::new(world);
         let mut rng = Rng::new(4);
-        let mut brain = Brain::new(Role::Seeker, Mode::Classic);
+        let mut brain = Brain::new(Role::Seeker, Mode::Classic, Difficulty::Medium);
         let phase = Phase::Seeking {
             until: Tick(10_000),
         };
@@ -1064,7 +1071,7 @@ mod tests {
     fn a_bot_seeker_waits_while_hiders_hide() {
         let world = World::open(SceneKind::Park);
         let nav = NavGrid::new(&world);
-        let mut brain = Brain::new(Role::Seeker, Mode::Classic);
+        let mut brain = Brain::new(Role::Seeker, Mode::Classic, Difficulty::Medium);
         let seeker = avatar(1, Role::Seeker, Vec2::ZERO);
         let avatars = [seeker, avatar(2, Role::Hider, Vec2::new(0.0, 1.0))];
         let senses = Senses {
@@ -1091,7 +1098,7 @@ mod tests {
     fn volley(me: AvatarState, others: &[AvatarState], arms: Option<Weapon>) -> [bool; 3] {
         let world = World::open(SceneKind::Park);
         let nav = NavGrid::new(&world);
-        let mut brain = Brain::new(me.role, Mode::Classic);
+        let mut brain = Brain::new(me.role, Mode::Classic, Difficulty::Medium);
         let mut rng = Rng::new(1);
         let avatars: Vec<AvatarState> = std::iter::once(me).chain(others.iter().copied()).collect();
         [0, 1, 2].map(|t| {
@@ -1165,7 +1172,7 @@ mod tests {
             dish: crate::world::Dish::Apple,
         });
         let nav = NavGrid::new(&world);
-        let mut brain = Brain::new(Role::Seeker, Mode::Classic);
+        let mut brain = Brain::new(Role::Seeker, Mode::Classic, Difficulty::Medium);
         let mut rng = Rng::new(1);
         let mut me = avatar(1, Role::Seeker, Vec2::ZERO);
         let speed = crate::physics::Stride::walk(SEEKER_SPEED);

@@ -187,7 +187,7 @@ impl Avatar {
                 self.meal = None;
                 self.arms = None;
                 if let Driver::Bot(brain) = &mut self.driver {
-                    **brain = Brain::new(Role::Seeker, mode);
+                    brain.turn(Role::Seeker, mode);
                 }
             }
         }
@@ -600,7 +600,7 @@ impl Room {
             let driver = if self.humans.contains_key(&id) {
                 Driver::Human(Inputs::default())
             } else {
-                Driver::Bot(Box::new(Brain::new(role, mode)))
+                Driver::Bot(Box::new(Brain::new(role, mode, self.config.bot_skill)))
             };
             let state = AvatarState {
                 id,
