@@ -6,7 +6,7 @@ use crate::geom::{Vec2, Vec3, facing, finite};
 use crate::model::{Body, Phase, PlayerId, Role, Status, Tick};
 use crate::physics::{JUMP_APEX, Stride};
 use crate::weapon::Weapon;
-use crate::world::{Dish, Flask, Food, HALF_EXTENT, Potion, World};
+use crate::world::{Dish, Flask, Food, Potion, World};
 
 pub const TICK_HZ: u32 = 20;
 /// Seconds per tick. Every step in the game is exactly this long.
@@ -284,12 +284,12 @@ impl Vitals {
     }
 }
 
-/// The safe zone: a box on the world's centre, `half` wide each way and up
-/// to `ceiling` above the ground. Everything outside is the danger zone.
+/// The safe zone: a box on `center`, `half` wide along each axis and up to
+/// `ceiling` above the ground. Everything outside is the danger zone.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Zone {
-    #[serde(deserialize_with = "finite")]
-    pub half: f32,
+    pub center: Vec2,
+    pub half: Vec2,
     #[serde(deserialize_with = "finite")]
     pub ceiling: f32,
 }
@@ -297,17 +297,30 @@ pub struct Zone {
 impl Zone {
     /// No danger anywhere, as in the lobby.
     pub const EVERYWHERE: Zone = Zone {
-        half: f32::MAX,
+        center: Vec2::ZERO,
+        half: Vec2::new(f32::MAX, f32::MAX),
         ceiling: f32::MAX,
     };
 
     /// Whether feet at `body` are safe.
     pub fn contains(self, body: Body) -> bool {
-        body.pos.x.abs() <= self.half && body.pos.y.abs() <= self.half && body.y <= self.ceiling
+        self.covers(body.pos, 0.0) && body.y <= self.ceiling
+    }
+
+    /// Whether a disc of radius `r` at `p` lies wholly inside, seen from
+    /// above.
+    pub fn covers(self, p: Vec2, r: f32) -> bool {
+        (p.x - self.center.x).abs() + r <= self.half.x
+            && (p.y - self.center.y).abs() + r <= self.half.y
+    }
+
+    /// Whether it leaves anywhere unsafe.
+    pub fn is_whole(self) -> bool {
+        self.half.x >= Zone::EVERYWHERE.half.x
     }
 
     pub fn volume(self) -> f32 {
-        4.0 * self.half * self.half * self.ceiling
+        4.0 * self.half.x * self.half.y * self.ceiling
     }
 }
 
@@ -317,8 +330,13 @@ pub fn zone(world: &World, progress: f32) -> Zone {
     let p = progress.clamp(0.0, 1.0);
     let p = p * p;
     let shrink = |from: f32, share: f32| from * (1.0 - p * (1.0 - share));
+    let whole = (world.bounds.max - world.bounds.min) * 0.5;
     Zone {
-        half: shrink(HALF_EXTENT, ZONE_FINAL_HALF),
+        center: world.bounds.center(),
+        half: Vec2::new(
+            shrink(whole.x, ZONE_FINAL_HALF),
+            shrink(whole.y, ZONE_FINAL_HALF),
+        ),
         ceiling: shrink(world.ceiling, ZONE_FINAL_CEILING),
     }
 }
@@ -499,13 +517,14 @@ fn within_cone(seeker: Body, hider: Body, reach: f32, half_angle: f32, world: &W
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::HALF_EXTENT;
     use crate::model::SceneKind;
 
     #[test]
     fn the_zone_shrinks_slowly_then_fast_to_forty_percent() {
         let world = World::generate(SceneKind::Kitchen, 1);
         let whole = zone(&world, 0.0);
-        assert_eq!(whole.half, HALF_EXTENT);
+        assert_eq!(whole.half, Vec2::new(HALF_EXTENT, HALF_EXTENT));
         assert_eq!(whole.ceiling, world.ceiling);
         let end = zone(&world, 1.0);
         let share = end.volume() / whole.volume();
@@ -549,7 +568,8 @@ mod tests {
     #[test]
     fn the_zone_holds_feet_inside_its_box_and_under_its_ceiling() {
         let z = Zone {
-            half: 10.0,
+            center: Vec2::ZERO,
+            half: Vec2::new(10.0, 10.0),
             ceiling: 4.0,
         };
         let at = |x: f32, y: f32, h: f32| Body {

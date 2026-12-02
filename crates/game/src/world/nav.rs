@@ -23,7 +23,10 @@ const SEEKER_SHARE: f32 = 0.75;
 #[derive(Debug)]
 pub(crate) struct NavGrid {
     min: Vec2,
-    n: usize,
+    /// Columns along X.
+    w: usize,
+    /// Rows along Z.
+    h: usize,
     /// Component label per cell, `BLOCKED` when not walkable.
     label: Vec<u32>,
     largest: u32,
@@ -34,20 +37,21 @@ pub(crate) struct NavGrid {
 impl NavGrid {
     pub fn new(world: &World) -> NavGrid {
         let min = world.bounds.min;
-        let n = ((world.bounds.max.x - min.x) / CELL).round() as usize;
+        let w = ((world.bounds.max.x - min.x) / CELL).round().max(0.0) as usize;
+        let h = ((world.bounds.max.y - min.y) / CELL).round().max(0.0) as usize;
         let inner = world.bounds.grow(-CLEAR);
-        let mut walk: Vec<bool> = (0..n * n)
-            .map(|i| inner.contains(center_of(min, n, i)))
+        let mut walk: Vec<bool> = (0..w * h)
+            .map(|i| inner.contains(center_of(min, w, i)))
             .collect();
         for s in world.solids.iter().filter(|s| blocks(s, 0.0)) {
             let b = s.shape.bounds().grow(CLEAR);
-            let lo = |v: f32, o: f32| (((v - o) / CELL).floor().max(0.0) as usize).min(n);
-            let (x0, x1) = (lo(b.min.x, min.x), lo(b.max.x, min.x) + 1);
-            let (y0, y1) = (lo(b.min.y, min.y), lo(b.max.y, min.y) + 1);
-            for y in y0..y1.min(n) {
-                for x in x0..x1.min(n) {
-                    let i = y * n + x;
-                    if walk[i] && s.shape.distance(center_of(min, n, i)) < CLEAR {
+            let lo = |v: f32, o: f32, n: usize| (((v - o) / CELL).floor().max(0.0) as usize).min(n);
+            let (x0, x1) = (lo(b.min.x, min.x, w), lo(b.max.x, min.x, w) + 1);
+            let (y0, y1) = (lo(b.min.y, min.y, h), lo(b.max.y, min.y, h) + 1);
+            for y in y0..y1.min(h) {
+                for x in x0..x1.min(w) {
+                    let i = y * w + x;
+                    if walk[i] && s.shape.distance(center_of(min, w, i)) < CLEAR {
                         walk[i] = false;
                     }
                 }
@@ -55,15 +59,16 @@ impl NavGrid {
         }
         // Bots keep off ground pads, and nobody spawns on one.
         for d in world.pads.iter().filter(|d| d.y <= STEP_UP) {
-            for (i, w) in walk.iter_mut().enumerate() {
-                if *w && center_of(min, n, i).distance(d.center) < d.radius + CLEAR {
-                    *w = false;
+            for (i, open) in walk.iter_mut().enumerate() {
+                if *open && center_of(min, w, i).distance(d.center) < d.radius + CLEAR {
+                    *open = false;
                 }
             }
         }
         let mut grid = NavGrid {
             min,
-            n,
+            w,
+            h,
             label: walk.iter().map(|w| if *w { 0 } else { BLOCKED }).collect(),
             largest: BLOCKED,
             walkable: walk.iter().filter(|w| **w).count(),
@@ -116,15 +121,15 @@ impl NavGrid {
     }
 
     pub fn center(&self, i: usize) -> Vec2 {
-        center_of(self.min, self.n, i)
+        center_of(self.min, self.w, i)
     }
 
     #[cfg(test)]
     pub fn cell(&self, p: Vec2) -> Option<usize> {
         let x = ((p.x - self.min.x) / CELL).floor();
         let y = ((p.y - self.min.y) / CELL).floor();
-        let n = self.n as f32;
-        (x >= 0.0 && y >= 0.0 && x < n && y < n).then(|| y as usize * self.n + x as usize)
+        (x >= 0.0 && y >= 0.0 && x < self.w as f32 && y < self.h as f32)
+            .then(|| y as usize * self.w + x as usize)
     }
 
     #[cfg(test)]
@@ -144,13 +149,13 @@ impl NavGrid {
 
     /// Blocked or out-of-grid cells among the `r`-ring square around `i`.
     pub fn cover(&self, i: usize, r: i32) -> u32 {
-        let (x, y) = ((i % self.n) as i32, (i / self.n) as i32);
+        let (x, y) = ((i % self.w) as i32, (i / self.w) as i32);
         let mut count = 0;
         for dy in -r..=r {
             for dx in -r..=r {
                 let (nx, ny) = (x + dx, y + dy);
-                let inside = nx >= 0 && ny >= 0 && (nx as usize) < self.n && (ny as usize) < self.n;
-                if !inside || !self.walkable(ny as usize * self.n + nx as usize) {
+                let inside = nx >= 0 && ny >= 0 && (nx as usize) < self.w && (ny as usize) < self.h;
+                if !inside || !self.walkable(ny as usize * self.w + nx as usize) {
                     count += 1;
                 }
             }
@@ -160,10 +165,10 @@ impl NavGrid {
 
     /// 8-connected, without cutting a blocked corner.
     fn neighbors(&self, i: usize) -> impl Iterator<Item = (usize, u32)> + '_ {
-        let n = self.n as i32;
-        let (x, y) = ((i % self.n) as i32, (i / self.n) as i32);
+        let (w, h) = (self.w as i32, self.h as i32);
+        let (x, y) = ((i % self.w) as i32, (i / self.w) as i32);
         let open = move |x: i32, y: i32| {
-            x >= 0 && y >= 0 && x < n && y < n && self.label[(y * n + x) as usize] != BLOCKED
+            x >= 0 && y >= 0 && x < w && y < h && self.label[(y * w + x) as usize] != BLOCKED
         };
         [
             (1, 0),
@@ -185,7 +190,7 @@ impl NavGrid {
             } else {
                 DIAGONAL
             };
-            (((y + dy) * n + (x + dx)) as usize, cost)
+            (((y + dy) * w + (x + dx)) as usize, cost)
         })
     }
 
@@ -194,15 +199,15 @@ impl NavGrid {
     pub fn nearest_walkable(&self, p: Vec2) -> Option<usize> {
         let x = ((p.x - self.min.x) / CELL).floor() as i32;
         let y = ((p.y - self.min.y) / CELL).floor() as i32;
-        let n = self.n as i32;
+        let (w, h) = (self.w as i32, self.h as i32);
         let mut best: Option<(f32, usize)> = None;
         for dy in -3..=3 {
             for dx in -3..=3 {
                 let (cx, cy) = (x + dx, y + dy);
-                if cx < 0 || cy < 0 || cx >= n || cy >= n {
+                if cx < 0 || cy < 0 || cx >= w || cy >= h {
                     continue;
                 }
-                let i = (cy * n + cx) as usize;
+                let i = (cy * w + cx) as usize;
                 let d = self.center(i).distance(p);
                 if self.walkable(i) && best.is_none_or(|(bd, _)| d < bd) {
                     best = Some((d, i));
@@ -219,11 +224,11 @@ impl NavGrid {
         if self.label[start] != self.label[goal] {
             return None;
         }
-        let n = self.n as i64;
+        let w = self.w as i64;
         let h = |i: usize| {
             let (dx, dy) = (
-                (i as i64 % n - goal as i64 % n).unsigned_abs() as u32,
-                (i as i64 / n - goal as i64 / n).unsigned_abs() as u32,
+                (i as i64 % w - goal as i64 % w).unsigned_abs() as u32,
+                (i as i64 / w - goal as i64 / w).unsigned_abs() as u32,
             );
             let (lo, hi) = (dx.min(dy), dx.max(dy));
             DIAGONAL * lo + STRAIGHT * (hi - lo)
@@ -331,9 +336,10 @@ pub(crate) fn spread(rng: &mut Rng, cells: &[Vec2], k: usize, taken: &[Vec2]) ->
     out
 }
 
-fn center_of(min: Vec2, n: usize, i: usize) -> Vec2 {
+/// The centre of cell `i` in a grid `w` columns wide.
+fn center_of(min: Vec2, w: usize, i: usize) -> Vec2 {
     Vec2::new(
-        min.x + ((i % n) as f32 + 0.5) * CELL,
-        min.y + ((i / n) as f32 + 0.5) * CELL,
+        min.x + ((i % w) as f32 + 0.5) * CELL,
+        min.y + ((i / w) as f32 + 0.5) * CELL,
     )
 }

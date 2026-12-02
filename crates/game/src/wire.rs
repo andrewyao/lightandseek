@@ -18,7 +18,7 @@ use crate::rules::{Vitals, Zone};
 use crate::weapon::Arms;
 use crate::world::World;
 
-pub(crate) const VERSION: u8 = 9;
+pub(crate) const VERSION: u8 = 10;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,6 +152,17 @@ pub(crate) fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Wi
     }
 }
 
+/// A message from the room, with any world in it held to
+/// `World::within_limits`: the client loops over a world's sizes, so an
+/// oversized one is as malformed as a truncated one.
+pub(crate) fn decode_server(bytes: &[u8]) -> Result<ServerMsg, WireError> {
+    let msg: ServerMsg = decode(bytes)?;
+    match &msg {
+        ServerMsg::RoundStart { world, .. } if !world.within_limits() => Err(WireError::Malformed),
+        _ => Ok(msg),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,6 +199,52 @@ mod tests {
                 panic!("{kind:?} did not decode");
             };
             assert_eq!(back, world);
+        }
+    }
+
+    #[test]
+    fn a_room_message_with_an_oversized_world_is_malformed() {
+        for kind in SceneKind::ALL {
+            let world = World::generate(kind, 7);
+            assert!(world.within_limits(), "{kind:?} generates within limits");
+            assert!(decode_server(&encode(&round_start(world))).is_ok());
+        }
+        let prop = Prop {
+            shape: Shape::Cylinder,
+            center: Vec3::new(0.0, 0.0, 0.0),
+            size: Vec3::new(1e30, 0.04, 1e30),
+            color: [1, 2, 3],
+            material: Material::Water,
+        };
+        let mut huge = World::open(SceneKind::Park);
+        huge.props.push(prop);
+        let mut far = World::open(SceneKind::Park);
+        far.props.push(Prop {
+            center: Vec3::new(5e6, 0.0, 0.0),
+            size: Vec3::new(1.0, 1.0, 1.0),
+            ..prop
+        });
+        let mut wide = World::open(SceneKind::Park);
+        wide.bounds.max = Vec2::new(1e9, 1e9);
+        let mut many = World::open(SceneKind::Park);
+        many.props = vec![
+            Prop {
+                size: Vec3::new(1.0, 1.0, 1.0),
+                ..prop
+            };
+            crate::world::MAX_PROPS + 1
+        ];
+        for (what, world) in [
+            ("a huge prop", huge),
+            ("a far prop", far),
+            ("wide bounds", wide),
+            ("too many props", many),
+        ] {
+            assert_eq!(
+                decode_server(&encode(&round_start(world))).err(),
+                Some(WireError::Malformed),
+                "{what}"
+            );
         }
     }
 
@@ -229,7 +286,8 @@ mod tests {
                 armed: Some(Weapon::Pistol),
             }],
             zone: Zone {
-                half: 20.0,
+                center: Vec2::new(1.0, -2.0),
+                half: Vec2::new(20.0, 12.0),
                 ceiling: 5.0,
             },
             food: 0b101,

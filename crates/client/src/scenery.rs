@@ -86,6 +86,12 @@ const CURB: [f32; 3] = [0.7, 0.68, 0.64];
 const GLASS: [f32; 3] = [0.24, 0.3, 0.36];
 const SILL: [f32; 3] = [0.78, 0.76, 0.72];
 const PLINTH: [f32; 3] = [0.42, 0.41, 0.4];
+/// The most times one prop repeats a detail along its size: the world
+/// comes from the network, and a size must not become a loop count.
+const MAX_REPEAT: usize = 64;
+/// The most floors, and bays per face, a building's windows run to:
+/// windows multiply both.
+const MAX_ROWS: usize = 16;
 const BLOSSOM: [[f32; 3]; 3] = [[0.98, 0.98, 0.95], [0.95, 0.6, 0.75], [0.98, 0.85, 0.3]];
 
 /// Appends what `p` looks like in a world of `kind`.
@@ -246,7 +252,7 @@ fn hedge(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Insta
         (size.z, size.x)
     };
     let axis = if long_x { Vec3::X } else { Vec3::Z };
-    let n = (length / 0.55).ceil().max(1.0) as usize;
+    let n = ((length / 0.55).ceil().max(1.0) as usize).min(MAX_REPEAT);
     let step = length / n as f32;
     let top = c.y + size.y / 2.0;
     for i in 0..n {
@@ -352,7 +358,7 @@ fn pool(
         }
         SceneKind::City => {
             out.push(water(c, size.x, size.y));
-            let n = ((TAU * r) / 0.5).ceil() as usize;
+            let n = (((TAU * r) / 0.5).ceil() as usize).min(MAX_REPEAT);
             for i in 0..n {
                 let a = i as f32 / n as f32 * TAU;
                 let ring = r + 0.08;
@@ -378,7 +384,7 @@ fn pool(
                 Material::Stone,
             ));
             out.push(water(c, size.x, size.y));
-            let n = ((TAU * r) / 0.42).ceil() as usize;
+            let n = (((TAU * r) / 0.42).ceil() as usize).min(MAX_REPEAT);
             for i in 0..n {
                 let a = i as f32 / n as f32 * TAU + d.range(-0.05, 0.05);
                 let ring = r + d.range(-0.02, 0.1);
@@ -413,7 +419,7 @@ fn pool(
                 }
             }
             if r > 1.5 {
-                for _ in 0..(r * 1.5) as usize {
+                for _ in 0..((r * 1.5) as usize).min(MAX_REPEAT) {
                     let a = d.range(0.0, TAU);
                     let off = r * d.range(0.25, 0.75);
                     let at = Vec3::new(c.x + a.sin() * off, surface + 0.004, c.z + a.cos() * off);
@@ -476,7 +482,7 @@ fn wall(c: Vec3, size: Vec3, color: [f32; 3], m: game::Material, out: &mut Vec<I
     }
     const FLOOR: f32 = 1.5;
     const BAY: f32 = 1.3;
-    let floors = ((h - 1.4) / FLOOR).floor() as usize;
+    let floors = (((h - 1.4) / FLOOR).floor() as usize).min(MAX_ROWS);
     // Each face: its outward normal, its width, and the axis along it.
     for (normal, width) in [
         (Vec3::X, size.z),
@@ -486,7 +492,7 @@ fn wall(c: Vec3, size: Vec3, color: [f32; 3], m: game::Material, out: &mut Vec<I
     ] {
         let across = Vec3::Y.cross(normal);
         let half = normal.abs().dot(size) / 2.0;
-        let bays = ((width - 0.6) / BAY).floor().max(0.0) as usize;
+        let bays = (((width - 0.6) / BAY).floor().max(0.0) as usize).min(MAX_ROWS);
         if bays == 0 {
             continue;
         }
@@ -777,6 +783,21 @@ mod tests {
                 .iter()
                 .all(|i| i.color != GLASS)
         );
+    }
+
+    #[test]
+    fn a_vast_prop_dresses_in_a_bounded_number_of_shapes() {
+        let vast = [1e6, 1e6, 1e6];
+        for (shape, material) in [
+            (game::Shape::Cylinder, game::Material::Water),
+            (game::Shape::Box, game::Material::Foliage),
+            (game::Shape::Box, game::Material::Brick),
+        ] {
+            for kind in SceneKind::ALL {
+                let parts = dressed(kind, &prop(shape, [0.0, 5e5, 0.0], vast, material));
+                assert!(parts.len() < 4000, "{kind:?} {material:?}: {}", parts.len());
+            }
+        }
     }
 
     #[test]

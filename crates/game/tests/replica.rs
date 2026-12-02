@@ -305,7 +305,7 @@ fn a_hider_sees_its_meters_the_food_and_the_danger_zone_closing_in() {
                 if view.me.is_none_or(|m| m.status != game::Status::Active) {
                     break;
                 }
-                assert!(view.zone.unwrap().half < start, "shrunk");
+                assert!(view.zone.unwrap().half.x < start.x, "shrunk");
                 assert!(view.danger, "seed {seed}: an edge hider is in danger");
                 assert!(view.vitals.unwrap().danger > 0, "the server counts it");
                 return;

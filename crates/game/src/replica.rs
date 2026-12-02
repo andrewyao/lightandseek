@@ -231,7 +231,7 @@ impl Replica {
     /// Applies one frame from the room. Call it from the socket handler, not
     /// the render loop, so a throttled tab still tracks the room.
     pub fn receive(&mut self, bytes: &[u8], now_ms: f64) -> Result<Option<Event>, WireError> {
-        Ok(match wire::decode(bytes)? {
+        Ok(match wire::decode_server(bytes)? {
             ServerMsg::Welcome { .. } => return Err(WireError::Unexpected),
             ServerMsg::Roster {
                 host,

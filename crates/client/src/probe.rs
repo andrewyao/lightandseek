@@ -36,8 +36,8 @@ pub struct Probe {
     /// You stand in the danger zone, and the seconds you have left there.
     pub danger: bool,
     pub danger_left: Option<f32>,
-    /// The safe zone's half width and ceiling.
-    pub zone: Option<[f32; 2]>,
+    /// The safe zone's centre (x, z), half widths (x, z), and ceiling.
+    pub zone: Option<[f32; 5]>,
     /// Ripe food as `[x, y]`, with the dish's name alongside.
     pub ripe_food: Vec<[f32; 2]>,
     pub ripe_dishes: Vec<&'static str>,
@@ -195,7 +195,9 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
     p.water = v.vitals.map(|v| v.water);
     p.danger = v.danger;
     p.danger_left = v.vitals.filter(|_| v.danger).map(|v| v.danger_left());
-    p.zone = v.zone.map(|z| [z.half, z.ceiling]);
+    p.zone = v
+        .zone
+        .map(|z| [z.center.x, z.center.y, z.half.x, z.half.y, z.ceiling]);
     p.chew = v.vitals.map(|v| v.chew);
     p.ripe_food = v.food.iter().map(|f| [f.at.x, f.at.z]).collect();
     p.ripe_dishes = v
@@ -287,7 +289,9 @@ mod tests {
             json["world"]["springs"].as_array().unwrap().len(),
             world.springs.len()
         );
-        assert_eq!(json["zone"][0], game::rules::zone(world, 0.0).half);
+        let whole = game::rules::zone(world, 0.0);
+        assert_eq!(json["zone"][2], whole.half.x);
+        assert_eq!(json["zone"][4], whole.ceiling);
         assert_eq!(json["danger"], false);
         assert!(json["food"].is_number(), "everyone in play has meters");
         assert_eq!(

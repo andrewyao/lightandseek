@@ -15,7 +15,7 @@ use crate::geom::{Aabb2, Footprint, Vec2, Vec3, clip, finite};
 use crate::model::SceneKind;
 use crate::physics::{GRAVITY, launch_speed};
 use crate::rng::Rng;
-use crate::rules::{MAX_FLASKS, MAX_FOOD, MAX_RACKS, ZONE_FINAL_HALF};
+use crate::rules::{MAX_FLASKS, MAX_FOOD, MAX_RACKS, Zone};
 use crate::weapon::Weapon;
 use nav::NavGrid;
 
@@ -40,6 +40,15 @@ pub const CENTRAL_FOOD: usize = 4;
 /// The zone's starting ceiling clears the highest standing place by this.
 const HEADROOM: f32 = 1.0;
 const WATER: Paint = paint([70, 150, 210], Material::Water);
+/// No coordinate or size in a world reaches farther than this: the drawn
+/// ground's edge. Scenery far outside the play area still fits.
+pub const MAX_REACH: f32 = 400.0;
+/// Caps on a world's lists, well above any generator's output.
+pub const MAX_SOLIDS: usize = 4096;
+pub const MAX_PROPS: usize = 8192;
+pub const MAX_SPAWNS: usize = 256;
+pub const MAX_PADS: usize = 64;
+pub const MAX_SPRINGS: usize = 64;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shape {
@@ -275,6 +284,51 @@ impl World {
         Some(nearest * (d.x * d.x + d.y * d.y + d.z * d.z).sqrt())
     }
 
+    /// Whether every size and place lies within `MAX_REACH` of the origin,
+    /// and the lists within the counts the round state can index. A world
+    /// from the network is checked before anything loops over its sizes.
+    pub(crate) fn within_limits(&self) -> bool {
+        let near = |v: f32| v.abs() <= MAX_REACH;
+        let near2 = |p: Vec2| near(p.x) && near(p.y);
+        let near3 = |p: Vec3| near(p.x) && near(p.y) && near(p.z);
+        let size = |v: f32| (0.0..=MAX_REACH).contains(&v);
+        let footprint = |f: &Footprint| match *f {
+            Footprint::Aabb(a) => near2(a.min) && near2(a.max),
+            Footprint::Circle { center, radius } => near2(center) && size(radius),
+        };
+        near2(self.bounds.min)
+            && near2(self.bounds.max)
+            && near(self.ceiling)
+            && self.solids.len() <= MAX_SOLIDS
+            && self.props.len() <= MAX_PROPS
+            && self.spawns.len() <= MAX_SPAWNS
+            && self.pads.len() <= MAX_PADS
+            && self.springs.len() <= MAX_SPRINGS
+            && self.food.len() <= MAX_FOOD
+            && self.flasks.len() <= MAX_FLASKS
+            && self.racks.len() <= MAX_RACKS
+            && self
+                .solids
+                .iter()
+                .all(|s| footprint(&s.shape) && near(s.base) && near(s.height))
+            && self
+                .props
+                .iter()
+                .all(|p| near3(p.center) && size(p.size.x) && size(p.size.y) && size(p.size.z))
+            && self.spawns.iter().all(|&p| near2(p))
+            && self
+                .pads
+                .iter()
+                .all(|p| near2(p.center) && size(p.radius) && near(p.y) && near(p.boost))
+            && self
+                .springs
+                .iter()
+                .all(|s| near2(s.center) && size(s.radius))
+            && self.food.iter().all(|f| near3(f.at))
+            && self.flasks.iter().all(|f| near3(f.at))
+            && self.racks.iter().all(|r| near3(r.at))
+    }
+
     /// Whether a level ray at height `y` from `a` reaches `b`. Solids no
     /// taller than `y` do not block.
     pub fn ray_clear(&self, a: Vec2, b: Vec2, y: f32) -> bool {
@@ -298,10 +352,10 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             SceneKind::City => city::build(&mut b),
             SceneKind::Kitchen => kitchen::build(&mut b),
         }
-        let (solids, props, pads) = (b.solids, b.props, b.pads);
+        let (bounds, solids, props, pads) = (b.bounds, b.solids, b.props, b.pads);
         let mut world = World {
             kind,
-            bounds: square(),
+            bounds,
             solids,
             props,
             spawns: Vec::new(),
@@ -351,7 +405,11 @@ fn ceiling(world: &World) -> f32 {
 /// each potion, and the weapon racks, on open reachable ground clear of spawns and
 /// pads.
 fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
-    let final_half = HALF_EXTENT * ZONE_FINAL_HALF;
+    let safe = crate::rules::zone(world, 1.0);
+    let near_middle = Zone {
+        half: safe.half * SPRING_SPREAD,
+        ..safe
+    };
     let clear_of = |p: Vec2, r: f32| {
         world.spawns.iter().all(|s| s.distance(p) > r + 0.5)
             && world
@@ -359,12 +417,11 @@ fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
                 .iter()
                 .all(|d| d.center.distance(p) > d.radius + r)
     };
-    let inside = |p: Vec2, half: f32| p.x.abs() <= half && p.y.abs() <= half;
     let open: Vec<Vec2> = grid
         .reachable()
         .filter(|&i| grid.cover(i, 2) == 0)
         .map(|i| grid.center(i))
-        .filter(|&p| inside(p, final_half * SPRING_SPREAD) && clear_of(p, SPRING_RADIUS))
+        .filter(|&p| near_middle.covers(p, 0.0) && clear_of(p, SPRING_RADIUS))
         .collect();
     let n = 2 + rng.below(2);
     world.springs = nav::spread(rng, &open, n, &[])
@@ -397,7 +454,7 @@ fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
     let central: Vec<Vec2> = ground
         .iter()
         .copied()
-        .filter(|&p| inside(p, final_half - 1.0))
+        .filter(|&p| safe.covers(p, 1.0))
         .collect();
     let mut food = nav::spread(rng, &central, CENTRAL_FOOD, &[]);
     let rest = nav::spread(rng, &ground, FOOD_SPOTS.min(MAX_FOOD) - food.len(), &food);
@@ -437,6 +494,9 @@ fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
 /// Accumulates matching props and solids, and keeps placements apart.
 struct Builder<'a> {
     rng: &'a mut Rng,
+    /// The play area. The square unless a scene sets its own before placing
+    /// anything.
+    bounds: Aabb2,
     solids: Vec<Solid>,
     props: Vec<Prop>,
     pads: Vec<Pad>,
@@ -450,6 +510,7 @@ impl<'a> Builder<'a> {
     fn new(rng: &'a mut Rng) -> Builder<'a> {
         Builder {
             rng,
+            bounds: square(),
             solids: Vec::new(),
             props: Vec::new(),
             pads: Vec::new(),
@@ -577,7 +638,7 @@ impl<'a> Builder<'a> {
     /// Whether `b` lies inside the play area, clear of walls and keep-out
     /// regions, and at least `gap` from every other solid.
     fn fits(&self, b: Aabb2, gap: f32) -> bool {
-        let area = square();
+        let area = self.bounds;
         let grown = b.grow(gap);
         let (walls, rest) = self.solids.split_at(self.structure);
         area.contains(b.min)
@@ -620,23 +681,23 @@ impl<'a> Builder<'a> {
 
     /// Walls just outside the play area, so the camera and sight stop there.
     fn perimeter(&mut self, height: f32, paint: Paint) {
-        let (h, t) = (HALF_EXTENT, 0.5);
+        let (lo, hi, t) = (self.bounds.min, self.bounds.max, 0.5);
         for b in [
             Aabb2 {
-                min: Vec2::new(-h - t, -h - t),
-                max: Vec2::new(h + t, -h),
+                min: Vec2::new(lo.x - t, lo.y - t),
+                max: Vec2::new(hi.x + t, lo.y),
             },
             Aabb2 {
-                min: Vec2::new(-h - t, h),
-                max: Vec2::new(h + t, h + t),
+                min: Vec2::new(lo.x - t, hi.y),
+                max: Vec2::new(hi.x + t, hi.y + t),
             },
             Aabb2 {
-                min: Vec2::new(-h - t, -h),
-                max: Vec2::new(-h, h),
+                min: Vec2::new(lo.x - t, lo.y),
+                max: Vec2::new(lo.x, hi.y),
             },
             Aabb2 {
-                min: Vec2::new(h, -h),
-                max: Vec2::new(h + t, h),
+                min: Vec2::new(hi.x, lo.y),
+                max: Vec2::new(hi.x + t, hi.y),
             },
         ] {
             self.block(b, height, paint);
@@ -649,6 +710,37 @@ impl<'a> Builder<'a> {
 mod tests {
     use super::*;
     use crate::physics::{RADIUS, blocks};
+
+    #[test]
+    fn a_long_world_navigates_spawns_and_zones_across_its_whole_length() {
+        let mut rng = Rng::new(5);
+        let mut b = Builder::new(&mut rng);
+        b.bounds = Aabb2 {
+            min: Vec2::new(-60.0, -15.0),
+            max: Vec2::new(70.0, 15.0),
+        };
+        b.perimeter(2.0, paint([1, 2, 3], Material::Plain));
+        let mut world = World::open(SceneKind::Park);
+        world.bounds = b.bounds;
+        world.solids = b.solids;
+        let grid = NavGrid::new(&world);
+        assert!(grid.connectivity() > 0.99);
+        let (west, east) = (Vec2::new(-58.0, 13.0), Vec2::new(68.0, -13.0));
+        assert!(grid.in_largest(west) && grid.in_largest(east));
+        let goal = grid.cell(east).expect("east is on the grid");
+        let path = grid.path(west, goal).expect("end to end");
+        assert!(path.last().is_some_and(|p| p.distance(east) < 0.5));
+        let spawns = grid.spawns(&mut Rng::new(1), SPAWNS);
+        assert_eq!(spawns.len(), SPAWNS);
+        let xs = spawns.iter().map(|p| p.x);
+        let (lo, hi) = xs.fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        assert!(lo < -50.0 && hi > 60.0, "spread end to end: {lo}..{hi}");
+        let whole = crate::rules::zone(&world, 0.0);
+        assert_eq!(whole.center, Vec2::new(5.0, 0.0));
+        assert_eq!(whole.half, Vec2::new(65.0, 15.0));
+        let last = crate::rules::zone(&world, 1.0);
+        assert!(last.covers(Vec2::new(5.0, 0.0), 1.0) && !last.covers(west, 0.0));
+    }
 
     #[test]
     fn every_kind_is_deterministic_connected_and_spawnable_across_200_seeds() {
@@ -745,7 +837,7 @@ mod tests {
 
     #[test]
     fn every_world_has_water_and_food_safe_from_the_final_zone() {
-        let safe = crate::rules::zone(&World::open(SceneKind::Park), 1.0).half;
+        let safe = crate::rules::zone(&World::open(SceneKind::Park), 1.0);
         for kind in SceneKind::ALL {
             for seed in 0..100 {
                 let w = World::generate(kind, seed);
@@ -757,7 +849,7 @@ mod tests {
                 );
                 for s in &w.springs {
                     assert!(
-                        s.center.x.abs() + s.radius <= safe && s.center.y.abs() + s.radius <= safe,
+                        safe.covers(s.center, s.radius),
                         "{kind:?} {seed}: spring {s:?} in the final zone"
                     );
                     assert!(
@@ -781,7 +873,7 @@ mod tests {
                 assert_eq!(w.food.len(), FOOD_SPOTS, "{kind:?} {seed}");
                 let central = w.food[..CENTRAL_FOOD]
                     .iter()
-                    .filter(|f| f.at.x.abs() < safe && f.at.z.abs() < safe)
+                    .filter(|f| safe.covers(Vec2::new(f.at.x, f.at.z), 0.0))
                     .count();
                 assert_eq!(central, CENTRAL_FOOD, "{kind:?} {seed}: central food");
                 for f in &w.food {

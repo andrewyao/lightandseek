@@ -1,6 +1,8 @@
 //! Bot brains. Each tick a brain looks at the room and returns an `Input`,
 //! which goes through the same `physics::step` as a human's.
 
+use std::collections::BTreeSet;
+
 use crate::geom::{Vec2, facing, yaw_toward};
 use crate::model::Body;
 use crate::model::{AvatarState, Input, Phase, PlayerId, Role, Status, Tick};
@@ -82,7 +84,7 @@ pub(crate) struct Brain {
 enum Mind {
     /// Explores, remembering which regions it has stood in.
     Seeker {
-        visited: Vec<bool>,
+        visited: BTreeSet<usize>,
         chasing: Option<PlayerId>,
         boarding: Option<Board>,
         /// Off to eat between chases.
@@ -132,11 +134,10 @@ enum Need {
 
 impl Brain {
     pub fn new(role: Role) -> Brain {
-        let regions = ((2.0 * crate::world::HALF_EXTENT / REGION) as usize).pow(2);
         Brain {
             mind: match role {
                 Role::Seeker => Mind::Seeker {
-                    visited: vec![false; regions],
+                    visited: BTreeSet::new(),
                     chasing: None,
                     boarding: None,
                     snack: None,
@@ -199,8 +200,8 @@ impl Brain {
                 let Phase::Seeking { .. } = s.phase else {
                     return still(me.body.yaw);
                 };
-                if let Some(r) = region(me.body.pos) {
-                    visited[r] = true;
+                if let Some(r) = region(s.world, me.body.pos) {
+                    visited.insert(r);
                 }
                 if let Some(b) = *boarding {
                     if me.body.vy != 0.0 {
@@ -529,20 +530,23 @@ fn standing_on(world: &World, body: Body) -> Option<&Solid> {
         .max_by(|a, b| a.height.total_cmp(&b.height))
 }
 
-fn region(p: Vec2) -> Option<usize> {
-    let n = (2.0 * crate::world::HALF_EXTENT / REGION) as i32;
-    let x = ((p.x + crate::world::HALF_EXTENT) / REGION).floor() as i32;
-    let y = ((p.y + crate::world::HALF_EXTENT) / REGION).floor() as i32;
-    (x >= 0 && y >= 0 && x < n && y < n).then(|| (y * n + x) as usize)
+/// Which `REGION`-wide square of `world` holds `p`, numbered row by row.
+fn region(world: &World, p: Vec2) -> Option<usize> {
+    let b = world.bounds;
+    let cols = ((b.max.x - b.min.x) / REGION).ceil() as i32;
+    let rows = ((b.max.y - b.min.y) / REGION).ceil() as i32;
+    let x = ((p.x - b.min.x) / REGION).floor() as i32;
+    let y = ((p.y - b.min.y) / REGION).floor() as i32;
+    (x >= 0 && y >= 0 && x < cols && y < rows).then(|| (y * cols + x) as usize)
 }
 
 /// A path to a reachable cell, preferring regions not yet visited.
-fn explore(s: &Senses, visited: &[bool], rng: &mut Rng) -> Option<Vec<Vec2>> {
+fn explore(s: &Senses, visited: &BTreeSet<usize>, rng: &mut Rng) -> Option<Vec<Vec2>> {
     let mut best: Option<(f32, usize)> = None;
     for _ in 0..12 {
         let c = s.nav.random_reachable(rng)?;
         let at = s.nav.center(c);
-        let fresh = region(at).is_some_and(|r| !visited[r]);
+        let fresh = region(s.world, at).is_some_and(|r| !visited.contains(&r));
         let score = if fresh { 100.0 } else { 0.0 } - at.distance(s.me.body.pos) * 0.5;
         if best.is_none_or(|(b, _)| score > b) {
             best = Some((score, c));

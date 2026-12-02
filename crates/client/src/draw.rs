@@ -436,17 +436,18 @@ impl Scene {
             let place = Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), at);
             self.instances.extend(placed(place, dish(f.dish)));
         }
-        let Some(z) = zone.filter(|z| z.half < Zone::EVERYWHERE.half) else {
+        let Some(z) = zone.filter(|z| !z.is_whole()) else {
             return self;
         };
-        let (h, w) = (z.half, EDGE_WIDTH);
+        let ([cx, cz], [hx, hz], w) = ([z.center.x, z.center.y], [z.half.x, z.half.y], EDGE_WIDTH);
         for y in [0.03, z.ceiling] {
-            for (center, size) in [
-                (Vec3::new(0.0, y, h), Vec3::new(2.0 * h, w, w)),
-                (Vec3::new(0.0, y, -h), Vec3::new(2.0 * h, w, w)),
-                (Vec3::new(h, y, 0.0), Vec3::new(w, w, 2.0 * h)),
-                (Vec3::new(-h, y, 0.0), Vec3::new(w, w, 2.0 * h)),
+            for (dx, dz, size) in [
+                (0.0, hz, Vec3::new(2.0 * hx, w, w)),
+                (0.0, -hz, Vec3::new(2.0 * hx, w, w)),
+                (hx, 0.0, Vec3::new(w, w, 2.0 * hz)),
+                (-hx, 0.0, Vec3::new(w, w, 2.0 * hz)),
             ] {
+                let center = Vec3::new(cx + dx, y, cz + dz);
                 self.instances.push(
                     Instance::new(Shape::Box, center, size, 0.0, DANGER)
                         .with_material(Material::Glow),
@@ -1105,6 +1106,33 @@ mod tests {
     }
 
     #[test]
+    fn an_off_centre_oblong_zone_is_edged_where_it_lies() {
+        let world = World::open(SceneKind::Park);
+        let base = scene(&world, &[], None, &Gaits::default());
+        let zone = Zone {
+            center: game::Vec2::new(10.0, -4.0),
+            half: game::Vec2::new(30.0, 6.0),
+            ceiling: 5.0,
+        };
+        let s = base.clone().with_supplies(Some(zone), &[], &[], &[]);
+        let strips: Vec<Vec3> = s.instances[base.instances.len()..]
+            .iter()
+            .map(centre)
+            .collect();
+        for want in [
+            Vec3::new(10.0, 0.03, 2.0),
+            Vec3::new(10.0, 0.03, -10.0),
+            Vec3::new(40.0, 0.03, -4.0),
+            Vec3::new(-20.0, 0.03, -4.0),
+        ] {
+            assert!(
+                strips.iter().any(|c| c.abs_diff_eq(want, 1e-4)),
+                "a strip at {want}"
+            );
+        }
+    }
+
+    #[test]
     fn ripe_food_sits_on_its_spot_and_the_zone_edge_is_drawn_on_the_ground_and_at_its_ceiling() {
         let world = World::open(SceneKind::Park);
         let base = scene(&world, &[], None, &Gaits::default());
@@ -1113,7 +1141,8 @@ mod tests {
             dish: Dish::Apple,
         }];
         let zone = Zone {
-            half: 15.0,
+            center: game::Vec2::ZERO,
+            half: game::Vec2::new(15.0, 15.0),
             ceiling: 6.0,
         };
         let s = base.clone().with_supplies(Some(zone), &food, &[], &[]);
