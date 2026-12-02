@@ -661,7 +661,7 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.26, 0.36, 0.16],
             sun: Vec3::new(0.3, 1.0, 0.45),
             ground_material: Material::Grass,
-            fog: [28.0, 120.0],
+            fog: [28.0, 105.0],
         },
         SceneKind::Arena => Environment {
             // Floodlit dusk over dark slate.
@@ -677,7 +677,7 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.36, 0.5, 0.24],
             sun: Vec3::new(0.5, 0.9, 0.2),
             ground_material: Material::Grass,
-            fog: [45.0, 170.0],
+            fog: [38.0, 120.0],
         },
         SceneKind::Warfront => Environment {
             // Overcast, smoky, over churned ground.
@@ -685,7 +685,7 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.36, 0.38, 0.24],
             sun: Vec3::new(-0.4, 0.8, 0.35),
             ground_material: Material::Grass,
-            fog: [45.0, 150.0],
+            fog: [40.0, 125.0],
         },
     }
 }
