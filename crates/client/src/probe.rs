@@ -44,6 +44,9 @@ pub struct Probe {
     /// Full flasks as `[x, y]`, and the potion at work on you.
     pub flasks: Vec<[f32; 2]>,
     pub potion: Option<String>,
+    /// Bows lying in the world as `[x, y]`, and your arrows left.
+    pub bows: Vec<[f32; 2]>,
+    pub arrows: u8,
     pub gpu: String,
 }
 
@@ -118,6 +121,8 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
         ripe_dishes: Vec::new(),
         flasks: Vec::new(),
         potion: None,
+        bows: Vec::new(),
+        arrows: 0,
         gpu: gpu.into(),
     };
     let Some(v) = view else { return p };
@@ -191,6 +196,8 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, gpu: &str) -> Probe {
         .map(|f| crate::ui::dish_name(f.dish))
         .collect();
     p.flasks = v.flasks.iter().map(|f| [f.at.x, f.at.z]).collect();
+    p.bows = v.bows.iter().map(|b| [b.x, b.z]).collect();
+    p.arrows = v.arrows;
     p.potion = v
         .vitals
         .and_then(|v| v.effect)

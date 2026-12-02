@@ -74,6 +74,17 @@ fn on_key(sv: Sv, e: &KeyboardEvent, down: bool) {
     if e.code() == "KeyE" {
         sv.with_value(|sh| sh.borrow_mut().controls.eat(down));
     }
+    if e.code() == "KeyF" {
+        sv.with_value(|sh| sh.borrow_mut().controls.shoot(down));
+    }
+}
+
+/// A left click shoots once the mouse is locked to look; the click that
+/// locks it does not.
+fn on_click_shoot(sv: Sv, e: &MouseEvent, down: bool) {
+    if e.button() == 0 && (!down || pointer_locked()) {
+        sv.with_value(|sh| sh.borrow_mut().controls.shoot(down));
+    }
 }
 
 /// Space on a focused button presses it; leave that alone.
@@ -154,6 +165,12 @@ fn on_touch(sv: Sv, e: &PointerEvent, finger: Finger) {
 fn eat_button(sv: Sv, e: &PointerEvent, down: bool) {
     e.prevent_default();
     sv.with_value(|sh| sh.borrow_mut().controls.eat(down));
+}
+
+/// The on-screen Shoot button, pressed or let go.
+fn shoot_button(sv: Sv, e: &PointerEvent, down: bool) {
+    e.prevent_default();
+    sv.with_value(|sh| sh.borrow_mut().controls.shoot(down));
 }
 
 /// The on-screen Jump button, pressed or let go.
@@ -256,6 +273,8 @@ pub fn App() -> impl IntoView {
                 data-testid="stage"
                 on:click=lock
                 on:mousemove=move |e: MouseEvent| on_mouse(sv, &e)
+                on:mousedown=move |e: MouseEvent| on_click_shoot(sv, &e, true)
+                on:mouseup=move |e: MouseEvent| on_click_shoot(sv, &e, false)
                 on:pointerdown=move |e: PointerEvent| on_touch(sv, &e, Finger::Down)
                 on:pointermove=move |e: PointerEvent| on_touch(sv, &e, Finger::Move)
                 on:pointerup=move |e: PointerEvent| on_touch(sv, &e, Finger::Up)
@@ -633,6 +652,16 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 }
                             })}
                         {h
+                            .arrows
+                            .map(|n| {
+                                view! {
+                                    <div class="bow" data-testid="bow">
+                                        {ui::quiver(n)}
+                                        <span class="mouse-only">" (F to shoot)"</span>
+                                    </div>
+                                }
+                            })}
+                        {h
                             .snack
                             .map(|k| {
                                 view! {
@@ -692,10 +721,10 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 }
                             })}
                         <p class="hint mouse-only">
-                            "WASD or arrows to move · Space to jump · hold E to eat · click to look with the mouse · Esc frees it"
+                            "WASD or arrows to move · Space to jump · hold E to eat · F or click to shoot a bow · click to look with the mouse · Esc frees it"
                         </p>
                         <p class="hint touch-only">
-                            "Left thumb to move · drag on the right to look · Jump to jump · hold Eat to eat"
+                            "Left thumb to move · drag on the right to look · Jump to jump · hold Eat to eat · Shoot with a bow"
                         </p>
                         <TouchControls sv ui/>
                     }
@@ -704,8 +733,8 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
     }
 }
 
-/// The stick under the left thumb while it is held, and a Jump button.
-/// Shown only on touch screens.
+/// The stick under the left thumb while it is held, Jump and Eat buttons,
+/// and a Shoot button while you hold a bow. Shown only on touch screens.
 #[component]
 fn TouchControls(sv: Sv, ui: Ui) -> impl IntoView {
     let px = |v: f64| format!("{v}px");
@@ -752,6 +781,26 @@ fn TouchControls(sv: Sv, ui: Ui) -> impl IntoView {
         >
             "Eat"
         </button>
+        {move || {
+            ui.hud
+                .get()
+                .and_then(|h| h.arrows)
+                .map(|_| {
+                    view! {
+                        <button
+                            class="shoot touch-only"
+                            data-testid="shoot"
+                            on:pointerdown=move |e: PointerEvent| shoot_button(sv, &e, true)
+                            on:pointerup=move |e: PointerEvent| shoot_button(sv, &e, false)
+                            on:pointercancel=move |e: PointerEvent| shoot_button(sv, &e, false)
+                            on:pointerleave=move |e: PointerEvent| shoot_button(sv, &e, false)
+                            on:contextmenu=move |e: MouseEvent| e.prevent_default()
+                        >
+                            "Shoot"
+                        </button>
+                    }
+                })
+        }}
     }
 }
 

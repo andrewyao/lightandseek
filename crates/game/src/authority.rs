@@ -21,10 +21,10 @@ use crate::model::{
 use crate::physics::{self, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
-    DANGER_SECS, DRINK_SECS, Effect, FLASK_REFILL_SECS, FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS,
-    MAX_BOTS, MAX_FLASKS, MAX_FOOD, MAX_HUMANS, MAX_NAME, RESULTS_TICKS, TURN_SECS, Tuning, Vitals,
-    WATER_SECS, Zone, can_catch, can_thaw, mobility, picks_up, secs, valid_balance, within_reach,
-    zone_at,
+    BOW_ARROWS, BOW_REFILL_SECS, DANGER_SECS, DOWN_SECS, DRINK_SECS, Effect, FLASK_REFILL_SECS,
+    FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS, MAX_BOTS, MAX_BOWS, MAX_FLASKS, MAX_FOOD, MAX_HUMANS,
+    MAX_NAME, RESULTS_TICKS, TURN_SECS, Tuning, Vitals, WATER_SECS, Zone, arrow_hits, can_catch,
+    can_thaw, mobility, picks_up, reaches, secs, valid_balance, within_reach, zone_at,
 };
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
@@ -88,6 +88,8 @@ struct Round {
     food: u64,
     /// Bit `i` is set while `world.flasks[i]` is full.
     flasks: u8,
+    /// Bit `i` is set while a bow lies at `world.bows[i]`.
+    bows: u8,
 }
 
 /// A round's phases. `Phase` adds `Lobby` for the wire.
@@ -117,6 +119,33 @@ struct Avatar {
     /// Whether this tick's input holds Eat.
     eating: bool,
     meal: Option<Meal>,
+    /// Arrows left from a bow.
+    arrows: u8,
+    /// Whether last tick's input held Shoot.
+    drew: bool,
+    /// Shoot went down this tick.
+    loosed: bool,
+}
+
+impl Avatar {
+    /// What a catch, by hand or by arrow, does to this hider in `mode`.
+    fn capture(&mut self, mode: Mode, now: Tick) {
+        match mode {
+            Mode::Classic => self.state.status = Status::Caught,
+            Mode::Freeze => self.state.status = Status::Frozen,
+            Mode::Zombie => {
+                self.state.role = Role::Seeker;
+                self.state.status = Status::Turning {
+                    until: now.plus(secs(TURN_SECS)),
+                };
+                self.meal = None;
+                self.arrows = 0;
+                if let Driver::Bot(brain) = &mut self.driver {
+                    **brain = Brain::new(Role::Seeker);
+                }
+            }
+        }
+    }
 }
 
 /// Food being eaten: the spot, and ticks of eating so far.
@@ -538,12 +567,16 @@ impl Room {
                     vitals: Vitals::FULL,
                     eating: false,
                     meal: None,
+                    arrows: 0,
+                    drew: false,
+                    loosed: false,
                 },
             );
         }
         let until = self.now.plus(secs(self.config.hide_secs.into()));
         let food = all_ripe(world.food.len());
         let flasks = (1u8 << world.flasks.len().min(MAX_FLASKS)).wrapping_sub(1);
+        let bows = (1u8 << world.bows.len().min(MAX_BOWS)).wrapping_sub(1);
         let sent = world.clone();
         self.stage = Stage::Round(Box::new(Round {
             world,
@@ -556,6 +589,7 @@ impl Room {
             tuning: Tuning::new(self.config.balance),
             food,
             flasks,
+            bows,
         }));
         let msg = ServerMsg::RoundStart {
             world: sent,
@@ -609,7 +643,7 @@ impl Room {
         } else if !r
             .avatars
             .values()
-            .any(|a| a.state.role == Role::Hider && a.state.status == Status::Active)
+            .any(|a| a.state.role == Role::Hider && a.state.status.in_play())
         {
             Role::Seeker
         } else {
@@ -629,8 +663,11 @@ impl Room {
             }
             return;
         }
+        r.recover(now);
         r.simulate(now, &mut self.rng);
         r.sustain(now, &mut self.rng, step);
+        r.arm(&mut self.rng);
+        r.shoot(now, step);
         if let Clock::Seeking { .. } = r.clock {
             r.turn(now);
             r.thaw(step);
@@ -665,13 +702,13 @@ impl Room {
     /// One snapshot per connection. While hiding, the seeker's has no hiders.
     fn push_snapshots(&self, step: &mut Step) {
         let phase = self.phase();
-        let (zone, food, flasks) = match &self.stage {
-            Stage::Lobby => (Zone::EVERYWHERE, 0, 0),
-            Stage::Round(r) => (r.zone(self.now), r.food, r.flasks),
+        let (zone, food, flasks, bows) = match &self.stage {
+            Stage::Lobby => (Zone::EVERYWHERE, 0, 0, 0),
+            Stage::Round(r) => (r.zone(self.now), r.food, r.flasks, r.bows),
         };
         for (id, conn) in self.connected() {
-            let (avatars, ack, vitals) = match &self.stage {
-                Stage::Lobby => (Vec::new(), Tick(0), None),
+            let (avatars, ack, vitals, arrows) = match &self.stage {
+                Stage::Lobby => (Vec::new(), Tick(0), None, 0),
                 Stage::Round(r) => {
                     let mine = r.avatars.get(&id);
                     let seeking = mine.is_some_and(|a| a.state.role == Role::Seeker);
@@ -688,9 +725,10 @@ impl Room {
                         _ => Tick(0),
                     };
                     let vitals = mine
-                        .filter(|a| a.state.role == Role::Hider && a.state.status == Status::Active)
+                        .filter(|a| a.state.role == Role::Hider && a.state.status.in_play())
                         .map(|a| a.vitals);
-                    (avatars, ack, vitals)
+                    let arrows = mine.map_or(0, |a| a.arrows);
+                    (avatars, ack, vitals, arrows)
                 }
             };
             let msg = ServerMsg::Snapshot {
@@ -702,6 +740,8 @@ impl Room {
                 food,
                 vitals,
                 flasks,
+                bows,
+                arrows,
             };
             step.push(To::One(conn), &msg);
         }
@@ -709,6 +749,17 @@ impl Room {
 }
 
 impl Round {
+    /// Players whose time down is over stand up.
+    fn recover(&mut self, now: Tick) {
+        for a in self.avatars.values_mut() {
+            if let Status::Down { until } = a.state.status
+                && now >= until
+            {
+                a.state.status = Status::Active;
+            }
+        }
+    }
+
     /// Zombies whose turn is over start seeking.
     fn turn(&mut self, now: Tick) {
         for a in self.avatars.values_mut() {
@@ -747,7 +798,7 @@ impl Round {
         }
     }
 
-    /// Every active seeker catches the active hiders in its reach, and the
+    /// Every active seeker catches the hiders in play in its reach, and the
     /// mode says what that does to them.
     fn catch(&mut self, now: Tick, step: &mut Step) {
         let seekers: Vec<AvatarState> = self
@@ -757,7 +808,7 @@ impl Round {
             .filter(|s| s.role == Role::Seeker && s.status == Status::Active)
             .collect();
         for a in self.avatars.values_mut() {
-            if a.state.role != Role::Hider || a.state.status != Status::Active {
+            if a.state.role != Role::Hider || !a.state.status.in_play() {
                 continue;
             }
             let Some(by) = seekers
@@ -766,25 +817,101 @@ impl Round {
             else {
                 continue;
             };
-            match self.mode {
-                Mode::Classic => a.state.status = Status::Caught,
-                Mode::Freeze => a.state.status = Status::Frozen,
-                Mode::Zombie => {
-                    a.state.role = Role::Seeker;
-                    a.state.status = Status::Turning {
-                        until: now.plus(secs(TURN_SECS)),
-                    };
-                    a.meal = None;
-                    if let Driver::Bot(brain) = &mut a.driver {
-                        **brain = Brain::new(Role::Seeker);
-                    }
-                }
-            }
+            a.capture(self.mode, now);
             let msg = ServerMsg::Caught {
                 hider: a.state.id,
                 by: by.id,
             };
             step.push(To::All, &msg);
+        }
+    }
+
+    /// An active player out of arrows takes the bow it stands on, then each
+    /// taken bow may come back.
+    fn arm(&mut self, rng: &mut Rng) {
+        let Round {
+            world,
+            bows,
+            avatars,
+            ..
+        } = self;
+        for a in avatars.values_mut() {
+            let s = a.state;
+            if s.status != Status::Active || a.arrows > 0 {
+                continue;
+            }
+            for (i, &at) in world.bows.iter().enumerate().take(MAX_BOWS) {
+                let bit = 1u8 << i;
+                if *bows & bit != 0 && reaches(s.body, at) {
+                    *bows &= !bit;
+                    a.arrows = BOW_ARROWS;
+                    break;
+                }
+            }
+        }
+        let refill = 1.0 / secs(BOW_REFILL_SECS) as f32;
+        for i in 0..world.bows.len().min(MAX_BOWS) {
+            let bit = 1u8 << i;
+            if *bows & bit == 0 && rng.chance(refill) {
+                *bows |= bit;
+            }
+        }
+    }
+
+    /// Every player free to move that pressed Shoot this tick with an arrow
+    /// left, in id order, looses it at the nearest target on its aim line.
+    /// A seeker's arrow catches a hider in play. A hider's puts any other
+    /// active player down.
+    fn shoot(&mut self, now: Tick, step: &mut Step) {
+        let phase = self.clock.phase();
+        let loosed: Vec<PlayerId> = self
+            .avatars
+            .values()
+            .filter(|a| a.loosed)
+            .map(|a| a.state.id)
+            .collect();
+        for by in loosed {
+            // Checked at its turn: an earlier arrow this tick may have struck it.
+            let Some(archer) = self.avatars.get_mut(&by).filter(|a| {
+                a.arrows > 0
+                    && mobility(phase, a.state.role, a.state.status, None, self.tuning).is_some()
+            }) else {
+                continue;
+            };
+            archer.arrows -= 1;
+            let (from, role) = (archer.state.body, archer.state.role);
+            let target = |a: &&Avatar| match role {
+                Role::Seeker => a.state.role == Role::Hider && a.state.status.in_play(),
+                Role::Hider => a.state.id != by && a.state.status == Status::Active,
+            };
+            let hit = self
+                .avatars
+                .values()
+                .filter(target)
+                .filter(|a| arrow_hits(from, a.state.body, &self.world, self.tuning))
+                .min_by(|a, b| {
+                    let d = |x: &Avatar| x.state.body.pos.distance(from.pos);
+                    d(a).total_cmp(&d(b))
+                })
+                .map(|a| a.state.id);
+            step.push(To::All, &ServerMsg::Shot { by, hit });
+            let Some(struck) = hit.and_then(|id| self.avatars.get_mut(&id)) else {
+                continue;
+            };
+            let id = struck.state.id;
+            match role {
+                Role::Seeker => {
+                    struck.capture(self.mode, now);
+                    step.push(To::All, &ServerMsg::Caught { hider: id, by });
+                }
+                Role::Hider => {
+                    struck.state.status = Status::Down {
+                        until: now.plus(secs(DOWN_SECS)),
+                    };
+                    struck.meal = None;
+                    step.push(To::All, &ServerMsg::Downed { player: id, by });
+                }
+            }
         }
     }
 
@@ -801,7 +928,8 @@ impl Round {
     }
 
     /// Hunger, thirst, eating, drinking, and the danger zone, for every
-    /// living hider in id order, then food regrowth.
+    /// hider in play in id order, then food regrowth. A hider that is down
+    /// neither eats nor picks up a flask.
     fn sustain(&mut self, now: Tick, rng: &mut Rng, step: &mut Step) {
         let zone = self.zone(now);
         let Round {
@@ -814,9 +942,10 @@ impl Round {
         let per_tick = |s: u32| 1.0 / secs(s) as f32;
         for a in avatars.values_mut() {
             let (s, v) = (&mut a.state, &mut a.vitals);
-            if s.role != Role::Hider || s.status != Status::Active {
+            if s.role != Role::Hider || !s.status.in_play() {
                 continue;
             }
+            let free = s.status == Status::Active;
             let body = s.body;
             v.food = (v.food - per_tick(FOOD_SECS)).max(0.0);
             v.water = (v.water - per_tick(WATER_SECS)).max(0.0);
@@ -834,7 +963,7 @@ impl Round {
                 .enumerate()
                 .take(MAX_FOOD)
                 .find(|(i, f)| *food & (1u64 << i) != 0 && within_reach(body, f));
-            a.meal = match (a.eating, underfoot) {
+            a.meal = match (a.eating && free, underfoot) {
                 (true, Some((spot, f))) => {
                     let ticks = match a.meal {
                         Some(m) if m.spot == spot => m.ticks + 1,
@@ -860,7 +989,7 @@ impl Round {
             });
             for (i, f) in world.flasks.iter().enumerate().take(MAX_FLASKS) {
                 let bit = 1u8 << i;
-                if *flasks & bit != 0 && picks_up(body, f) {
+                if free && *flasks & bit != 0 && picks_up(body, f) {
                     *flasks &= !bit;
                     let left = u16::try_from(secs(f.potion.secs())).unwrap_or(u16::MAX);
                     v.effect = Some(Effect {
@@ -933,11 +1062,14 @@ impl Round {
                         vitals: (a.state.role == Role::Hider).then_some(a.vitals),
                         food: self.food,
                         tuning: self.tuning,
+                        arrows: a.arrows,
                     };
                     brain.think(&senses, rng).clamped()
                 }
             };
             a.eating = input.eat;
+            a.loosed = input.shoot && !a.drew;
+            a.drew = input.shoot;
             let s = &mut a.state;
             let vitals = (s.role == Role::Hider).then_some(a.vitals);
             s.body = match mobility(self.clock.phase(), s.role, s.status, vitals, self.tuning) {

@@ -15,7 +15,7 @@ use crate::geom::{Aabb2, Footprint, Vec2, Vec3, clip, finite};
 use crate::model::SceneKind;
 use crate::physics::{GRAVITY, launch_speed};
 use crate::rng::Rng;
-use crate::rules::{MAX_FLASKS, MAX_FOOD, ZONE_FINAL_HALF};
+use crate::rules::{MAX_BOWS, MAX_FLASKS, MAX_FOOD, ZONE_FINAL_HALF};
 use nav::NavGrid;
 
 /// Half the side of the square play area.
@@ -207,6 +207,8 @@ pub struct World {
     /// The safe zone's starting ceiling, above anywhere one can stand.
     #[serde(deserialize_with = "finite")]
     pub ceiling: f32,
+    /// Where bows lie, at most `MAX_BOWS`. Which are there is round state.
+    pub bows: Vec<Vec3>,
 }
 
 impl World {
@@ -223,6 +225,7 @@ impl World {
             food: Vec::new(),
             flasks: Vec::new(),
             ceiling: 10.0,
+            bows: Vec::new(),
         }
     }
 
@@ -287,6 +290,7 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             food: Vec::new(),
             flasks: Vec::new(),
             ceiling: 0.0,
+            bows: Vec::new(),
         };
         world.ceiling = ceiling(&world);
         let grid = NavGrid::new(&world);
@@ -323,8 +327,9 @@ fn ceiling(world: &World) -> f32 {
     tops.chain(apexes).fold(0.0, f32::max) + HEADROOM
 }
 
-/// Places the springs, each drawn as a pool, the food spots, and a flask of
-/// each potion, on open reachable ground clear of spawns and pads.
+/// Places the springs, each drawn as a pool, the food spots, a flask of
+/// each potion, and the bows, on open reachable ground clear of spawns and
+/// pads.
 fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
     let final_half = HALF_EXTENT * ZONE_FINAL_HALF;
     let clear_of = |p: Vec2, r: f32| {
@@ -378,6 +383,11 @@ fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
     let rest = nav::spread(rng, &ground, FOOD_SPOTS.min(MAX_FOOD) - food.len(), &food);
     food.extend(rest);
     let flasks = nav::spread(rng, &ground, MAX_FLASKS, &food);
+    let taken: Vec<Vec2> = food.iter().chain(&flasks).copied().collect();
+    world.bows = nav::spread(rng, &ground, MAX_BOWS, &taken)
+        .into_iter()
+        .map(|p| Vec3::new(p.x, 0.0, p.y))
+        .collect();
     world.flasks = flasks
         .into_iter()
         .zip(Potion::ALL)
@@ -766,6 +776,33 @@ mod tests {
                     w.ceiling > highest,
                     "{kind:?} {seed}: ceiling over every top"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn every_world_lays_its_bows_on_reachable_ground_away_from_food_and_flasks() {
+        for kind in SceneKind::ALL {
+            for seed in 0..50 {
+                let w = World::generate(kind, seed);
+                let grid = NavGrid::new(&w);
+                assert_eq!(w.bows.len(), MAX_BOWS, "{kind:?} {seed}");
+                let flat = |v: Vec3| Vec2::new(v.x, v.z);
+                for &b in &w.bows {
+                    assert!(grid.in_largest(flat(b)), "{kind:?} {seed}: bow reachable");
+                    let others = w
+                        .food
+                        .iter()
+                        .map(|f| f.at)
+                        .chain(w.flasks.iter().map(|f| f.at));
+                    for o in others {
+                        assert!(
+                            flat(o).distance(flat(b)) > 1.0,
+                            "{kind:?} {seed}: bow {b:?} on top of {o:?}"
+                        );
+                    }
+                }
+                assert_eq!(w.bows, World::generate(kind, seed).bows, "deterministic");
             }
         }
     }

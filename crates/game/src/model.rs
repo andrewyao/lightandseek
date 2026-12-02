@@ -50,12 +50,23 @@ pub enum Status {
     Turning {
         until: Tick,
     },
+    /// Struck by a hider's arrow: still in the round, but unable to move,
+    /// shoot, catch, eat, or thaw until `until`.
+    Down {
+        until: Tick,
+    },
 }
 
 impl Status {
     /// Caught or dead for good: the player watches the rest of the round.
     pub fn is_out(self) -> bool {
         matches!(self, Status::Caught | Status::Died(_))
+    }
+
+    /// Still playing the round as its role: active, or down for a while.
+    /// A hider in play keeps the round going and can still be caught.
+    pub fn in_play(self) -> bool {
+        matches!(self, Status::Active | Status::Down { .. })
     }
 }
 
@@ -116,6 +127,9 @@ pub struct Input {
     pub jump: bool,
     /// Eat the ripe food underfoot. Held, unlike `jump`: eating takes time.
     pub eat: bool,
+    /// Shoot held. A player with a bow looses one arrow each time this goes
+    /// from up to down, however long it is held.
+    pub shoot: bool,
 }
 
 impl Input {

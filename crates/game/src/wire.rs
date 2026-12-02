@@ -16,7 +16,7 @@ use crate::model::{
 use crate::rules::{Vitals, Zone};
 use crate::world::World;
 
-pub(crate) const VERSION: u8 = 6;
+pub(crate) const VERSION: u8 = 7;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +88,10 @@ pub(crate) enum ServerMsg {
         vitals: Option<Vitals>,
         /// Bit `i` is set while `world.flasks[i]` is full.
         flasks: u8,
+        /// Bit `i` is set while a bow lies at `world.bows[i]`.
+        bows: u8,
+        /// The recipient's arrows left.
+        arrows: u8,
     },
     Caught {
         hider: PlayerId,
@@ -108,6 +112,17 @@ pub(crate) enum ServerMsg {
     /// In `Mode::Freeze`, `by` reached the frozen `hider` and freed it.
     Thawed {
         hider: PlayerId,
+        by: PlayerId,
+    },
+    /// `by` loosed an arrow. `hit` is whom it struck, if anyone; a
+    /// `Caught` (a seeker's arrow) or `Downed` (a hider's) follows.
+    Shot {
+        by: PlayerId,
+        hit: Option<PlayerId>,
+    },
+    /// A hider's arrow from `by` put `player` down for `rules::DOWN_SECS`.
+    Downed {
+        player: PlayerId,
         by: PlayerId,
     },
 }
@@ -137,7 +152,7 @@ pub(crate) fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Wi
 mod tests {
     use super::*;
     use crate::geom::{Vec2, Vec3};
-    use crate::model::SceneKind;
+    use crate::model::{SceneKind, Status};
     use crate::world::{Material, Prop, Shape};
 
     fn round_start(world: World) -> ServerMsg {
@@ -155,6 +170,7 @@ mod tests {
             yaw,
             jump: true,
             eat: false,
+            shoot: true,
         })
     }
 
@@ -190,7 +206,7 @@ mod tests {
         let Ok(ClientMsg::Input(back)) = decode::<ClientMsg>(&ok) else {
             panic!("an input decodes");
         };
-        assert!(back.jump, "the jump survives");
+        assert!(back.jump && back.shoot, "the jump and the shot survive");
 
         let snapshot_with = |y: f32, vy: f32, water: f32| ServerMsg::Snapshot {
             tick: Tick(1),
@@ -222,15 +238,23 @@ mod tests {
                 }),
             }),
             flasks: 0b10,
+            bows: 0b01,
+            arrows: 2,
         };
         let snapshot = |y: f32, vy: f32| snapshot_with(y, vy, 0.5);
         let Ok(ServerMsg::Snapshot {
-            zone, food, vitals, ..
+            zone,
+            food,
+            vitals,
+            bows,
+            arrows,
+            ..
         }) = decode::<ServerMsg>(&encode(&snapshot(0.0, 0.0)))
         else {
             panic!("a snapshot decodes");
         };
         assert_eq!((zone.ceiling, food), (5.0, 0b101));
+        assert_eq!((bows, arrows), (0b01, 2));
         assert_eq!(vitals.map(|v| (v.food, v.danger)), Some((0.25, 3)));
         assert_eq!(
             decode::<ServerMsg>(&encode(&snapshot_with(0.0, 0.0, f32::NAN))).err(),
@@ -279,11 +303,42 @@ mod tests {
         let mut bytes = encode(&world);
         assert_eq!(decode::<World>(&bytes), Ok(world));
         // The prop's material is the last byte before the empty spawn, pad,
-        // spring, food, and flask lists and the 4-byte ceiling.
-        let at = bytes.len() - 10;
+        // spring, food, and flask lists, the 4-byte ceiling, and the empty
+        // bow list.
+        let at = bytes.len() - 11;
         assert_eq!(bytes[at], Material::Water as u8);
         bytes[at] = 200;
         assert_eq!(decode::<World>(&bytes).err(), Some(WireError::Malformed));
+    }
+
+    #[test]
+    fn a_shot_round_trips_hit_or_miss() {
+        for hit in [Some(PlayerId(4)), None] {
+            let bytes = encode(&ServerMsg::Shot {
+                by: PlayerId(2),
+                hit,
+            });
+            let Ok(ServerMsg::Shot { by, hit: back }) = decode::<ServerMsg>(&bytes) else {
+                panic!("a shot decodes");
+            };
+            assert_eq!((by, back), (PlayerId(2), hit));
+        }
+        let bytes = encode(&ServerMsg::Downed {
+            player: PlayerId(5),
+            by: PlayerId(6),
+        });
+        let Ok(ServerMsg::Downed { player, by }) = decode::<ServerMsg>(&bytes) else {
+            panic!("a downing decodes");
+        };
+        assert_eq!((player, by), (PlayerId(5), PlayerId(6)));
+        let down = Status::Down { until: Tick(77) };
+        let bytes = encode(&AvatarState {
+            id: PlayerId(1),
+            body: crate::model::Body::default(),
+            role: Role::Seeker,
+            status: down,
+        });
+        assert_eq!(decode::<AvatarState>(&bytes).map(|a| a.status), Ok(down));
     }
 
     #[test]

@@ -14,13 +14,13 @@
 
 use std::collections::VecDeque;
 
-use crate::geom::Vec2;
+use crate::geom::{Vec2, Vec3};
 use crate::model::{
     AvatarState, Body, Cause, Control, Input, LobbyConfig, Member, Phase, PlayerId, Refusal, Role,
     Status, Tick,
 };
 use crate::physics;
-use crate::rules::{MAX_FLASKS, MAX_FOOD, TICK_HZ, Tuning, Vitals, Zone, mobility};
+use crate::rules::{MAX_BOWS, MAX_FLASKS, MAX_FOOD, TICK_HZ, Tuning, Vitals, Zone, mobility};
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::{Flask, Food, World};
 
@@ -54,6 +54,16 @@ pub enum Event {
     },
     Thawed {
         hider: PlayerId,
+        by: PlayerId,
+    },
+    /// `by` loosed an arrow, striking `hit` if it is set.
+    Shot {
+        by: PlayerId,
+        hit: Option<PlayerId>,
+    },
+    /// A hider's arrow from `by` put `player` down.
+    Downed {
+        player: PlayerId,
         by: PlayerId,
     },
 }
@@ -92,6 +102,12 @@ pub struct ViewState<'a> {
     pub food: Vec<Food>,
     /// Full flasks.
     pub flasks: Vec<Flask>,
+    /// Where bows lie now.
+    pub bows: Vec<Vec3>,
+    /// Your arrows left.
+    pub arrows: u8,
+    /// Seconds until you can move again, while an arrow has you down.
+    pub down_left: Option<f32>,
     /// Your meters, while you are a living hider.
     pub vitals: Option<Vitals>,
     /// Your predicted avatar stands in the danger zone during the seek.
@@ -140,6 +156,8 @@ pub struct Replica {
     zone: Zone,
     food: u64,
     flasks: u8,
+    bows: u8,
+    arrows: u8,
     vitals: Option<Vitals>,
 }
 
@@ -192,6 +210,8 @@ impl Replica {
             zone: Zone::EVERYWHERE,
             food: 0,
             flasks: 0,
+            bows: 0,
+            arrows: 0,
             vitals: None,
         })
     }
@@ -236,12 +256,16 @@ impl Replica {
                 food,
                 vitals,
                 flasks,
+                bows,
+                arrows,
             } => {
                 self.observe_clock(tick, now_ms);
                 self.phase = phase;
                 self.zone = zone;
                 self.food = food;
                 self.flasks = flasks;
+                self.bows = bows;
+                self.arrows = arrows;
                 self.vitals = vitals;
                 if phase == Phase::Lobby {
                     self.round = None;
@@ -259,14 +283,23 @@ impl Replica {
             ServerMsg::Replaced => Some(Event::Replaced),
             ServerMsg::Died { hider, cause } => Some(Event::Died { hider, cause }),
             ServerMsg::Thawed { hider, by } => Some(Event::Thawed { hider, by }),
+            ServerMsg::Shot { by, hit } => Some(Event::Shot { by, hit }),
+            ServerMsg::Downed { player, by } => Some(Event::Downed { player, by }),
         })
     }
 
     /// One client tick of intent: `mv.x` forward, `mv.y` strafe-right, both
-    /// clamped to unit length, and whether Jump was pressed and Eat is held.
-    /// Moves the prediction and returns the frame to send, or `None` when you
-    /// have no avatar.
-    pub fn input(&mut self, mv: Vec2, yaw: f32, jump: bool, eat: bool) -> Option<Frame> {
+    /// clamped to unit length, and whether Jump was pressed and Eat and
+    /// Shoot are held. Moves the prediction and returns the frame to send,
+    /// or `None` when you have no avatar. Shots are not predicted.
+    pub fn input(
+        &mut self,
+        mv: Vec2,
+        yaw: f32,
+        jump: bool,
+        eat: bool,
+        shoot: bool,
+    ) -> Option<Frame> {
         let me = self.predicted?;
         let world = &self.round.as_ref()?.world;
         let input = Input {
@@ -275,6 +308,7 @@ impl Replica {
             yaw,
             jump,
             eat,
+            shoot,
         }
         .clamped();
         self.next_input += 1;
@@ -361,7 +395,7 @@ impl Replica {
         let hiders_left = self.snapshots.back().map_or(0, |s| {
             s.avatars
                 .iter()
-                .filter(|a| a.role == Role::Hider && a.status == Status::Active)
+                .filter(|a| a.role == Role::Hider && a.status.in_play())
                 .count()
         });
         let deadline = match self.phase {
@@ -370,8 +404,13 @@ impl Replica {
                 Some(until)
             }
         };
-        let seconds_left = deadline.map_or(0.0, |u| {
+        let secs_until = |u: Tick| {
             ((f64::from(u.0) - self.server_ticks(now_ms)) / f64::from(TICK_HZ)).max(0.0) as f32
+        };
+        let seconds_left = deadline.map_or(0.0, secs_until);
+        let down_left = me.and_then(|m| match m.status {
+            Status::Down { until } => Some(secs_until(until)),
+            _ => None,
         });
         let zone = self.round.as_ref().map(|_| self.zone);
         let food = self.round.as_ref().map_or_else(Vec::new, |r| {
@@ -394,6 +433,16 @@ impl Replica {
                 .map(|(_, f)| *f)
                 .collect()
         });
+        let bows = self.round.as_ref().map_or_else(Vec::new, |r| {
+            r.world
+                .bows
+                .iter()
+                .take(MAX_BOWS)
+                .enumerate()
+                .filter(|(i, _)| self.bows & (1u8 << i) != 0)
+                .map(|(_, b)| *b)
+                .collect()
+        });
         let danger = matches!(self.phase, Phase::Seeking { .. })
             && self.vitals.is_some()
             && me.is_some_and(|m| !self.zone.contains(m.body));
@@ -412,6 +461,9 @@ impl Replica {
             zone,
             food,
             flasks,
+            bows,
+            arrows: self.arrows,
+            down_left,
             vitals: self.vitals,
             danger,
             tuning: Tuning::new(self.config.balance),

@@ -173,6 +173,7 @@ mod tests {
             yaw,
             jump: false,
             eat: false,
+            shoot: false,
         }
     }
 

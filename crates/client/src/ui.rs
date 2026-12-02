@@ -1,7 +1,9 @@
 //! What the chrome shows, as plain values derived from a `ViewState`: the
 //! screen, the camera mode, the HUD, and the lobby rules.
 
-use game::rules::{BALANCE_STEP, HUNGRY, MAX_BALANCE, MAX_BOTS, MAX_HUMANS, TICK_HZ, within_reach};
+use game::rules::{
+    BALANCE_STEP, DOWN_SECS, HUNGRY, MAX_BALANCE, MAX_BOTS, MAX_HUMANS, TICK_HZ, within_reach,
+};
 use game::{
     AvatarView, Cause, Control, Dish, Link, LobbyConfig, Member, Mode, Phase, PlayerId, Potion,
     Refusal, Role, Status, ViewState,
@@ -100,6 +102,8 @@ pub struct Hud {
     pub snack: Option<Snack>,
     /// The potion at work on you, while you are a living hider.
     pub potion: Option<Draught>,
+    /// Arrows left in your bow, while you are in play with any.
+    pub arrows: Option<u8>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -159,6 +163,13 @@ pub fn death(name: &str, cause: Cause) -> String {
 
 pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
     let role = match view.me {
+        Some(AvatarView {
+            status: Status::Down { .. },
+            ..
+        }) => format!(
+            "You're down: {}s",
+            view.down_left.map_or(0, |s| s.ceil() as u32)
+        ),
         Some(m) if m.status == Status::Caught => "Caught, spectating".into(),
         Some(m) if m.status == Status::Frozen => "Frozen · a teammate can thaw you".into(),
         Some(AvatarView {
@@ -215,6 +226,10 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
                 seconds: u32::from(e.left).div_ceil(TICK_HZ),
             }
         }),
+        arrows: view
+            .me
+            .filter(|m| m.status.in_play() && view.arrows > 0)
+            .map(|_| view.arrows),
         snack: view.vitals.zip(view.me).and_then(|(v, me)| {
             let f = view.food.iter().find(|f| within_reach(me.body, f))?;
             Some(Snack {
@@ -258,6 +273,24 @@ pub fn caught(name: &str, mode: Mode) -> String {
         Mode::Classic => format!("{name} was caught"),
         Mode::Freeze => format!("{name} was frozen"),
         Mode::Zombie => format!("{name} is turning into a seeker"),
+    }
+}
+
+/// The toast when a seeker's arrow from `by` strikes `name`.
+pub fn shot(by: &str, name: &str) -> String {
+    format!("{by} shot {name}")
+}
+
+/// The toast when a hider's arrow from `by` puts `name` down.
+pub fn downed(name: &str, by: &str) -> String {
+    format!("{by} shot {name}: down for {DOWN_SECS}s")
+}
+
+/// What the HUD says about a bow with `arrows` left.
+pub fn quiver(arrows: u8) -> String {
+    match arrows {
+        1 => "Bow: 1 arrow".into(),
+        n => format!("Bow: {n} arrows"),
     }
 }
 
@@ -430,6 +463,9 @@ mod tests {
             zone: None,
             food: Vec::new(),
             flasks: Vec::new(),
+            bows: Vec::new(),
+            arrows: 0,
+            down_left: None,
             vitals: None,
             danger: false,
             tuning: game::rules::Tuning::default(),
@@ -599,6 +635,29 @@ mod tests {
             None,
             "the seeker eats nothing"
         );
+    }
+
+    #[test]
+    fn anyone_in_play_with_arrows_sees_the_bow_and_a_downed_player_its_countdown() {
+        let roster = [member(2, Control::Bot, Link::Online)];
+        for role in [Role::Seeker, Role::Hider] {
+            let me = avatar(1, role, Status::Active);
+            let mut v = view(&roster, SEEKING, Some(me), Vec::new());
+            assert_eq!(hud(&v, Camera::Follow).arrows, None, "{role:?} unarmed");
+            v.arrows = 2;
+            assert_eq!(hud(&v, Camera::Follow).arrows, Some(2), "{role:?}");
+        }
+        assert_eq!(quiver(3), "Bow: 3 arrows");
+        assert_eq!(quiver(1), "Bow: 1 arrow");
+
+        let me = avatar(1, Role::Seeker, Status::Down { until: Tick(300) });
+        let mut v = view(&roster, SEEKING, Some(me), Vec::new());
+        v.down_left = Some(6.2);
+        let h = hud(&v, Camera::Follow);
+        assert_eq!(h.role, "You're down: 7s");
+        assert_eq!(Camera::Follow.resolve(&v), Camera::Follow, "still playing");
+        assert_eq!(downed("Bo", "Al"), "Al shot Bo: down for 10s");
+        assert_eq!(shot("Al", "Bo"), "Al shot Bo");
     }
 
     #[test]

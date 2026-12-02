@@ -155,11 +155,32 @@ pub struct Effect {
     pub left: u16,
 }
 
-/// Whether feet at `body` pick up the flask at `flask`.
-pub fn picks_up(body: Body, flask: &Flask) -> bool {
-    let at = flask.at;
+/// Whether feet at `body` stand on the thing lying at `at`: food, a flask,
+/// or a bow.
+pub fn reaches(body: Body, at: Vec3) -> bool {
     Vec2::new(at.x, at.z).distance(body.pos) < FOOD_REACH && (body.y - at.y).abs() < FOOD_HEIGHT
 }
+
+/// Whether feet at `body` pick up the flask at `flask`.
+pub fn picks_up(body: Body, flask: &Flask) -> bool {
+    reaches(body, flask.at)
+}
+
+/// Bow spots per world.
+pub const MAX_BOWS: usize = 2;
+/// Arrows a player gets with a bow. It takes another bow only once they
+/// are spent.
+pub const BOW_ARROWS: u8 = 3;
+/// An arrow reaches this many times `Tuning::catch_dist`, so the balance
+/// stretches it too.
+pub const ARROW_REACH: f32 = 5.0;
+/// An arrow flies along a narrow line: the catch cone is far too wide at
+/// ten metres.
+pub const ARROW_HALF_ANGLE: f32 = std::f32::consts::PI / 24.0;
+/// The mean time a taken bow takes to appear again.
+pub const BOW_REFILL_SECS: u32 = 60;
+/// How long a hider's arrow keeps whoever it strikes down.
+pub const DOWN_SECS: u32 = 10;
 
 /// Seconds a full meter lasts.
 pub const WATER_SECS: u32 = 75;
@@ -217,8 +238,7 @@ impl Dish {
 
 /// Whether feet at `body` can eat the food at `food`.
 pub fn within_reach(body: Body, food: &Food) -> bool {
-    let at = food.at;
-    Vec2::new(at.x, at.z).distance(body.pos) < FOOD_REACH && (body.y - at.y).abs() < FOOD_HEIGHT
+    reaches(body, food.at)
 }
 
 /// Speed share at `food`.
@@ -347,11 +367,23 @@ pub fn can_thaw(rescuer: Body, frozen: Body) -> bool {
 /// Within `tuning`'s reach across, close enough up, facing the hider, and
 /// in sight.
 pub fn can_catch(seeker: Body, hider: Body, world: &World, tuning: Tuning) -> bool {
+    within_cone(seeker, hider, tuning.catch_dist, CATCH_HALF_ANGLE, world)
+}
+
+/// Whether an arrow loosed by `archer` along its yaw strikes `target`:
+/// within `ARROW_REACH` catches across, close enough up, on the aim line,
+/// and in sight.
+pub fn arrow_hits(archer: Body, target: Body, world: &World, tuning: Tuning) -> bool {
+    let reach = tuning.catch_dist * ARROW_REACH;
+    within_cone(archer, target, reach, ARROW_HALF_ANGLE, world)
+}
+
+fn within_cone(seeker: Body, hider: Body, reach: f32, half_angle: f32, world: &World) -> bool {
     let to = hider.pos - seeker.pos;
     let dist = to.length();
-    dist < tuning.catch_dist
+    dist < reach
         && (hider.y - seeker.y).abs() < CATCH_HEIGHT
-        && (dist == 0.0 || facing(seeker.yaw).dot(to) >= dist * CATCH_HALF_ANGLE.cos())
+        && (dist == 0.0 || facing(seeker.yaw).dot(to) >= dist * half_angle.cos())
         && in_sight(seeker, hider, world)
 }
 
@@ -508,6 +540,35 @@ mod tests {
         };
         assert!(reach(seekers), "a seeker-favoured catch reaches farther");
         assert!(!reach(even));
+    }
+
+    #[test]
+    fn an_arrow_flies_five_catches_along_a_narrow_line_and_balance_stretches_it() {
+        let world = World::open(crate::model::SceneKind::Park);
+        let seeker = Body::default();
+        let at = |angle: f32, dist: f32| Body {
+            pos: facing(angle) * dist,
+            ..Body::default()
+        };
+        let hits = |hider, t| arrow_hits(seeker, hider, &world, t);
+        let even = Tuning::new(0);
+        assert!(hits(at(0.0, 8.0), even), "8 m dead ahead");
+        assert!(hits(at(0.0, 9.9), even));
+        assert!(!hits(at(0.0, 10.1), even), "past 5 x 2 m");
+        assert!(!hits(at(0.0, 8.0), Tuning::new(-100)), "7.5 m reach");
+        assert!(hits(at(0.0, 12.0), Tuning::new(100)), "12.5 m reach");
+        assert!(hits(at(ARROW_HALF_ANGLE * 0.9, 8.0), even), "on the line");
+        assert!(!hits(at(ARROW_HALF_ANGLE * 1.1, 8.0), even), "off it");
+        assert!(
+            can_catch(seeker, at(CATCH_HALF_ANGLE * 0.9, 1.0), &world, even)
+                && !hits(at(CATCH_HALF_ANGLE * 0.9, 1.0), even),
+            "narrower than the catch cone"
+        );
+        let up = Body {
+            y: CATCH_HEIGHT + 0.1,
+            ..at(0.0, 8.0)
+        };
+        assert!(!hits(up, even), "too high");
     }
 
     #[test]

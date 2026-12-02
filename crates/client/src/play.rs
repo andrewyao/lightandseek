@@ -23,6 +23,8 @@ use crate::collab::{Got, Session, Socket};
 pub type Shared = Rc<RefCell<Play>>;
 
 const TOAST_MS: f64 = 3000.0;
+/// How long an arrow's streak stays on screen.
+const ARROW_MS: f64 = 300.0;
 const MAX_DPR: f64 = 2.0;
 
 pub fn now_ms() -> f64 {
@@ -107,6 +109,8 @@ pub struct Play {
     pub canvas: Option<HtmlCanvasElement>,
     size: [u32; 2],
     toasts: Vec<Toast>,
+    /// Arrows in flight: where from, how far, and until when to draw them.
+    arrows: Vec<(game::Body, f32, f64)>,
 }
 
 impl Play {
@@ -128,6 +132,7 @@ impl Play {
             canvas: None,
             size: [0, 0],
             toasts: Vec::new(),
+            arrows: Vec::new(),
         }
     }
 
@@ -174,6 +179,36 @@ impl Play {
                     until_ms: now + TOAST_MS,
                 });
             }
+            Some(Event::Shot { by, hit }) => {
+                let Some(r) = self.session.replica() else {
+                    return true;
+                };
+                let view = r.view(now);
+                if let Some((from, length)) = draw::arrow(&view, by, hit) {
+                    self.arrows.push((from, length, now + ARROW_MS));
+                }
+                let seeker = draw::avatars(&view)
+                    .iter()
+                    .any(|a| a.id == by && a.role == game::Role::Seeker);
+                if let Some(hit) = hit.filter(|_| seeker) {
+                    let text = ui::shot(
+                        &ui::name_of(view.roster, by),
+                        &ui::name_of(view.roster, hit),
+                    );
+                    self.toasts.push(Toast {
+                        text,
+                        until_ms: now + TOAST_MS,
+                    });
+                }
+            }
+            Some(Event::Downed { player, by }) => {
+                let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
+                let roster = roster.unwrap_or_default();
+                self.toasts.push(Toast {
+                    text: ui::downed(&ui::name_of(&roster, player), &ui::name_of(&roster, by)),
+                    until_ms: now + TOAST_MS,
+                });
+            }
             Some(Event::Refused(why)) => self.ui.refused.set(Some(ui::refusal(why))),
             Some(Event::Roster) => self.ui.refused.set(None),
             Some(Event::RoundEnd { .. } | Event::Replaced) | None => {}
@@ -196,7 +231,8 @@ impl Play {
             }
             let (mv, yaw) = self.controls.intent();
             let eat = self.controls.eating();
-            if let Some(f) = r.input(mv, yaw, self.controls.take_jump(), eat) {
+            let (jump, shoot) = (self.controls.take_jump(), self.controls.take_shoot());
+            if let Some(f) = r.input(mv, yaw, jump, eat, shoot) {
                 self.session.send(&f);
             }
         }
@@ -242,9 +278,17 @@ impl Play {
         self.zoom = Some(zoom);
         let own = view.me.filter(|_| mode == Camera::Follow).map(|me| me.id);
         let (camera, scene) = draw::shot(world, &avatars, &cam, zoom, own, aspect, &self.gaits);
-        let scene = scene
-            .with_supplies(view.zone, &view.food, &view.flasks)
-            .with_reach(view.tuning.catch_dist);
+        self.arrows.retain(|a| a.2 > now);
+        let flying: Vec<(game::Body, f32)> = self.arrows.iter().map(|a| (a.0, a.1)).collect();
+        let mut scene = scene
+            .with_supplies(view.zone, &view.food, &view.flasks, &view.bows)
+            .with_reach(view.tuning.catch_dist)
+            .with_arrows(&flying);
+        if view.arrows > 0
+            && let Some(me) = view.me.filter(|m| m.status == game::Status::Active)
+        {
+            scene = scene.with_aim(me.body, view.tuning.catch_dist);
+        }
         gpu.draw(&camera, &scene.draw());
     }
 

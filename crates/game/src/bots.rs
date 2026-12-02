@@ -6,7 +6,10 @@ use crate::model::Body;
 use crate::model::{AvatarState, Input, Phase, PlayerId, Role, Status, Tick};
 use crate::physics::{GRAVITY, JUMP_APEX, RADIUS, STEP_UP};
 use crate::rng::Rng;
-use crate::rules::{CATCH_HEIGHT, DT, FOOD_REACH, MAX_FOOD, Tuning, Vitals, Zone, in_sight, zone};
+use crate::rules::{
+    CATCH_HEIGHT, DT, FOOD_REACH, MAX_FOOD, Tuning, Vitals, Zone, arrow_hits, can_catch, in_sight,
+    mobility, zone,
+};
 use crate::world::PAD_RADIUS;
 use crate::world::nav::NavGrid;
 use crate::world::{Solid, World};
@@ -49,6 +52,8 @@ pub(crate) struct Senses<'a> {
     /// Bit `i` set while `world.food[i]` is ripe.
     pub food: u64,
     pub tuning: Tuning,
+    /// The brain's arrows left from a bow.
+    pub arrows: u8,
 }
 
 impl Senses<'_> {
@@ -67,6 +72,8 @@ pub(crate) struct Brain {
     path: Vec<Vec2>,
     last_pos: Vec2,
     stuck: u32,
+    /// Shoot was held last tick. Let go for a tick before the next arrow.
+    drew: bool,
 }
 
 #[derive(Debug)]
@@ -134,10 +141,30 @@ impl Brain {
             path: Vec::new(),
             last_pos: Vec2::ZERO,
             stuck: 0,
+            drew: false,
         }
     }
 
     pub fn think(&mut self, s: &Senses, rng: &mut Rng) -> Input {
+        let input = self.steer(s, rng);
+        let aim = if self.drew { None } else { aim(s, input.yaw) };
+        self.drew = aim.is_some();
+        match aim {
+            // Mid-chase a seeker is already turned on its mark. A hider
+            // stops and turns to loose.
+            Some(yaw) if yaw != input.yaw => Input {
+                shoot: true,
+                ..still(yaw)
+            },
+            Some(_) => Input {
+                shoot: true,
+                ..input
+            },
+            None => input,
+        }
+    }
+
+    fn steer(&mut self, s: &Senses, rng: &mut Rng) -> Input {
         let me = s.me;
         if me.status != Status::Active {
             return still(me.body.yaw);
@@ -185,7 +212,7 @@ impl Brain {
                 let target = s
                     .avatars
                     .iter()
-                    .filter(|a| a.role == Role::Hider && a.status == Status::Active)
+                    .filter(|a| a.role == Role::Hider && a.status.in_play())
                     .filter(|a| {
                         let fov = (*chasing != Some(a.id)).then_some(FOV_HALF);
                         s.sees(a.body, VIEW_DIST, fov)
@@ -335,6 +362,34 @@ impl Brain {
     }
 }
 
+/// The yaw to loose an arrow along this tick, if a bot free to move with
+/// arrows has a mark. A seeker shoots along `yaw`, the way it is heading,
+/// at a hider in play out of hand's reach, since catching by hand costs
+/// nothing. A hider turns on an active seeker in reach, never a teammate.
+fn aim(s: &Senses, yaw: f32) -> Option<f32> {
+    let me = s.me;
+    if s.arrows == 0 || mobility(s.phase, me.role, me.status, None, s.tuning).is_none() {
+        return None;
+    }
+    let hits =
+        |yaw: f32, a: &AvatarState| arrow_hits(Body { yaw, ..me.body }, a.body, s.world, s.tuning);
+    match me.role {
+        Role::Seeker => s
+            .avatars
+            .iter()
+            .filter(|a| a.role == Role::Hider && a.status.in_play())
+            .any(|a| hits(yaw, a) && !can_catch(Body { yaw, ..me.body }, a.body, s.world, s.tuning))
+            .then_some(yaw),
+        Role::Hider => s
+            .avatars
+            .iter()
+            .filter(|a| a.role == Role::Seeker && a.status == Status::Active)
+            .map(|a| (yaw_toward(a.body.pos - me.body.pos), a))
+            .find(|(yaw, a)| hits(*yaw, a))
+            .map(|(yaw, _)| yaw),
+    }
+}
+
 fn still(yaw: f32) -> Input {
     Input {
         tick: Tick(0),
@@ -342,6 +397,7 @@ fn still(yaw: f32) -> Input {
         yaw,
         jump: false,
         eat: false,
+        shoot: false,
     }
 }
 
@@ -352,6 +408,7 @@ fn toward(from: Vec2, to: Vec2) -> Input {
         yaw: yaw_toward(to - from),
         jump: false,
         eat: false,
+        shoot: false,
     }
 }
 
@@ -580,7 +637,7 @@ mod tests {
     use super::*;
     use crate::model::SceneKind;
     use crate::physics;
-    use crate::rules::{SEEKER_SPEED, can_catch};
+    use crate::rules::SEEKER_SPEED;
 
     fn avatar(id: u32, role: Role, pos: Vec2) -> AvatarState {
         AvatarState {
@@ -623,6 +680,7 @@ mod tests {
                     vitals: None,
                     food: 0,
                     tuning: Tuning::default(),
+                    arrows: 0,
                 };
                 let input = brain.think(&senses, &mut rng).clamped();
                 seeker.body = physics::step(
@@ -676,6 +734,7 @@ mod tests {
                 vitals: None,
                 food: 0,
                 tuning: Tuning::default(),
+                arrows: 0,
             };
             let input = brain.think(&senses, &mut rng).clamped();
             seeker.body = physics::step(
@@ -727,6 +786,7 @@ mod tests {
                 vitals: None,
                 food: 0,
                 tuning: Tuning::default(),
+                arrows: 0,
             };
             let input = brain.think(&senses, &mut rng).clamped();
             let before = seeker.body.vy;
@@ -828,7 +888,59 @@ mod tests {
             vitals: None,
             food: 0,
             tuning: Tuning::default(),
+            arrows: 0,
         };
         assert_eq!(brain.think(&senses, &mut Rng::new(1)).mv, Vec2::ZERO);
+    }
+
+    /// Whether `me`, holding `arrows`, presses Shoot on each of three ticks
+    /// in a row with `others` standing still.
+    fn volley(me: AvatarState, others: &[AvatarState], arrows: u8) -> [bool; 3] {
+        let world = World::open(SceneKind::Park);
+        let nav = NavGrid::new(&world);
+        let mut brain = Brain::new(me.role);
+        let mut rng = Rng::new(1);
+        let avatars: Vec<AvatarState> = std::iter::once(me).chain(others.iter().copied()).collect();
+        [0, 1, 2].map(|t| {
+            let senses = Senses {
+                me,
+                now: Tick(t),
+                phase: Phase::Seeking {
+                    until: Tick(10_000),
+                },
+                avatars: &avatars,
+                world: &world,
+                nav: &nav,
+                zone: Zone::EVERYWHERE,
+                vitals: (me.role == Role::Hider).then_some(Vitals::FULL),
+                food: 0,
+                tuning: Tuning::default(),
+                arrows,
+            };
+            brain.think(&senses, &mut rng).shoot
+        })
+    }
+
+    #[test]
+    fn a_seeker_bot_shoots_a_hider_out_of_hand_reach_and_lets_go_between_arrows() {
+        let seeker = avatar(1, Role::Seeker, Vec2::ZERO);
+        let far = avatar(2, Role::Hider, Vec2::new(0.0, 8.0));
+        let near = avatar(2, Role::Hider, Vec2::new(0.0, 1.0));
+        assert_eq!(volley(seeker, &[far], 3), [true, false, true]);
+        assert_eq!(volley(seeker, &[far], 0), [false; 3], "no arrows");
+        assert_eq!(volley(seeker, &[near], 3), [false; 3], "a hand is free");
+    }
+
+    #[test]
+    fn a_hider_bot_shoots_the_seeker_but_never_a_teammate() {
+        let hider = avatar(1, Role::Hider, Vec2::ZERO);
+        let seeker = avatar(2, Role::Seeker, Vec2::new(0.0, 6.0));
+        let mate = avatar(3, Role::Hider, Vec2::new(0.0, 6.0));
+        let aimed_at = |other: AvatarState| {
+            let me = facing_toward(hider, other);
+            volley(me, &[other], 3)[0]
+        };
+        assert!(aimed_at(seeker), "the seeker");
+        assert!(!aimed_at(mate), "a teammate");
     }
 }

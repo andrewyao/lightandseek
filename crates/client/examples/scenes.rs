@@ -1,6 +1,6 @@
 //! Renders park, city, and kitchen with a few avatars to PNGs, from above
-//! and through the seeker's follow camera, and every dish and potion close
-//! up beside an avatar for scale.
+//! and through the seeker's follow camera with its aim line, and every
+//! dish, potion, and a bow close up beside an avatar for scale.
 //!
 //! cargo run -p client --example scenes -- [out-dir]
 
@@ -45,11 +45,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .collect();
         let zone = game::rules::zone(&world, 0.7);
-        let scene = draw::scene(&world, &avatars, None, &gaits).with_supplies(
-            Some(zone),
-            &world.food,
-            &world.flasks,
-        );
+        let scene = draw::scene(&world, &avatars, None, &gaits)
+            .with_supplies(Some(zone), &world.food, &world.flasks, &world.bows)
+            .with_aim(avatars[0].body, game::rules::CATCH_DIST);
 
         let mut top = OrbitCamera::new(Vec3::ZERO);
         top.pitch = 1.4;
@@ -115,8 +113,9 @@ fn dishes(off: &mut Offscreen) -> Vec<u8> {
         status: Status::Active,
         control: Control::Human,
     };
-    let scene =
-        draw::scene(&world, &[hider], None, &Gaits::default()).with_supplies(None, &food, &flasks);
+    let bows = [game::Vec3::new(x(8), 0.0, 1.4)];
+    let scene = draw::scene(&world, &[hider], None, &Gaits::default())
+        .with_supplies(None, &food, &flasks, &bows);
     let mut cam = OrbitCamera::new(Vec3::new(0.0, 0.2, 0.0));
     cam.pitch = 0.45;
     cam.distance = 7.5;

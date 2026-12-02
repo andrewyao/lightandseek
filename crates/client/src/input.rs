@@ -1,5 +1,6 @@
 //! What the player wants each tick: held keys make `mv`, the mouse turns
-//! `yaw`, Space jumps, and a fixed 50 ms clock says how many ticks are due.
+//! `yaw`, Space jumps, F or a locked left click shoots, and a fixed 50 ms
+//! clock says how many ticks are due.
 //!
 //! `mv.x` is forward and `mv.y` strafe-right, as `game::Input` reads them.
 
@@ -43,6 +44,8 @@ pub struct Script {
     pub yaw: f32,
     pub jump: bool,
     pub eat: bool,
+    /// Held: the room looses one arrow per press.
+    pub shoot: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -54,6 +57,12 @@ pub struct Controls {
     /// A press not yet sent, so a tap shorter than a tick still jumps.
     jump_queued: bool,
     eat_held: bool,
+    shoot_held: bool,
+    /// A press not yet sent, so a tap shorter than a tick still shoots.
+    shoot_queued: bool,
+    /// The last tick sent Shoot down, so the next must send it up for the
+    /// room to see a fresh press.
+    shot: bool,
     /// A touch joystick's `mv`, while a finger holds it.
     stick: Option<Vec2>,
     script: Option<Script>,
@@ -70,6 +79,8 @@ impl Controls {
         self.jump_held = false;
         self.jump_queued = false;
         self.eat_held = false;
+        self.shoot_held = false;
+        self.shoot_queued = false;
         self.stick = None;
     }
 
@@ -98,6 +109,27 @@ impl Controls {
         let jump = self.jump_held || self.jump_queued;
         self.jump_queued = false;
         jump
+    }
+
+    /// The shoot key or button went down or up.
+    pub fn shoot(&mut self, down: bool) {
+        self.shoot_queued |= down && !self.shoot_held;
+        self.shoot_held = down;
+    }
+
+    /// Whether this tick sends Shoot down: once per press, however long it
+    /// is held, and never two ticks running, since the room looses an arrow
+    /// only when Shoot goes from up to down. Consumes the press.
+    pub fn take_shoot(&mut self) -> bool {
+        if let Some(s) = self.script {
+            return s.shoot;
+        }
+        let shoot = self.shoot_queued && !self.shot;
+        if shoot {
+            self.shoot_queued = false;
+        }
+        self.shot = shoot;
+        shoot
     }
 
     /// Mouse travel to the right turns right, and up looks up.
@@ -273,6 +305,35 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_shoots_once_and_holding_does_not_repeat() {
+        let mut c = Controls::default();
+        c.shoot(true);
+        c.shoot(false);
+        assert!(c.take_shoot(), "the tap is sent");
+        assert!(!c.take_shoot(), "and only once");
+
+        c.shoot(true);
+        let sent: Vec<bool> = (0..5)
+            .map(|_| {
+                c.shoot(true);
+                c.take_shoot()
+            })
+            .collect();
+        assert_eq!(sent, [true, false, false, false, false], "held");
+        c.shoot(false);
+        c.shoot(true);
+        c.shoot(false);
+        assert!(c.take_shoot(), "a fresh tap");
+        c.shoot(true);
+        c.shoot(false);
+        assert!(!c.take_shoot(), "up for a tick between arrows");
+        assert!(c.take_shoot(), "then the second tap");
+        c.shoot(true);
+        c.release_keys();
+        assert!(!c.take_shoot(), "focus lost drops the press");
+    }
+
+    #[test]
     fn a_script_overrides_the_keyboard_until_released() {
         let mut c = Controls::default();
         c.key(Dir::Forward, true);
@@ -282,6 +343,7 @@ mod tests {
             yaw: 1.0,
             jump: false,
             eat: false,
+            shoot: false,
         }));
         assert_eq!(c.intent(), (mv, 1.0));
         c.script(None);

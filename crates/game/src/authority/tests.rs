@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
-use crate::rules::{FLASK_REFILL_SECS, HUNGRY_PACE, STARVING_PACE, TURN_SECS};
+use crate::rules::{
+    BOW_ARROWS, BOW_REFILL_SECS, DOWN_SECS, FLASK_REFILL_SECS, HUNGRY_PACE, MAX_BOWS,
+    STARVING_PACE, TURN_SECS, arrow_hits,
+};
 use crate::world::Potion;
 
 /// A room plus the sockets the shell would hold. Decodes what the room
@@ -373,6 +376,7 @@ fn a_seeker_who_resumes_within_grace_keeps_the_round_going() {
             yaw: 0.0,
             jump: false,
             eat: false,
+            shoot: false,
         }),
     );
     net.tick();
@@ -473,6 +477,7 @@ fn walk(per_tick: u32) -> Vec<Vec2> {
                 yaw,
                 jump: false,
                 eat: false,
+                shoot: false,
             };
             net.send(1, &ClientMsg::Input(input));
             next += 1;
@@ -545,6 +550,7 @@ fn oversized_moves_are_clamped_to_unit_speed() {
         yaw: 1.0,
         jump: false,
         eat: false,
+        shoot: false,
     };
     net.send(1, &ClientMsg::Input(input));
     net.tick();
@@ -960,6 +966,7 @@ fn walked(food: f32) -> f32 {
             yaw,
             jump: false,
             eat: false,
+            shoot: false,
         };
         net.send(conn, &ClientMsg::Input(input));
         net.tick();
@@ -1341,4 +1348,360 @@ fn bot_rounds_finish_in_every_mode_and_freeze_bots_thaw_each_other() {
             assert!(thawed > 0, "no bot ever thawed a teammate");
         }
     }
+}
+
+/// Each `Shot` as `(by, hit)` and each `Caught` as `(hider, by)`.
+type Volley = (Vec<(PlayerId, Option<PlayerId>)>, Vec<(PlayerId, PlayerId)>);
+
+fn shots(msgs: &[ServerMsg]) -> Volley {
+    let shot = msgs
+        .iter()
+        .filter_map(|m| match m {
+            ServerMsg::Shot { by, hit } => Some((*by, *hit)),
+            _ => None,
+        })
+        .collect();
+    let caught = msgs
+        .iter()
+        .filter_map(|m| match m {
+            ServerMsg::Caught { hider, by } => Some((*hider, *by)),
+            _ => None,
+        })
+        .collect();
+    (shot, caught)
+}
+
+/// The last snapshot's bows and arrows.
+fn quiver(msgs: &[ServerMsg]) -> (u8, u8) {
+    msgs.iter()
+        .rev()
+        .find_map(|m| match m {
+            ServerMsg::Snapshot { bows, arrows, .. } => Some((*bows, *arrows)),
+            _ => None,
+        })
+        .expect("a snapshot")
+}
+
+/// Beyond a catch's reach, within an arrow's.
+const ARROW_RANGE: f32 = 8.0;
+/// Off the aim line, but inside the catch cone's angle.
+const OFF_LINE: f32 = std::f32::consts::PI / 6.0;
+
+/// An open spot from which a seeker facing +Z (yaw 0) shoots a hider
+/// `ARROW_RANGE` ahead, and one turned `OFF_LINE` shoots a hider that far
+/// along its own yaw.
+fn lane(net: &mut Net) -> Vec2 {
+    let r = round(net);
+    let at = |pos: Vec2, yaw: f32| Body {
+        pos,
+        yaw,
+        ..Body::default()
+    };
+    let clear = |p: Vec2, yaw: f32| {
+        let to = p + crate::geom::facing(yaw) * ARROW_RANGE;
+        r.nav.in_largest(to) && arrow_hits(at(p, yaw), at(to, 0.0), &r.world, r.tuning)
+    };
+    r.nav
+        .reachable()
+        .map(|i| r.nav.center(i))
+        .find(|&p| clear(p, 0.0) && clear(p, OFF_LINE))
+        .expect("an open lane")
+}
+
+/// Sends `who`'s `tick`th input, standing, facing `yaw`, and holding
+/// Shoot or not, and steps once.
+fn aim(net: &mut Net, who: PlayerId, tick: u32, yaw: f32, shoot: bool) {
+    let input = Input {
+        tick: Tick(tick),
+        yaw,
+        shoot,
+        ..Input::default()
+    };
+    net.send(u64::from(who.0), &ClientMsg::Input(input));
+    net.tick();
+}
+
+/// `three(mode)` with the seeker armed on a lane, hider `a` `ARROW_RANGE`
+/// ahead of it, and hider `b` far away. Returns the lane's spot too.
+fn archery(mode: Mode) -> (Net, PlayerId, [PlayerId; 2], Vec2) {
+    let (mut net, seeker, [a, b]) = three(mode);
+    let spot = posted(&mut net, seeker, a, b);
+    (net, seeker, [a, b], spot)
+}
+
+/// Arms `archer` on a lane facing +Z with `mark` `ARROW_RANGE` ahead and
+/// `rest` far away, and clears every inbox. Returns the lane's spot.
+fn posted(net: &mut Net, archer: PlayerId, mark: PlayerId, rest: PlayerId) -> Vec2 {
+    let spot = lane(net);
+    let ahead = spot + Vec2::new(0.0, ARROW_RANGE);
+    let far = far_from(net, &[spot, ahead]);
+    place(net, archer, spot);
+    place(net, mark, ahead);
+    place(net, rest, far);
+    hider_mut(net, archer).arrows = BOW_ARROWS;
+    for c in 1..=3 {
+        net.take(c);
+    }
+    spot
+}
+
+fn downs(msgs: &[ServerMsg]) -> Vec<(PlayerId, PlayerId)> {
+    msgs.iter()
+        .filter_map(|m| match m {
+            ServerMsg::Downed { player, by } => Some((*player, *by)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn body(net: &mut Net, id: PlayerId) -> Body {
+    hider_mut(net, id).state.body
+}
+
+#[test]
+fn a_hiders_arrow_downs_the_seeker_who_cannot_move_catch_or_shoot_until_it_wears_off() {
+    let (mut net, seeker, [a, b]) = three(Mode::Classic);
+    posted(&mut net, a, seeker, b);
+    aim(&mut net, a, 1, 0.0, true);
+    let until = net.room.now().plus(secs(DOWN_SECS));
+    assert_eq!(status(&net, seeker), Status::Down { until });
+    assert_eq!(arrows(&mut net, a), BOW_ARROWS - 1);
+    let msgs = net.take(u64::from(b.0));
+    assert_eq!(shots(&msgs), (vec![(a, Some(seeker))], vec![]));
+    assert_eq!(downs(&msgs), [(seeker, a)]);
+    for c in 1..=3 {
+        net.take(c);
+    }
+
+    let at = body(&mut net, seeker);
+    place(&mut net, b, at.pos + Vec2::new(0.0, 1.0));
+    hider_mut(&mut net, seeker).arrows = BOW_ARROWS;
+    for t in 1..=6 {
+        let input = Input {
+            tick: Tick(t),
+            mv: Vec2::new(1.0, 0.0),
+            shoot: t % 2 == 1,
+            ..Input::default()
+        };
+        net.send(u64::from(seeker.0), &ClientMsg::Input(input));
+        net.tick();
+    }
+    assert_eq!(body(&mut net, seeker).pos, at.pos, "can't move");
+    assert_eq!(status(&net, b), Status::Active, "can't catch");
+    assert_eq!(arrows(&mut net, seeker), BOW_ARROWS, "can't shoot");
+    assert!(shots(&net.take(1)).0.is_empty());
+
+    let still = Input {
+        tick: Tick(7),
+        ..Input::default()
+    };
+    net.send(u64::from(seeker.0), &ClientMsg::Input(still));
+    while net.room.now().plus(1) < until {
+        net.tick();
+    }
+    assert_eq!(status(&net, seeker), Status::Down { until }, "not yet");
+    net.tick();
+    assert_eq!(status(&net, seeker), Status::Active, "up on time");
+    assert_eq!(status(&net, b), Status::Caught, "and catching again");
+}
+
+#[test]
+fn a_hiders_arrow_downs_a_teammate_who_stays_in_the_round_until_caught() {
+    let (mut net, seeker, [a, b]) = three(Mode::Classic);
+    let spot = posted(&mut net, a, b, seeker);
+    aim(&mut net, a, 1, 0.0, true);
+    assert!(matches!(status(&net, b), Status::Down { .. }));
+    assert_eq!(status(&net, seeker), Status::Active);
+    assert_eq!(downs(&net.take(1)), [(b, a)]);
+
+    let bow = round(&mut net).world.bows[0];
+    let food = hider_mut(&mut net, b).vitals.food;
+    place(&mut net, b, Vec2::new(bow.x, bow.z));
+    net.ticks(5);
+    assert_eq!(arrows(&mut net, b), 0, "a downed hider takes no bow");
+    assert!(
+        hider_mut(&mut net, b).vitals.food < food,
+        "but still hungers"
+    );
+
+    let at_a = body(&mut net, a).pos;
+    place(&mut net, seeker, at_a);
+    net.tick();
+    assert_eq!(status(&net, a), Status::Caught);
+    assert!(
+        matches!(net.room.phase(), Phase::Seeking { .. }),
+        "a downed hider keeps the round going"
+    );
+
+    place(&mut net, b, spot + Vec2::new(0.0, ARROW_RANGE));
+    place(&mut net, seeker, spot);
+    hider_mut(&mut net, seeker).arrows = BOW_ARROWS;
+    net.take(1);
+    aim(&mut net, seeker, 1, 0.0, true);
+    assert_eq!(
+        status(&net, b),
+        Status::Caught,
+        "a seeker's arrow still catches"
+    );
+    assert!(round_ends(&net.take(1)).contains(&Role::Seeker));
+}
+
+#[test]
+fn a_seeker_catches_a_downed_hider_by_hand() {
+    let (mut net, seeker, [a, b]) = three(Mode::Freeze);
+    posted(&mut net, a, b, seeker);
+    aim(&mut net, a, 1, 0.0, true);
+    let at_b = body(&mut net, b).pos;
+    place(&mut net, seeker, at_b);
+    net.tick();
+    assert_eq!(status(&net, b), Status::Frozen);
+}
+
+fn arrows(net: &mut Net, id: PlayerId) -> u8 {
+    hider_mut(net, id).arrows
+}
+
+#[test]
+fn a_player_takes_a_bow_it_walks_onto_and_the_bow_comes_back() {
+    let (mut net, seeker, [a, _]) = three(Mode::Classic);
+    let bows = round(&mut net).world.bows.clone();
+    assert_eq!(bows.len(), MAX_BOWS);
+    assert_eq!(quiver(&net.take(1)).0, 0b11, "every bow at the start");
+    let ground = |v: crate::geom::Vec3| Vec2::new(v.x, v.z);
+    place(&mut net, seeker, ground(bows[0]));
+    net.tick();
+    assert_eq!(arrows(&mut net, seeker), BOW_ARROWS);
+    let seen = quiver(&net.take(u64::from(seeker.0)));
+    assert_eq!(seen, (0b10, BOW_ARROWS), "the bow is gone, the quiver full");
+    assert_eq!(quiver(&net.take(u64::from(a.0))), (0b10, 0), "not yours");
+
+    place(&mut net, seeker, ground(bows[1]));
+    net.tick();
+    assert_eq!(round(&mut net).bows, 0b10, "a full quiver leaves a bow");
+
+    place(&mut net, a, ground(bows[1]));
+    net.tick();
+    assert_eq!(round(&mut net).bows, 0b00, "a hider takes one too");
+    assert_eq!(arrows(&mut net, a), BOW_ARROWS);
+    assert_eq!(quiver(&net.take(u64::from(a.0))), (0b00, BOW_ARROWS));
+
+    let far = far_from(&mut net, &[ground(bows[0]), ground(bows[1])]);
+    let farther = far_from(&mut net, &[ground(bows[0]), ground(bows[1]), far]);
+    place(&mut net, seeker, far);
+    place(&mut net, a, farther);
+    net.ticks(secs(BOW_REFILL_SECS) * 4);
+    assert_eq!(round(&mut net).bows, 0b11, "back again");
+}
+
+#[test]
+fn an_arrow_catches_a_hider_beyond_hand_reach() {
+    let (mut net, seeker, [a, _], _) = archery(Mode::Classic);
+    aim(&mut net, seeker, 1, 0.0, true);
+    assert_eq!(status(&net, a), Status::Caught);
+    assert_eq!(arrows(&mut net, seeker), BOW_ARROWS - 1);
+    let msgs = net.take(u64::from(a.0));
+    assert_eq!(shots(&msgs), (vec![(seeker, Some(a))], vec![(a, seeker)]));
+    assert_eq!(quiver(&net.take(u64::from(seeker.0))).1, BOW_ARROWS - 1);
+}
+
+#[test]
+fn without_a_bow_shoot_does_nothing() {
+    let (mut net, seeker, [a, _], _) = archery(Mode::Classic);
+    hider_mut(&mut net, seeker).arrows = 0;
+    aim(&mut net, seeker, 1, 0.0, true);
+    assert_eq!(status(&net, a), Status::Active);
+    assert_eq!(shots(&net.take(1)), (vec![], vec![]));
+}
+
+#[test]
+fn an_arrow_off_the_aim_line_misses_and_is_spent() {
+    let (mut net, seeker, [a, _], spot) = archery(Mode::Classic);
+    place(
+        &mut net,
+        a,
+        spot + crate::geom::facing(OFF_LINE) * ARROW_RANGE,
+    );
+    aim(&mut net, seeker, 1, 0.0, true);
+    assert_eq!(status(&net, a), Status::Active);
+    assert_eq!(arrows(&mut net, seeker), BOW_ARROWS - 1);
+    assert_eq!(shots(&net.take(1)), (vec![(seeker, None)], vec![]));
+
+    aim(&mut net, seeker, 2, OFF_LINE, false);
+    aim(&mut net, seeker, 3, OFF_LINE, true);
+    assert_eq!(status(&net, a), Status::Caught, "turned onto it, it hits");
+}
+
+#[test]
+fn an_arrow_does_not_pass_through_a_wall() {
+    let (mut net, seeker, [a, _], spot) = archery(Mode::Classic);
+    let wall = crate::geom::Aabb2::centered(
+        spot + Vec2::new(0.0, ARROW_RANGE / 2.0),
+        Vec2::new(1.0, 0.2),
+    );
+    let solid = crate::world::Solid::ground(crate::geom::Footprint::Aabb(wall), 3.0);
+    round(&mut net).world.solids.push(solid);
+    aim(&mut net, seeker, 1, 0.0, true);
+    assert_eq!(status(&net, a), Status::Active);
+    assert_eq!(shots(&net.take(1)), (vec![(seeker, None)], vec![]));
+}
+
+#[test]
+fn holding_shoot_looses_one_arrow_however_long_it_is_held() {
+    let (mut net, seeker, [a, b], _) = archery(Mode::Classic);
+    let far = round(&mut net).avatars[&b].state.body.pos;
+    place(&mut net, a, far);
+    for t in 1..=10 {
+        aim(&mut net, seeker, t, 0.0, true);
+    }
+    net.ticks(10);
+    assert_eq!(
+        arrows(&mut net, seeker),
+        BOW_ARROWS - 1,
+        "the room repeats it too"
+    );
+    aim(&mut net, seeker, 11, 0.0, false);
+    aim(&mut net, seeker, 12, 0.0, true);
+    assert_eq!(arrows(&mut net, seeker), BOW_ARROWS - 2, "a fresh press");
+    assert_eq!(shots(&net.take(1)).0.len(), 2);
+}
+
+#[test]
+fn an_arrow_freezes_in_freeze_and_turns_in_zombie() {
+    let (mut net, seeker, [a, _], _) = archery(Mode::Freeze);
+    aim(&mut net, seeker, 1, 0.0, true);
+    assert_eq!(status(&net, a), Status::Frozen);
+
+    let (mut net, seeker, [a, _], _) = archery(Mode::Zombie);
+    aim(&mut net, seeker, 1, 0.0, true);
+    assert_eq!(role(&net, a), Role::Seeker);
+    assert!(matches!(status(&net, a), Status::Turning { .. }));
+    assert_eq!(arrows(&mut net, a), 0, "a new zombie has no bow");
+    assert_eq!(shots(&net.take(1)).1, [(a, seeker)]);
+}
+
+#[test]
+fn a_player_struck_earlier_in_the_tick_looses_no_arrow() {
+    let (mut net, seeker, [a, b]) = three(Mode::Classic);
+    assert!(a < b, "a shoots first in id order");
+    posted(&mut net, a, b, seeker);
+    hider_mut(&mut net, b).arrows = BOW_ARROWS;
+    let input = |yaw: f32| Input {
+        tick: Tick(1),
+        yaw,
+        shoot: true,
+        ..Input::default()
+    };
+    net.send(u64::from(a.0), &ClientMsg::Input(input(0.0)));
+    net.send(
+        u64::from(b.0),
+        &ClientMsg::Input(input(std::f32::consts::PI)),
+    );
+    net.tick();
+    assert!(matches!(status(&net, b), Status::Down { .. }));
+    assert_eq!(
+        status(&net, a),
+        Status::Active,
+        "b was down before its turn"
+    );
+    assert_eq!(arrows(&mut net, b), BOW_ARROWS, "and kept its arrow");
 }

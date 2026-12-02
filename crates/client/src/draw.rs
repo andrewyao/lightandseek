@@ -1,11 +1,12 @@
 //! A frame of the game as the engine draws it: props and avatars as lit
-//! shapes, the seeker's catch wedge, and each scene's sky and ground.
+//! shapes, the seeker's catch wedge, an archer's aim line and arrows in
+//! flight, and each scene's sky and ground.
 //!
 //! `game::Vec2(x, y)` is world `(x, 0, y)`; both crates put yaw 0 on +Z.
 
 use engine::figure::{Character, Figure};
 use engine::{Environment, FollowCamera, Instance, Material, SceneDraw, Shape, View, Wedge};
-use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE};
+use game::rules::{ARROW_HALF_ANGLE, ARROW_REACH, CATCH_DIST, CATCH_HALF_ANGLE, EYE_Y};
 use game::{
     AvatarView, Body, Dish, Flask, Food, PlayerId, Potion, Role, SceneKind, Status, Vec2,
     ViewState, World, Zone,
@@ -18,6 +19,19 @@ pub const SEEKER: [f32; 3] = [0.9, 0.16, 0.12];
 /// A frozen hider's colour, whoever it is.
 pub const ICE: [f32; 3] = [0.55, 0.85, 1.0];
 const WEDGE: [f32; 4] = [0.95, 0.05, 0.05, 0.8];
+const AIM: [f32; 4] = [1.0, 0.85, 0.2, 0.35];
+const STREAK: [f32; 4] = [1.0, 0.95, 0.6, 0.95];
+/// An arrow in flight is drawn this wide at its far end.
+const STREAK_WIDTH: f32 = 0.12;
+const BOW_WOOD: [f32; 3] = [0.45, 0.26, 0.1];
+const BOW_STRING: [f32; 3] = [0.92, 0.9, 0.8];
+const ARROW_TIP: [f32; 3] = [1.0, 0.85, 0.2];
+/// A bow is a wooden arc this far from its grip to its tips, lying flat.
+const BOW_RADIUS: f32 = 0.55;
+const BOW_SPAN: f32 = 1.2;
+const BOW_SEGMENTS: usize = 6;
+/// A player an arrow has down is drawn at this share of its colour.
+const DOWN_SHADE: f32 = 0.4;
 const PAD: [f32; 3] = [0.25, 0.95, 1.0];
 const DANGER: [f32; 3] = [1.0, 0.12, 0.1];
 /// The zone's edge is drawn as glowing strips this wide.
@@ -88,6 +102,59 @@ fn bottle(potion: Potion) -> Vec<Part> {
             [0.6, 0.42, 0.24],
         ),
     ]
+}
+
+/// A bow lying flat at `at`, turned `turn` about +Y: an arc of wooden
+/// segments, its string across the chord, and an arrow nocked with a
+/// glowing tip so it reads from far off.
+fn bow(at: Vec3, turn: f32) -> Vec<Instance> {
+    let rot = Quat::from_rotation_y(turn);
+    let place = |x: f32, z: f32| at + rot * Vec3::new(x, 0.04, z);
+    let step = 2.0 * BOW_SPAN / BOW_SEGMENTS as f32;
+    let seg = 2.0 * BOW_RADIUS * (step / 2.0).sin() + 0.03;
+    let mut out: Vec<Instance> = (0..BOW_SEGMENTS)
+        .map(|i| {
+            let phi = -BOW_SPAN + (i as f32 + 0.5) * step;
+            let c = place(BOW_RADIUS * phi.cos(), BOW_RADIUS * phi.sin());
+            // The arc's tangent at `phi` faces yaw `-phi` before the turn.
+            Instance::new(
+                Shape::Box,
+                c,
+                Vec3::new(0.07, 0.06, seg),
+                turn - phi,
+                BOW_WOOD,
+            )
+            .with_material(Material::Wood)
+        })
+        .collect();
+    let chord = BOW_RADIUS * BOW_SPAN.cos();
+    let string = 2.0 * BOW_RADIUS * BOW_SPAN.sin();
+    out.push(Instance::new(
+        Shape::Box,
+        place(chord, 0.0),
+        Vec3::new(0.02, 0.02, string),
+        turn,
+        BOW_STRING,
+    ));
+    let shaft = BOW_RADIUS + 0.35;
+    out.push(Instance::new(
+        Shape::Box,
+        place(chord + shaft / 2.0 - 0.05, 0.0),
+        Vec3::new(shaft, 0.025, 0.025),
+        turn,
+        BOW_STRING,
+    ));
+    out.push(
+        Instance::new(
+            Shape::Box,
+            place(chord + shaft, 0.0),
+            Vec3::new(0.12, 0.06, 0.06),
+            turn,
+            ARROW_TIP,
+        )
+        .with_material(Material::Glow),
+    );
+    out
 }
 
 /// A dish built from a few shapes, at an avatar's scale: one is 0.98 tall.
@@ -330,9 +397,20 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// Adds ripe `food`, full `flasks`, and the edge of `zone`: red strips
-    /// on the ground along its sides and a red frame at its ceiling.
-    pub fn with_supplies(mut self, zone: Option<Zone>, food: &[Food], flasks: &[Flask]) -> Scene {
+    /// Adds ripe `food`, full `flasks`, `bows`, and the edge of `zone`: red
+    /// strips on the ground along its sides and a red frame at its ceiling.
+    pub fn with_supplies(
+        mut self,
+        zone: Option<Zone>,
+        food: &[Food],
+        flasks: &[Flask],
+        bows: &[game::Vec3],
+    ) -> Scene {
+        for b in bows {
+            let at = Vec3::new(b.x, b.y, b.z);
+            let turn = (at.x * 39.346 + at.z * 11.135).sin() * std::f32::consts::PI;
+            self.instances.extend(bow(at, turn));
+        }
         for f in flasks {
             let at = Vec3::new(f.at.x, f.at.y, f.at.z);
             for p in bottle(f.potion) {
@@ -383,6 +461,34 @@ impl Scene {
         self
     }
 
+    /// Lays the aim line of an archer standing at `body` along the ground:
+    /// how far and how narrowly its arrow flies under `catch_dist`.
+    pub fn with_aim(mut self, body: Body, catch_dist: f32) -> Scene {
+        self.wedges.push(Wedge {
+            center: feet(body) + Vec3::Y * 0.03,
+            yaw: body.yaw,
+            half_angle: ARROW_HALF_ANGLE,
+            radius: catch_dist * ARROW_REACH,
+            color: AIM,
+        });
+        self
+    }
+
+    /// Adds an arrow in flight from each `(body, length)`: a bright streak
+    /// at chest height from the archer along its yaw.
+    pub fn with_arrows(mut self, arrows: &[(Body, f32)]) -> Scene {
+        for &(body, length) in arrows {
+            self.wedges.push(Wedge {
+                center: feet(body) + Vec3::Y * EYE_Y,
+                yaw: body.yaw,
+                half_angle: (STREAK_WIDTH / 2.0 / length.max(0.1)).atan(),
+                radius: length,
+                color: STREAK,
+            });
+        }
+        self
+    }
+
     pub fn draw(&self) -> SceneDraw<'_> {
         SceneDraw {
             instances: &self.instances,
@@ -391,6 +497,23 @@ impl Scene {
             env: self.env,
         }
     }
+}
+
+/// The arrow `by` just loosed as `(from, length)` for `Scene::with_arrows`:
+/// to `hit` if it struck someone, else out to full reach. `None` when the
+/// archer is not in view.
+pub fn arrow(view: &ViewState<'_>, by: PlayerId, hit: Option<PlayerId>) -> Option<(Body, f32)> {
+    let all = avatars(view);
+    let body_of = |id: PlayerId| all.iter().find(|a| a.id == id).map(|a| a.body);
+    let from = body_of(by)?;
+    Some(match hit.and_then(body_of) {
+        Some(to) => {
+            let d = to.pos - from.pos;
+            let yaw = game::geom::yaw_toward(d);
+            (Body { yaw, ..from }, d.length())
+        }
+        None => (from, view.tuning.catch_dist * ARROW_REACH),
+    })
 }
 
 /// Every avatar in `view`: yours, predicted, then everyone else.
@@ -440,10 +563,10 @@ pub fn scene(
                 character: character(a.id),
                 feet,
                 yaw: a.body.yaw,
-                color: if a.status == Status::Frozen {
-                    ICE
-                } else {
-                    color(a.id, a.role)
+                color: match a.status {
+                    Status::Frozen => ICE,
+                    Status::Down { .. } => color(a.id, a.role).map(|c| c * DOWN_SHADE),
+                    _ => color(a.id, a.role),
                 },
                 pose: gaits.pose(a.id),
             });
@@ -704,6 +827,57 @@ mod tests {
     }
 
     #[test]
+    fn a_bow_lies_flat_around_its_spot_with_a_glowing_arrow() {
+        let world = World::open(SceneKind::Park);
+        let base = scene(&world, &[], None, &Gaits::default());
+        let at = game::Vec3::new(6.0, 0.0, -3.0);
+        let s = base.clone().with_supplies(None, &[], &[], &[at]);
+        let added = &s.instances[base.instances.len()..];
+        assert!(added.len() > BOW_SEGMENTS, "an arc, a string, an arrow");
+        assert!(added.iter().any(|i| i.material == Material::Glow));
+        for i in added {
+            let c = centre(i);
+            assert!(c.y < 0.1, "{c:?} lies on the ground");
+            assert!(
+                Vec2::new(c.x - 6.0, c.z + 3.0).length() < 1.5,
+                "{c:?} around the spot"
+            );
+        }
+    }
+
+    #[test]
+    fn an_archer_lays_a_long_narrow_aim_line_and_arrows_streak_from_it() {
+        let world = World::open(SceneKind::Park);
+        let seeker = avatar(1, Role::Seeker, Status::Active, Vec2::ZERO);
+        let base = scene(&world, &[seeker], None, &Gaits::default()).with_reach(2.0);
+        let aimed = base.clone().with_aim(seeker.body, 2.0);
+        let aim = aimed.wedges.last().copied().expect("an aim line");
+        assert_eq!(aim.radius, 2.0 * ARROW_REACH);
+        assert_eq!(aim.half_angle, ARROW_HALF_ANGLE);
+        assert!(aim.half_angle < CATCH_HALF_ANGLE);
+        let flying = base.clone().with_arrows(&[(seeker.body, 7.0)]);
+        let streak = flying.wedges.last().copied().expect("a streak");
+        assert_eq!(streak.radius, 7.0);
+        assert!((streak.center.y - EYE_Y).abs() < 1e-5, "at chest height");
+    }
+
+    #[test]
+    fn a_downed_player_is_drawn_dim() {
+        let world = World::open(SceneKind::Park);
+        let down = avatar(
+            1,
+            Role::Seeker,
+            Status::Down {
+                until: game::Tick(9),
+            },
+            Vec2::ZERO,
+        );
+        let s = scene(&world, &[down], None, &Gaits::default());
+        assert_eq!(s.figures[0].color, SEEKER.map(|c| c * DOWN_SHADE));
+        assert!(s.wedges.is_empty(), "a downed seeker catches no one");
+    }
+
+    #[test]
     fn a_full_flask_glows_where_it_stands() {
         let world = World::open(SceneKind::Park);
         let base = scene(&world, &[], None, &Gaits::default());
@@ -711,7 +885,7 @@ mod tests {
             at: game::Vec3::new(-4.0, 0.0, 1.0),
             potion: Potion::Veil,
         };
-        let s = base.clone().with_supplies(None, &[], &[flask]);
+        let s = base.clone().with_supplies(None, &[], &[flask], &[]);
         let added = &s.instances[base.instances.len()..];
         assert_eq!(added.len(), bottle(Potion::Veil).len());
         assert!(
@@ -739,7 +913,7 @@ mod tests {
             half: 15.0,
             ceiling: 6.0,
         };
-        let s = base.clone().with_supplies(Some(zone), &food, &[]);
+        let s = base.clone().with_supplies(Some(zone), &food, &[], &[]);
         let added = &s.instances[base.instances.len()..];
         let parts = dish(Dish::Apple).len();
         assert_eq!(added.len(), parts + 8, "an apple, four strips twice");
@@ -761,7 +935,9 @@ mod tests {
                 .all(|i| centre(i).x.abs().max(centre(i).z.abs()) == 15.0)
         );
 
-        let lobby = base.clone().with_supplies(Some(Zone::EVERYWHERE), &[], &[]);
+        let lobby = base
+            .clone()
+            .with_supplies(Some(Zone::EVERYWHERE), &[], &[], &[]);
         assert_eq!(
             lobby.instances.len(),
             base.instances.len(),
