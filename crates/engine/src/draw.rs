@@ -107,7 +107,29 @@ impl Instance {
     pub fn with_material(self, material: Material) -> Instance {
         Instance { material, ..self }
     }
+
+    /// Whether every point of it lies farther from `eye` than `fog_end`,
+    /// where fog paints a surface its own colour: drawing it changes
+    /// nothing. Glow shows through fog, so it is never hidden.
+    pub fn hidden_by_fog(&self, eye: Vec3, fog_end: f32) -> bool {
+        if self.material == Material::Glow {
+            return false;
+        }
+        let stretch = self
+            .model
+            .x_axis
+            .truncate()
+            .length()
+            .max(self.model.y_axis.truncate().length())
+            .max(self.model.z_axis.truncate().length());
+        let center = self.model.w_axis.truncate();
+        center.distance(eye) - SHAPE_REACH * stretch > fog_end
+    }
 }
+
+/// No point of a unit `Shape` lies farther than this from its origin: the
+/// capsule's tips are the farthest.
+pub const SHAPE_REACH: f32 = 1.0;
 
 /// A translucent fan lying on the ground, such as a seeker's catch cone.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -149,6 +171,13 @@ impl Default for Environment {
     }
 }
 
+impl Environment {
+    /// Where fog becomes total, kept past where it starts.
+    pub fn fog_end(&self) -> f32 {
+        self.fog[1].max(self.fog[0] + 1e-3)
+    }
+}
+
 /// Everything one frame draws besides the ground plane.
 #[derive(Copy, Clone, Debug)]
 pub struct SceneDraw<'a> {
@@ -176,5 +205,38 @@ mod tests {
     fn yaw_zero_faces_plus_z_and_turns_toward_plus_x() {
         assert!(facing(0.0).abs_diff_eq(Vec3::Z, 1e-6));
         assert!(facing(std::f32::consts::FRAC_PI_2).abs_diff_eq(Vec3::X, 1e-6));
+    }
+
+    #[test]
+    fn fog_hides_only_what_lies_wholly_past_its_end() {
+        let eye = Vec3::new(0.0, 2.0, 0.0);
+        let at = |z: f32, size: Vec3, yaw: f32| {
+            Instance::new(Shape::Box, Vec3::new(0.0, 2.0, z), size, yaw, [1.0; 3])
+        };
+        assert!(at(110.0, Vec3::ONE, 0.0).hidden_by_fog(eye, 100.0));
+        assert!(!at(50.0, Vec3::ONE, 0.0).hidden_by_fog(eye, 100.0));
+        // Centred past the end, its near face 95 off.
+        let wall = at(110.0, Vec3::new(4.0, 4.0, 30.0), 0.0);
+        assert!(!wall.hidden_by_fog(eye, 100.0));
+        // The same wall turned end on still reaches in.
+        let turned = at(
+            110.0,
+            Vec3::new(30.0, 4.0, 4.0),
+            std::f32::consts::FRAC_PI_2,
+        );
+        assert!(!turned.hidden_by_fog(eye, 100.0));
+        // Lying along Z, its tip 99.6 off.
+        let capsule = Instance {
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::new(1.0, 5.0, 1.0),
+                Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                Vec3::new(0.0, 0.0, 104.6),
+            ),
+            ..at(0.0, Vec3::ONE, 0.0)
+        };
+        assert!(!capsule.hidden_by_fog(Vec3::ZERO, 100.0));
+        assert!(capsule.hidden_by_fog(Vec3::ZERO, 99.0));
+        let glow = at(500.0, Vec3::ONE, 0.0).with_material(Material::Glow);
+        assert!(!glow.hidden_by_fog(eye, 100.0));
     }
 }

@@ -179,3 +179,83 @@ fn a_figure_wears_its_colour_keeps_its_skin_and_shades_the_ground_behind_it() {
         "shadowed: {dark:?} vs {bare:?}"
     );
 }
+
+#[test]
+fn what_lies_wholly_past_the_fog_is_left_out_and_what_reaches_in_is_drawn() {
+    let mut off = Offscreen::new(SIZE).unwrap();
+    let view = View::look(
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(0.0, 12.0, 100.0),
+        off.aspect(),
+    );
+    let end = Environment::default().fog_end();
+    let empty = render(&mut off, &view, &[], &[]);
+    let tower = |center: Vec3, size: Vec3| Instance::new(Shape::Box, center, size, 0.0, RED);
+    // Drawn, fog would paint its face the haze at the horizon, not the sky
+    // higher up behind it.
+    let past = tower(
+        Vec3::new(0.0, 20.0, end + 40.0),
+        Vec3::new(10.0, 40.0, 10.0),
+    );
+    assert!(
+        render(&mut off, &view, &[past], &[]) == empty,
+        "drawn past the fog"
+    );
+    // Centred past the end, but its near face is inside the fog.
+    let near_face = Vec3::new(0.0, 10.0, end - 5.0);
+    let deep = tower(
+        Vec3::new(0.0, 20.0, end + 40.0),
+        Vec3::new(10.0, 40.0, 90.0),
+    );
+    let drawn = render(&mut off, &view, &[deep], &[]);
+    assert_ne!(
+        pixel(&drawn, &view, near_face),
+        pixel(&empty, &view, near_face)
+    );
+}
+
+#[test]
+fn figures_wholly_past_the_fog_are_left_out() {
+    use engine::figure::{Character, FIGURE_REACH, Figure, Pose};
+    let mut off = Offscreen::new(SIZE).unwrap();
+    let eye = Vec3::new(0.0, 2.0, 0.0);
+    let view = View::look(eye, Vec3::new(0.0, 22.0, 100.0), off.aspect());
+    let end = Environment::default().fog_end();
+    // A crowd high above the eye, where a figure's fogged face differs from
+    // the sky behind it, its feet `far` from the eye.
+    let crowd = |far: f32| -> Vec<Figure> {
+        (0..40)
+            .map(|i| {
+                let up = Vec3::new((i % 8) as f32 * 0.4 - 1.4, (i / 8) as f32 * 0.4 + 0.4, 1.0);
+                Figure {
+                    character: Character::Man,
+                    feet: eye + up.normalize() * far,
+                    yaw: 0.0,
+                    color: BLUE,
+                    pose: Pose::default(),
+                }
+            })
+            .collect()
+    };
+    let draw = |off: &mut Offscreen, figures: &[Figure]| {
+        off.render(
+            &view,
+            &SceneDraw {
+                instances: &[],
+                figures,
+                wedges: &[],
+                env: Environment::default(),
+                seconds: 0.0,
+            },
+        )
+    };
+    let empty = draw(&mut off, &[]);
+    assert!(
+        draw(&mut off, &crowd(end + FIGURE_REACH - 0.5)) != empty,
+        "a crowd reaching into the fog shows"
+    );
+    assert!(
+        draw(&mut off, &crowd(end + FIGURE_REACH + 0.5)) == empty,
+        "a crowd past the fog is left out"
+    );
+}

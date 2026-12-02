@@ -101,6 +101,18 @@ pub struct Figure {
     pub pose: Pose,
 }
 
+/// No part of any figure, in any pose, lies farther than this from its
+/// feet.
+pub const FIGURE_REACH: f32 = 2.5;
+
+impl Figure {
+    /// Whether every part of it lies farther from `eye` than `fog_end`, where
+    /// fog paints a surface its own colour.
+    pub fn hidden_by_fog(&self, eye: Vec3, fog_end: f32) -> bool {
+        self.feet.distance(eye) - FIGURE_REACH > fog_end
+    }
+}
+
 /// What the figure is doing, as far as anyone watching can tell.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Pose {
@@ -1084,6 +1096,40 @@ mod tests {
 
     fn high(points: &[Vec3]) -> f32 {
         points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max)
+    }
+
+    #[test]
+    fn every_figure_lies_within_its_reach_of_its_feet() {
+        let feet = Vec3::new(1.0, 2.0, -3.0);
+        let mut farthest: f32 = 0.0;
+        for c in Character::ALL {
+            let poses = phases()
+                .flat_map(|p| [walking(p, 1.4), walking(p, 4.0), walking(p, 7.0)])
+                .chain([0.0, 0.5, 1.0].map(|t| Pose {
+                    air: t,
+                    aim: t,
+                    fallen: t,
+                    ..Pose::default()
+                }));
+            for pose in poses {
+                for yaw in [0.0, 1.0, -2.5] {
+                    let f = figure(c, feet, yaw, pose);
+                    let m = family(c);
+                    for p in m.skin(c, &m.palette(&f)) {
+                        farthest = farthest.max(p.distance(feet));
+                    }
+                }
+            }
+        }
+        assert!(farthest <= FIGURE_REACH, "{farthest}");
+        assert!(farthest > 0.6 * FIGURE_REACH, "{farthest}: reach is loose");
+    }
+
+    #[test]
+    fn fog_hides_a_figure_only_wholly_past_its_end() {
+        let f = |z: f32| figure(Character::Man, Vec3::new(0.0, 0.0, z), 0.0, Pose::default());
+        assert!(f(103.0).hidden_by_fog(Vec3::ZERO, 100.0));
+        assert!(!f(102.0).hidden_by_fog(Vec3::ZERO, 100.0));
     }
 
     #[test]

@@ -327,6 +327,18 @@ mod tests {
     }
 
     #[test]
+    fn every_shape_lies_within_its_reach() {
+        for shape in Shape::ALL {
+            let far = build(shape)
+                .vertices
+                .iter()
+                .map(|v| pos(v).length())
+                .fold(0.0, f32::max);
+            assert!(far <= crate::draw::SHAPE_REACH + 1e-5, "{shape:?} {far}");
+        }
+    }
+
+    #[test]
     fn the_prism_rises_from_a_flat_base_to_a_ridge() {
         let m = build(Shape::Prism);
         let max = m.vertices.iter().map(pos).fold(Vec3::MIN, Vec3::max);

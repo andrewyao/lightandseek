@@ -88,6 +88,8 @@ pub struct Renderer {
     instances: wgpu::Buffer,
     wedges: wgpu::Buffer,
     staging: Vec<GpuInstance>,
+    /// This frame's figures that fog leaves visible.
+    figures: Vec<Figure>,
     depth: Option<(wgpu::TextureView, [u32; 2])>,
 }
 
@@ -508,6 +510,7 @@ impl Renderer {
             instances: vertex_buffer(device, "instances", 256),
             wedges: vertex_buffer(device, "wedges", 256),
             staging: Vec::new(),
+            figures: Vec::new(),
             depth: None,
         }
     }
@@ -534,7 +537,7 @@ impl Renderer {
             ground: linear4(env.ground, env.ground_material.id()),
             fog: [
                 env.fog[0],
-                env.fog[1].max(env.fog[0] + 1e-3),
+                env.fog_end(),
                 if self.srgb_target { 0.0 } else { 1.0 },
                 0.0,
             ],
@@ -542,6 +545,10 @@ impl Renderer {
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
+        // Past the fog's end everything is the fog's colour, so what lies
+        // wholly there is left out, from the shadow map too: any shadow it
+        // throws back toward the eye lands where fog all but hides it.
+        let (eye, fog_end) = (view.eye, env.fog_end());
         // Grouped by shape, so each shape draws as one run from offset zero:
         // WebGL2 cannot start an instanced draw past the first instance.
         self.staging.clear();
@@ -552,7 +559,7 @@ impl Renderer {
                 scene
                     .instances
                     .iter()
-                    .filter(|i| i.shape == shape)
+                    .filter(|i| i.shape == shape && !i.hidden_by_fog(eye, fog_end))
                     .map(|i| {
                         let mut v = [0.0; 20];
                         v[..16].copy_from_slice(&i.model.to_cols_array());
@@ -591,7 +598,14 @@ impl Renderer {
             })
             .collect();
         upload(device, queue, &mut self.wedges, "wedges", &wedges);
-        self.upload_skeletons(device, queue, scene);
+        self.figures.clear();
+        self.figures.extend(
+            scene
+                .figures
+                .iter()
+                .filter(|f| !f.hidden_by_fog(eye, fog_end)),
+        );
+        self.upload_skeletons(device, queue);
 
         if self
             .depth
@@ -618,7 +632,7 @@ impl Renderer {
         self.draw_instances(&mut casters, &runs);
         casters.set_pipeline(&self.figure_shadow);
         casters.set_bind_group(1, &self.no_shadow_group, &[]);
-        self.draw_figures(&mut casters, scene.figures);
+        self.draw_figures(&mut casters);
         drop(casters);
 
         let (depth, _) = self.depth.as_ref().expect("made above");
@@ -659,7 +673,7 @@ impl Renderer {
         pass.set_pipeline(&self.solid);
         self.draw_instances(&mut pass, &runs);
         pass.set_pipeline(&self.figure);
-        self.draw_figures(&mut pass, scene.figures);
+        self.draw_figures(&mut pass);
 
         if !wedges.is_empty() {
             pass.set_pipeline(&self.wedge);
@@ -686,16 +700,11 @@ impl Renderer {
         }
     }
 
-    /// Each figure's bones, one `skeleton_stride` apart.
-    fn upload_skeletons(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        scene: &SceneDraw<'_>,
-    ) {
+    /// Each of `figures`' bones, one `skeleton_stride` apart.
+    fn upload_skeletons(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let stride = self.skeleton_stride as usize;
-        let mut bytes = vec![0u8; stride * scene.figures.len()];
-        for (f, out) in scene.figures.iter().zip(bytes.chunks_exact_mut(stride)) {
+        let mut bytes = vec![0u8; stride * self.figures.len()];
+        for (f, out) in self.figures.iter().zip(bytes.chunks_exact_mut(stride)) {
             let mut words: Vec<f32> = Vec::with_capacity(SKELETON_BYTES as usize / 4);
             words.extend(linear4(f.color, 1.0));
             for bone in figure::palette(f) {
@@ -723,8 +732,8 @@ impl Renderer {
     }
 
     /// The uploaded `figures`, each with its own bones and character.
-    fn draw_figures(&self, pass: &mut wgpu::RenderPass<'_>, figures: &[Figure]) {
-        for (i, f) in figures.iter().enumerate() {
+    fn draw_figures(&self, pass: &mut wgpu::RenderPass<'_>) {
+        for (i, f) in self.figures.iter().enumerate() {
             let Ok(offset) = u32::try_from(i as u64 * self.skeleton_stride) else {
                 return;
             };
