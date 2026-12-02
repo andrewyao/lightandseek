@@ -788,13 +788,29 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
 /// its pulses keep time.
 #[component]
 fn MinimapPanel(ui: Ui) -> impl IntoView {
-    let body = move || {
-        ui.minimap
-            .with(|m| m.as_ref().map(minimap::svg).unwrap_or_default())
+    let part = move |f: fn(&minimap::Minimap) -> String| {
+        move || ui.minimap.with(|m| m.as_ref().map(f).unwrap_or_default())
     };
+    // Most of the map, so it is replaced only when the set changes; walking
+    // and turning only move its frame.
+    let walls = Memo::new(move |_| {
+        ui.minimap.with(|m| {
+            m.as_ref()
+                .map(|m| minimap::walls(&m.walls))
+                .unwrap_or_default()
+        })
+    });
     view! {
         <Show when=move || ui.minimap.with(Option::is_some)>
-            <svg class="minimap" data-testid="minimap" viewBox=minimap::VIEW_BOX inner_html=body></svg>
+            <svg class="minimap" data-testid="minimap" viewBox=minimap::VIEW_BOX>
+                <g inner_html=minimap::BACKDROP></g>
+                <g clip-path="url(#minimap-clip)">
+                    <g inner_html=part(minimap::ground)></g>
+                    <g transform=part(minimap::frame) inner_html=move || walls.get()></g>
+                    <g inner_html=part(minimap::people)></g>
+                </g>
+                <g inner_html=part(minimap::rim)></g>
+            </svg>
         </Show>
     }
 }

@@ -1,9 +1,11 @@
 //! The HUD's minimap: who can hurt you nearby, and the walls and safe zone
 //! around you, turned with the camera.
 //!
-//! Everything is in local metres: you stand at the origin, the camera looks
+//! Most of it is in local metres: you stand at the origin, the camera looks
 //! up the screen (-y), and strafe-right is +x. Values are rounded to 0.1 m so
-//! the chrome only redraws when something visibly moves.
+//! the chrome only redraws when something visibly moves. The walls, most of
+//! what is drawn, stay in world metres under one transform, so walking and
+//! turning move them without redrawing them.
 
 use std::fmt::Write;
 
@@ -32,13 +34,20 @@ pub fn range(kind: SceneKind) -> f32 {
 const DISC: f32 = 35.0;
 /// A threat this near pulses.
 pub const CLOSE: f32 = 12.0;
+/// Walls are picked around the cell of this side you stand in, so the set
+/// changes only as you cross from one cell to the next.
+const CELL: f32 = 8.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Minimap {
     /// How far the map reaches, in metres.
     pub range: f32,
     pub blips: Vec<Blip>,
+    /// The walls near you, in world metres.
     pub walls: Vec<Wall>,
+    /// World metres to the disc's units, as SVG's `matrix(a b c d e f)`:
+    /// it follows you and turns with the camera.
+    pub frame: [f32; 6],
     /// The world's bounds, cut to a square just wider than the map.
     pub land: [[f32; 2]; 4],
     pub safe: Safe,
@@ -74,11 +83,18 @@ pub enum Wall {
 pub enum Safe {
     /// The whole map is safe.
     Everywhere,
-    /// The zone's box, cut like `Minimap::land`. Its edge crosses the map.
+    /// The zone's box within the world, cut like `Minimap::land`. Its edge
+    /// crosses the map.
     Within([[f32; 2]; 4]),
     /// The zone is beyond the map, this many degrees clockwise from
     /// screen-up.
     Beyond(f32),
+}
+
+/// The centre of the `CELL` you stand in.
+fn cell_of(p: Vec2) -> Vec2 {
+    let snap = |v: f32| (v / CELL).round() * CELL;
+    Vec2::new(snap(p.x), snap(p.y))
 }
 
 fn round(v: f32) -> f32 {
@@ -149,19 +165,23 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
         })
         .collect();
 
+    // Everything within `reach` of you is within `reach + CELL` of your
+    // cell's centre, which is never more than CELL / sqrt(2) away.
+    let cell = cell_of(me.body.pos);
+    let world_m = |p: Vec2| [round(p.x), round(p.y)];
     let walls = world
         .solids
         .iter()
-        .filter(|s| s.shape.distance(me.body.pos) <= reach)
+        .filter(|s| s.shape.distance(cell) <= reach + CELL)
         .map(|s| match s.shape {
             Footprint::Aabb(b) => Wall::Rect([
-                local(b.min),
-                local(Vec2::new(b.max.x, b.min.y)),
-                local(b.max),
-                local(Vec2::new(b.min.x, b.max.y)),
+                world_m(b.min),
+                world_m(Vec2::new(b.max.x, b.min.y)),
+                world_m(b.max),
+                world_m(Vec2::new(b.min.x, b.max.y)),
             ]),
             Footprint::Circle { center, radius } => {
-                let [x, y] = local(center);
+                let [x, y] = world_m(center);
                 Wall::Disc {
                     x,
                     y,
@@ -170,6 +190,11 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
             }
         })
         .collect();
+
+    let k = DISC / reach.max(1.0);
+    let [a, c, b, d] = [k * side.x, k * side.y, -k * ahead.x, -k * ahead.y];
+    let at = me.body.pos;
+    let frame = [a, b, c, d, -(a * at.x + c * at.y), -(b * at.x + d * at.y)];
 
     let edge = Vec2::new(reach + 1.0, reach + 1.0);
     let (near, far) = (me.body.pos - edge, me.body.pos + edge);
@@ -194,7 +219,12 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
             if shape.distance(me.body.pos) > reach {
                 Safe::Beyond(bearing(local(shape.closest(me.body.pos))))
             } else {
-                Safe::Within(corners(b))
+                // Only the land can be in danger: past its edge is nothing.
+                let (lo, hi) = (world.bounds.min, world.bounds.max);
+                Safe::Within(corners(Aabb2 {
+                    min: b.min.clamp(lo, hi),
+                    max: b.max.clamp(lo, hi),
+                }))
             }
         }
         _ => Safe::Everywhere,
@@ -204,43 +234,45 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
         range: reach,
         blips,
         walls,
+        frame,
         land,
         safe,
         north: bearing([side.y, -ahead.y]),
     })
 }
 
-/// The map's SVG children for a `viewBox` of `VIEW_BOX`: local metres
-/// scaled so the map's range meets the disc's rim, with marks a fixed size. Threat pulses are SMIL animations on the outer `<svg>`'s
-/// clock, so replacing the children every move keeps them in step.
-pub fn svg(map: &Minimap) -> String {
-    let r = DISC;
-    let k = DISC / map.range.max(1.0);
-    let at = |v: f32| round(v * k);
-    let mut s = String::new();
-    let _ = write!(
-        s,
-        r#"<defs><clipPath id="minimap-clip"><circle r="{r}"/></clipPath></defs><circle r="{r}" fill="rgba(14,18,24,0.78)"/><g clip-path="url(#minimap-clip)">"#
-    );
-    let poly = |c: &[[f32; 2]; 4]| {
-        let pts: Vec<String> = c
-            .iter()
-            .map(|&[x, y]| format!("{},{}", at(x), at(y)))
-            .collect();
-        pts.join(" ")
-    };
-    let path = |c: &[[f32; 2]; 4]| {
-        let pts: Vec<String> = c
-            .iter()
-            .map(|&[x, y]| format!("{} {}", at(x), at(y)))
-            .collect();
-        format!("M{}Z", pts.join("L"))
-    };
+/// What lies under everything else: the disc and its clip.
+pub const BACKDROP: &str = r#"<defs><clipPath id="minimap-clip"><circle r="35"/></clipPath></defs><circle r="35" fill="rgba(14,18,24,0.78)"/>"#;
+
+/// The disc's units per local metre.
+fn scale(map: &Minimap) -> f32 {
+    DISC / map.range.max(1.0)
+}
+
+fn points(c: &[[f32; 2]; 4], k: f32) -> String {
+    let pts: Vec<String> = c
+        .iter()
+        .map(|&[x, y]| format!("{},{}", round(x * k), round(y * k)))
+        .collect();
+    pts.join(" ")
+}
+
+fn path(c: &[[f32; 2]; 4], k: f32) -> String {
+    let pts: Vec<String> = c
+        .iter()
+        .map(|&[x, y]| format!("{} {}", round(x * k), round(y * k)))
+        .collect();
+    format!("M{}Z", pts.join("L"))
+}
+
+/// The land and the danger outside the zone, inside the clip and under the
+/// walls.
+pub fn ground(map: &Minimap) -> String {
+    let k = scale(map);
     let land = &map.land;
-    let _ = write!(
-        s,
+    let mut s = format!(
         r#"<polygon points="{}" fill="rgba(255,255,255,0.07)"/>"#,
-        poly(land)
+        points(land, k)
     );
     let tint = r#"fill="rgba(226,72,59,0.3)" fill-rule="evenodd""#;
     match map.safe {
@@ -249,26 +281,31 @@ pub fn svg(map: &Minimap) -> String {
             let _ = write!(
                 s,
                 r##"<path d="{}{}" {tint}/><polygon points="{}" fill="none" stroke="#ff5a4a" stroke-width="0.8" stroke-dasharray="2.4 1.6"/>"##,
-                path(land),
-                path(&c),
-                poly(&c)
+                path(land, k),
+                path(&c, k),
+                points(&c, k)
             );
         }
         Safe::Beyond(_) => {
-            let _ = write!(s, r#"<path d="{}" {tint}/>"#, path(land));
+            let _ = write!(s, r#"<path d="{}" {tint}/>"#, path(land, k));
         }
     }
-    for w in &map.walls {
+    s
+}
+
+/// The walls in world metres, for a group transformed by `frame`.
+pub fn walls(walls: &[Wall]) -> String {
+    let mut s = String::new();
+    for w in walls {
         match w {
             Wall::Rect(c) => {
                 let _ = write!(
                     s,
                     r##"<polygon class="wall" points="{}" fill="#5b616b" fill-opacity="0.85"/>"##,
-                    poly(c)
+                    points(c, 1.0)
                 );
             }
-            &Wall::Disc { x, y, r } => {
-                let (x, y, r) = (at(x), at(y), at(r));
+            Wall::Disc { x, y, r } => {
                 let _ = write!(
                     s,
                     r##"<circle class="wall" cx="{x}" cy="{y}" r="{r}" fill="#5b616b" fill-opacity="0.85"/>"##
@@ -276,21 +313,34 @@ pub fn svg(map: &Minimap) -> String {
             }
         }
     }
-    let _ = write!(
-        s,
+    s
+}
+
+/// The SVG transform that places `walls` on the disc.
+pub fn frame(map: &Minimap) -> String {
+    let [a, b, c, d, e, f] = map.frame;
+    format!("matrix({a} {b} {c} {d} {e} {f})")
+}
+
+/// The ring of close range and everyone on the map, over the walls. Threat
+/// pulses are SMIL animations on the outer `<svg>`'s clock, so replacing
+/// these every move keeps them in step.
+pub fn people(map: &Minimap) -> String {
+    let k = scale(map);
+    let mut s = format!(
         r#"<circle r="{}" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="0.3"/>"#,
-        at(CLOSE)
+        round(CLOSE * k)
     );
     for b in map.blips.iter().filter(|b| b.kind == BlipKind::Ally) {
         let _ = write!(
             s,
             r##"<circle class="ally" cx="{}" cy="{}" r="1.4" fill="#cfe3ff" fill-opacity="0.8"/>"##,
-            at(b.x),
-            at(b.y)
+            round(b.x * k),
+            round(b.y * k)
         );
     }
     for b in map.blips.iter().filter(|b| b.kind == BlipKind::Threat) {
-        let (x, y) = (at(b.x), at(b.y));
+        let (x, y) = (round(b.x * k), round(b.y * k));
         if b.close {
             let _ = write!(
                 s,
@@ -302,7 +352,14 @@ pub fn svg(map: &Minimap) -> String {
             r##"<circle class="threat" cx="{x}" cy="{y}" r="1.9" fill="#ff3b2f" stroke="#2a0805" stroke-width="0.4"/>"##
         );
     }
-    s.push_str("</g>");
+    s
+}
+
+/// The rim, you, north, and the way to a zone beyond the map, outside the
+/// clip.
+pub fn rim(map: &Minimap) -> String {
+    let r = DISC;
+    let mut s = String::new();
     if let Safe::Beyond(deg) = map.safe {
         let _ = write!(
             s,
@@ -402,6 +459,25 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() <= 0.051
+    }
+
+    /// A world point in local metres, through the map's `frame`.
+    fn local(map: &Minimap, [x, y]: [f32; 2]) -> [f32; 2] {
+        let [a, b, c, d, e, f] = map.frame;
+        let k = scale(map);
+        [(a * x + c * y + e) / k, (b * x + d * y + f) / k]
+    }
+
+    /// The whole map as the HUD stacks it.
+    fn svg(map: &Minimap) -> String {
+        format!(
+            r#"{BACKDROP}<g clip-path="url(#minimap-clip)">{}<g transform="{}">{}</g>{}</g>{}"#,
+            ground(map),
+            frame(map),
+            walls(&map.walls),
+            people(map),
+            rim(map)
+        )
     }
 
     #[test]
@@ -541,7 +617,7 @@ mod tests {
             ),
             Solid::ground(
                 Footprint::Circle {
-                    center: at(facing(YAW), range(SceneKind::Park) + 3.0),
+                    center: at(facing(YAW), range(SceneKind::Park) + 2.0 * CELL),
                     radius: 1.0,
                 },
                 2.0,
@@ -553,7 +629,8 @@ mod tests {
         let Wall::Disc { x, y, r } = map.walls[0] else {
             panic!("a disc");
         };
-        assert!(near(x, 0.0) && near(y, -8.0) && r == 1.5);
+        let [x, y] = local(&map, [x, y]);
+        assert!(near(x, 0.0) && near(y, -8.0) && r == 1.5, "{x} {y}");
         assert_eq!(map.safe, Safe::Everywhere);
 
         v.zone = Some(Zone::EVERYWHERE);
@@ -595,6 +672,72 @@ mod tests {
             Safe::Beyond(0.0),
             "straight ahead"
         );
+    }
+
+    #[test]
+    fn walking_and_turning_move_the_walls_without_changing_them() {
+        let world = World::generate(SceneKind::City, 1);
+        let walls = |pos: Vec2, yaw: f32| {
+            let me = avatar(1, Role::Hider, Status::Active, pos);
+            build(&view(&world, Mode::Classic, me, vec![]), yaw).unwrap()
+        };
+        let start = walls(Vec2::ZERO, YAW);
+        assert!(!start.walls.is_empty());
+        let mut last = start.frame;
+        for (i, step) in [0.5, 1.5, 2.5, 3.5].into_iter().enumerate() {
+            let map = walls(Vec2::new(step, -step / 2.0), YAW + i as f32);
+            assert_eq!(map.walls, start.walls, "still in the first cell");
+            assert_ne!(map.frame, last, "the frame moves");
+            last = map.frame;
+        }
+
+        // Whatever cell you stand in, every wall in reach is drawn.
+        let reach = range(SceneKind::City);
+        for step in 0..40 {
+            let pos = Vec2::new(-20.0 + step as f32 * 1.1, 13.0 - step as f32 * 0.7);
+            let map = walls(pos, YAW);
+            let near = world
+                .solids
+                .iter()
+                .filter(|s| s.shape.distance(pos) <= reach)
+                .count();
+            let drawn = world
+                .solids
+                .iter()
+                .filter(|s| s.shape.distance(cell_of(pos)) <= reach + CELL)
+                .count();
+            assert_eq!(map.walls.len(), drawn);
+            assert!(
+                drawn >= near,
+                "at {pos:?}: {drawn} drawn of {near} in reach"
+            );
+        }
+    }
+
+    #[test]
+    fn the_danger_ends_at_the_world_edge() {
+        let world = World::open(SceneKind::Park);
+        let edge = world.bounds.min.x;
+        let me = avatar(1, Role::Hider, Status::Active, Vec2::new(edge + 3.0, 0.0));
+        let mut v = view(&world, Mode::Royale, me, vec![]);
+        // Overhanging the world's west edge by 20 m.
+        v.zone = Some(Zone {
+            center: Vec2::new(edge + 5.0, 0.0),
+            half: Vec2::new(25.0, 4.0),
+            ceiling: 10.0,
+        });
+        let map = build(&v, 0.0).unwrap();
+        let Safe::Within(c) = map.safe else {
+            panic!("the edge crosses the map: {:?}", map.safe);
+        };
+        // Facing +Z, strafe-right is -X, so the world's west edge is at
+        // local x = 3.
+        assert!(c.iter().all(|p| p[0] <= 3.05), "{c:?}");
+    }
+
+    #[test]
+    fn the_backdrop_is_the_disc() {
+        assert!(BACKDROP.contains(&format!(r#"r="{DISC}""#)));
     }
 
     #[test]
@@ -673,6 +816,7 @@ mod tests {
                     close: false,
                 },
             ],
+            frame: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             walls: vec![
                 Wall::Rect([[1.0, 1.0], [3.0, 1.0], [3.0, 2.0], [1.0, 2.0]]),
                 Wall::Disc {
