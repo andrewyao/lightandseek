@@ -18,7 +18,10 @@ The bake puts each elf's body, hair, and eyes into one mesh over one
 texture's alpha marks the underwear and the hair, which take the player's
 colour.
 
-From the repository root, with the two Quaternius downloads unzipped:
+`scripts/fetch-elves.sh` downloads both packs from itch.io (the free
+Standard tiers), checks them against pinned hashes, caches them in
+`target/quaternius`, and runs the bake. By hand, from the repository root,
+with the two Quaternius downloads unzipped:
 
 ```sh
 cargo run --release -p engine --example bake_figures -- \
