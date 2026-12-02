@@ -16,11 +16,13 @@ use std::collections::VecDeque;
 
 use crate::geom::{Vec2, Vec3};
 use crate::model::{
-    AvatarState, Body, Cause, Control, Input, LobbyConfig, Member, Phase, PlayerId, Projectile,
-    Refusal, Role, Status, Tick,
+    AvatarState, Body, Cause, Control, Costume, Input, LobbyConfig, Member, Phase, PlayerId,
+    Projectile, Refusal, Role, Status, Tick,
 };
 use crate::physics;
-use crate::rules::{MAX_FLASKS, MAX_FOOD, MAX_RACKS, TICK_HZ, Tuning, Vitals, Zone, mobility};
+use crate::rules::{
+    MAX_FLASKS, MAX_FOOD, MAX_RACKS, TICK_HZ, Tuning, Vitals, Zone, costume, mobility,
+};
 use crate::weapon::{Arms, Weapon};
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::{Flask, Food, Rack, World};
@@ -87,6 +89,8 @@ pub struct AvatarView {
     pub control: Control,
     /// The weapon in hand, with a shot left.
     pub armed: Option<Weapon>,
+    /// What it wears.
+    pub costume: Costume,
 }
 
 /// Everything the engine and HUD read for one frame.
@@ -301,18 +305,14 @@ impl Replica {
                 None
             }
             ServerMsg::Caught { hider, by } => Some(Event::Caught { hider, by }),
-            ServerMsg::RoundEnd { winner, champion } => {
-                Some(Event::RoundEnd { winner, champion })
-            }
+            ServerMsg::RoundEnd { winner, champion } => Some(Event::RoundEnd { winner, champion }),
             ServerMsg::Refused(why) => Some(Event::Refused(why)),
             ServerMsg::Replaced => Some(Event::Replaced),
             ServerMsg::Died { hider, cause } => Some(Event::Died { hider, cause }),
             ServerMsg::Thawed { hider, by } => Some(Event::Thawed { hider, by }),
             ServerMsg::Shot { by } => Some(Event::Shot { by }),
             ServerMsg::Downed { player, by } => Some(Event::Downed { player, by }),
-            ServerMsg::Wounded { player, by, left } => {
-                Some(Event::Wounded { player, by, left })
-            }
+            ServerMsg::Wounded { player, by, left } => Some(Event::Wounded { player, by, left }),
         })
     }
 
@@ -405,6 +405,10 @@ impl Replica {
             let m = self.roster.iter().find(|m| m.id == id);
             m.map_or(Control::Human, |m| m.control)
         };
+        let dress = |id: PlayerId, role: Role| match &self.round {
+            Some(r) => costume(r.world.kind, self.config.mode, role, id),
+            None => Costume::Person,
+        };
         let me = self.predicted.map(|s| AvatarView {
             id: s.id,
             body: s.body,
@@ -412,6 +416,7 @@ impl Replica {
             status: s.status,
             control: Control::Human,
             armed: s.armed,
+            costume: dress(s.id, s.role),
         });
         let at = self.server_ticks(now_ms) - INTERP_MS / TICK_MS;
         let others = match self.snapshots.back() {
@@ -427,6 +432,7 @@ impl Replica {
                     status: a.status,
                     control: control(a.id),
                     armed: a.armed,
+                    costume: dress(a.id, a.role),
                 })
                 .collect(),
         };

@@ -10,8 +10,8 @@ use engine::{
 };
 use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE, Tuning};
 use game::{
-    AvatarView, Body, Flask, Food, Mode, PlayerId, Projectile, Rack, Role, SceneKind, Status, Vec2,
-    ViewState, Weapon, World, Zone,
+    AvatarView, Beast, Body, Costume, Flask, Food, Mode, PlayerId, Projectile, Rack, Role,
+    SceneKind, Status, Vec2, ViewState, Weapon, World, Zone,
 };
 use glam::{Mat3, Mat4, Quat, Vec3};
 
@@ -231,7 +231,7 @@ fn bow(at: Vec3, turn: f32) -> Vec<Instance> {
 /// As it draws, the string comes back to its right hand with an arrow
 /// nocked.
 fn held_bow(figure: &Figure) -> Vec<Instance> {
-    let at = |j: Joint| Vec3::from(figure::joint(figure, j).translation);
+    let at = |j: Joint| joint_at(figure, j);
     let (grip, hand) = (at(Joint::LeftHand), at(Joint::RightHand));
     let ahead = facing(figure.yaw);
     let turn = Mat3::from_cols(ahead, Vec3::Y.cross(ahead), Vec3::Y);
@@ -315,14 +315,23 @@ fn rack(at: Vec3, turn: f32, weapon: Weapon) -> Vec<Instance> {
     out
 }
 
+/// Where `joint` of `figure` is, or its feet if its body has no such
+/// joint.
+fn joint_at(figure: &Figure, joint: Joint) -> Vec3 {
+    figure::joint(figure, joint).map_or(figure.feet, |j| j.translation.into())
+}
+
 /// What `figure` holds. The bow in its left hand; anything else in its
 /// right, pointing ahead, and as it aims, along the line from its right
-/// hand to its outstretched left.
+/// hand to its outstretched left. A body without hands holds nothing.
 fn held(figure: &Figure, weapon: Weapon) -> Vec<Instance> {
+    if !figure.character.has_hands() {
+        return Vec::new();
+    }
     if weapon == Weapon::Bow {
         return held_bow(figure);
     }
-    let at = |j: Joint| Vec3::from(figure::joint(figure, j).translation);
+    let at = |j: Joint| joint_at(figure, j);
     let (hand, reach) = (at(Joint::RightHand), at(Joint::LeftHand));
     let ahead = facing(figure.yaw);
     let aim = figure.pose.aim.clamp(0.0, 1.0);
@@ -338,9 +347,223 @@ pub fn color(id: PlayerId, role: Role) -> [f32; 3] {
     }
 }
 
-/// Which body a player wears, fixed by id: elf men and women in turn.
-pub fn character(id: PlayerId) -> Character {
-    Character::ALL[id.0 as usize % Character::ALL.len()]
+/// Which body a player in `costume` wears: its animal, or else, fixed by
+/// id, men and women in turn. A crocodile, drawn from shapes, strides
+/// like the wolf.
+pub fn character(id: PlayerId, costume: Costume) -> Character {
+    match costume {
+        Costume::Beast(Beast::Deer) => Character::Deer,
+        Costume::Beast(Beast::Stag) => Character::Stag,
+        Costume::Beast(Beast::Fox) => Character::Fox,
+        Costume::Beast(Beast::Wolf) | Costume::Crocodile => Character::Wolf,
+        Costume::Person | Costume::Hunter | Costume::Warrior => {
+            Character::HUMANS[id.0 as usize % Character::HUMANS.len()]
+        }
+    }
+}
+
+const BLAZE: [f32; 3] = [1.0, 0.42, 0.04];
+const CANVAS: [f32; 3] = [0.42, 0.33, 0.2];
+const FIBRE: [f32; 3] = [0.74, 0.6, 0.38];
+const WEAVE: [[f32; 3]; 2] = [[0.58, 0.22, 0.12], [0.14, 0.36, 0.38]];
+
+/// What a costume adds to `figure`: a hunter's blaze-orange cap and pack
+/// with a bedroll, a river warrior's woven shoulder bag on its strap.
+fn gear(figure: &Figure, costume: Costume) -> Vec<Instance> {
+    let ahead = facing(figure.yaw);
+    let left = Vec3::Y.cross(ahead);
+    let yaw = figure.yaw;
+    let head = joint_at(figure, Joint::Head);
+    let chest = joint_at(figure, Joint::Chest);
+    let hips = joint_at(figure, Joint::Hips);
+    match costume {
+        Costume::Hunter => vec![
+            Instance::new(
+                Shape::Sphere,
+                head + Vec3::Y * 0.1 - ahead * 0.005,
+                Vec3::new(0.2, 0.13, 0.21),
+                yaw,
+                BLAZE,
+            )
+            .with_material(Material::Fabric),
+            Instance::new(
+                Shape::Cylinder,
+                head + Vec3::Y * 0.1 + ahead * 0.08,
+                Vec3::new(0.17, 0.012, 0.14),
+                yaw,
+                BLAZE,
+            )
+            .with_material(Material::Fabric),
+            Instance::new(
+                Shape::Box,
+                chest - ahead * 0.13 - Vec3::Y * 0.06,
+                Vec3::new(0.22, 0.26, 0.11),
+                yaw,
+                CANVAS,
+            )
+            .with_material(Material::Fabric),
+            scenery::along(
+                Shape::Cylinder,
+                chest - ahead * 0.13 + Vec3::Y * 0.09 + left * 0.13,
+                chest - ahead * 0.13 + Vec3::Y * 0.09 - left * 0.13,
+                0.08,
+                BLAZE,
+                Material::Fabric,
+            ),
+        ],
+        Costume::Warrior => {
+            let bag = hips - left * 0.17 + ahead * 0.02 - Vec3::Y * 0.02;
+            let mut out = vec![
+                Instance::new(Shape::Box, bag, Vec3::new(0.05, 0.17, 0.2), yaw, FIBRE)
+                    .with_material(Material::Fabric),
+                scenery::along(
+                    Shape::Box,
+                    chest + left * 0.1 + Vec3::Y * 0.08 + ahead * 0.06,
+                    bag + Vec3::Y * 0.08,
+                    0.025,
+                    FIBRE,
+                    Material::Fabric,
+                ),
+            ];
+            for (k, c) in WEAVE.iter().enumerate() {
+                let y = 0.035 - 0.05 * k as f32;
+                out.push(
+                    Instance::new(
+                        Shape::Box,
+                        bag + Vec3::Y * y - left * 0.006,
+                        Vec3::new(0.05, 0.022, 0.205),
+                        yaw,
+                        *c,
+                    )
+                    .with_material(Material::Fabric),
+                );
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+const SCALES: [f32; 3] = [0.27, 0.34, 0.17];
+const BELLY: [f32; 3] = [0.62, 0.6, 0.38];
+const SCUTE: [f32; 3] = [0.2, 0.25, 0.12];
+const CROC_EYE: [f32; 3] = [0.85, 0.7, 0.15];
+/// How far each tail segment swings at full stride, in radians.
+const TAIL_SWAY: f32 = 0.28;
+
+/// A crocodile at `feet` facing `yaw`, built from shapes: a low body, a
+/// long snout with eyes atop it, four splayed legs paddling with the
+/// stride, and a tail of tapering segments swinging behind.
+fn crocodile(feet: Vec3, yaw: f32, pose: engine::figure::Pose) -> Vec<Instance> {
+    let turn = Quat::from_rotation_y(yaw);
+    let lift = Vec3::Y * 0.35 * pose.air.clamp(0.0, 1.0);
+    let at = |p: Vec3| feet + lift + turn * p;
+    let swing = (pose.speed / 2.0).clamp(0.15, 1.0);
+    let wave = |k: f32| (pose.phase * std::f32::consts::TAU + k).sin() * swing;
+    // A capsule lying along +Z in the crocodile's frame.
+    let lying = |shape: Shape, centre: Vec3, size: Vec3, heading: Quat, color: [f32; 3]| Instance {
+        model: Mat4::from_scale_rotation_translation(
+            size,
+            turn * heading * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+            at(centre),
+        ),
+        ..Instance::new(shape, Vec3::ZERO, Vec3::ONE, 0.0, color)
+    };
+    let mut out = vec![
+        lying(
+            Shape::Capsule,
+            Vec3::new(0.0, 0.19, 0.05),
+            Vec3::new(0.42, 0.45, 0.18),
+            Quat::IDENTITY,
+            SCALES,
+        ),
+        lying(
+            Shape::Capsule,
+            Vec3::new(0.0, 0.13, 0.05),
+            Vec3::new(0.36, 0.42, 0.12),
+            Quat::IDENTITY,
+            BELLY,
+        ),
+        // The head and the long snout, overlapping so they read as one.
+        lying(
+            Shape::Capsule,
+            Vec3::new(0.0, 0.19, 0.58),
+            Vec3::new(0.26, 0.16, 0.14),
+            Quat::IDENTITY,
+            SCALES,
+        ),
+        lying(
+            Shape::Capsule,
+            Vec3::new(0.0, 0.16, 0.88),
+            Vec3::new(0.16, 0.2, 0.09),
+            Quat::IDENTITY,
+            SCALES,
+        ),
+    ];
+    for side in [-1.0f32, 1.0] {
+        out.push(Instance::new(
+            Shape::Sphere,
+            at(Vec3::new(side * 0.075, 0.26, 0.6)),
+            Vec3::splat(0.06),
+            yaw,
+            CROC_EYE,
+        ));
+    }
+    // Scutes down the back.
+    for k in 0..6 {
+        let z = 0.42 - 0.15 * k as f32;
+        for side in [-1.0f32, 1.0] {
+            out.push(
+                Instance::new(
+                    Shape::Cone,
+                    at(Vec3::new(side * 0.07, 0.31, z)),
+                    Vec3::new(0.06, 0.06, 0.08),
+                    yaw,
+                    SCUTE,
+                )
+                .with_material(Material::Stone),
+            );
+        }
+    }
+    // Legs: diagonal pairs paddle together.
+    for (x, z, k) in [
+        (1.0f32, 0.32, 0.0),
+        (-1.0, -0.25, 0.0),
+        (-1.0, 0.32, std::f32::consts::PI),
+        (1.0, -0.25, std::f32::consts::PI),
+    ] {
+        let hip = Vec3::new(x * 0.17, 0.14, z);
+        let reach = 0.08 * wave(k);
+        let foot = Vec3::new(x * 0.27, 0.03, z + reach);
+        out.push(scenery::along(
+            Shape::Capsule,
+            at(hip),
+            at(foot),
+            0.1,
+            SCALES,
+            Material::Plain,
+        ));
+    }
+    // The tail: each segment turns a little more, rippling back.
+    let mut joint = Vec3::new(0.0, 0.18, -0.36);
+    let mut heading = 0.0f32;
+    for k in 0..5 {
+        heading += TAIL_SWAY * wave(1.0 + 0.9 * k as f32) * (0.5 + 0.2 * k as f32);
+        let length = 0.24 - 0.02 * k as f32;
+        let dir = Quat::from_rotation_y(heading) * -Vec3::Z;
+        let end = joint + dir * length - Vec3::Y * 0.025;
+        let thick = 0.2 - 0.035 * k as f32;
+        out.push(scenery::along(
+            Shape::Capsule,
+            at(joint),
+            at(end),
+            thick,
+            SCALES,
+            Material::Plain,
+        ));
+        joint = end;
+    }
+    out
 }
 
 pub fn ground(p: Vec2) -> Vec3 {
@@ -608,9 +831,11 @@ pub fn scene(
     let mut figures = Vec::new();
     for a in avatars.iter().filter(|a| !a.status.is_out()) {
         let feet = feet(a.body);
-        if hidden != Some(a.id) {
+        if hidden != Some(a.id) && a.costume == Costume::Crocodile {
+            instances.extend(crocodile(feet, a.body.yaw, gaits.pose(a.id)));
+        } else if hidden != Some(a.id) {
             let figure = Figure {
-                character: character(a.id),
+                character: character(a.id, a.costume),
                 feet,
                 yaw: a.body.yaw,
                 color: match a.status {
@@ -623,6 +848,7 @@ pub fn scene(
             if let Some(weapon) = a.armed {
                 instances.extend(held(&figure, weapon));
             }
+            instances.extend(gear(&figure, a.costume));
             figures.push(figure);
         }
         if a.role == Role::Seeker && a.status == Status::Active {
@@ -757,6 +983,7 @@ mod tests {
             status,
             control: Control::Human,
             armed: None,
+            costume: Costume::Person,
         }
     }
 
@@ -1048,7 +1275,11 @@ mod tests {
         let s = scene(&world, &[gunner], None, &Gaits::default());
         let parts = &s.instances[bare.instances.len()..];
         assert_eq!(parts.len(), models::arm(Weapon::Rifle).len());
-        let hand = Vec3::from(figure::joint(&s.figures[0], Joint::RightHand).translation);
+        let hand = Vec3::from(
+            figure::joint(&s.figures[0], Joint::RightHand)
+                .unwrap()
+                .translation,
+        );
         let sight = parts
             .iter()
             .find(|i| i.material == Material::Glow)
@@ -1069,7 +1300,9 @@ mod tests {
         let rest = scene(&world, &[archer], None, &Gaits::default());
         let held = &rest.instances[bare.instances.len()..];
         assert!(held.len() > BOW_SEGMENTS, "a bow and its string");
-        let hand = figure::joint(&rest.figures[0], Joint::LeftHand).translation;
+        let hand = figure::joint(&rest.figures[0], Joint::LeftHand)
+            .unwrap()
+            .translation;
         for i in held {
             assert!(
                 centre(i).distance(hand.into()) < BOW_RADIUS * HELD_BOW * 1.2,
@@ -1355,6 +1588,42 @@ mod tests {
                     });
                 assert_eq!(blocked, None, "{height} tall, {gap} behind, free to {free}");
             }
+        }
+    }
+
+    #[test]
+    fn an_animal_is_its_own_figure_and_holds_nothing_and_a_crocodile_is_shapes() {
+        let world = World::open(SceneKind::Forest);
+        let mut deer = avatar(1, Role::Hider, Status::Active, Vec2::ZERO);
+        deer.costume = Costume::Beast(Beast::Deer);
+        deer.armed = Some(Weapon::Rifle);
+        let bare = scene(&world, &[], None, &Gaits::default());
+        let s = scene(&world, &[deer], None, &Gaits::default());
+        assert_eq!(s.figures.len(), 1);
+        assert_eq!(s.figures[0].character, Character::Deer);
+        assert_eq!(s.instances.len(), bare.instances.len(), "no rifle, no gear");
+
+        let mut hunter = avatar(2, Role::Seeker, Status::Active, Vec2::ZERO);
+        hunter.costume = Costume::Hunter;
+        let s = scene(&world, &[hunter], None, &Gaits::default());
+        assert!(s.figures[0].character.has_hands());
+        assert!(
+            s.instances.iter().any(|i| i.color == BLAZE),
+            "a hunter wears blaze orange"
+        );
+
+        let mut croc = avatar(3, Role::Seeker, Status::Active, Vec2::new(2.0, 1.0));
+        croc.costume = Costume::Crocodile;
+        let s = scene(&world, &[croc], None, &Gaits::default());
+        assert!(s.figures.is_empty());
+        let body: Vec<_> = s.instances[bare.instances.len()..].to_vec();
+        assert!(body.len() > 10);
+        for i in &body {
+            let at = i.model.w_axis.truncate();
+            assert!(
+                Vec2::new(at.x - 2.0, at.z - 1.0).length() < 1.6 && at.y < 0.5,
+                "a part of the crocodile strays to {at}"
+            );
         }
     }
 }

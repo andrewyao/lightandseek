@@ -194,7 +194,11 @@ impl Play {
                 let roster = self.session.replica().map(|r| r.view(now).roster.to_vec());
                 let roster = roster.unwrap_or_default();
                 self.toasts.push(Toast {
-                    text: ui::wounded(&ui::name_of(&roster, player), &ui::name_of(&roster, by), left),
+                    text: ui::wounded(
+                        &ui::name_of(&roster, player),
+                        &ui::name_of(&roster, by),
+                        left,
+                    ),
                     until_ms: now + TOAST_MS,
                 });
             }

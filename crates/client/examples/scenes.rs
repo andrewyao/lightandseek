@@ -94,7 +94,70 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         write_png(&path, SIZE, &archers(&mut off, yaw))?;
         println!("wrote {}", path.display());
     }
+    for (name, yaw, at, distance) in [
+        ("side", 2.2, 0.0, 8.0),
+        ("back", 3.6, 0.0, 8.0),
+        ("people", 2.6, -2.6, 3.2),
+        ("crocodile", 2.4, 4.55, 2.6),
+    ] {
+        let path = dir.join(format!("scene-costumes-{name}.png"));
+        write_png(&path, SIZE, &costumes(&mut off, yaw, at, distance))?;
+        println!("wrote {}", path.display());
+    }
     Ok(())
+}
+
+/// Every costume in a row facing +Z, walking: a person, a hunter with a
+/// rifle, a river warrior with a bow, the four animals, and a crocodile.
+fn costumes(off: &mut Offscreen, yaw: f32, at: f32, distance: f32) -> Vec<u8> {
+    use game::{Beast, Costume};
+    let world = World::open(SceneKind::Forest);
+    let row = [
+        (Costume::Person, None),
+        (Costume::Hunter, Some(Weapon::Rifle)),
+        (Costume::Warrior, Some(Weapon::Bow)),
+        (Costume::Beast(Beast::Deer), None),
+        (Costume::Beast(Beast::Stag), None),
+        (Costume::Beast(Beast::Fox), None),
+        (Costume::Beast(Beast::Wolf), None),
+        (Costume::Crocodile, None),
+    ];
+    let x = |i: usize| (i as f32 - 3.5) * 1.3;
+    let avatars: Vec<AvatarView> = row
+        .iter()
+        .enumerate()
+        .map(|(i, &(costume, armed))| AvatarView {
+            id: PlayerId(i as u32 + 1),
+            body: Body {
+                pos: game::Vec2::new(x(i), 0.0),
+                ..Body::default()
+            },
+            role: if i == 1 { Role::Seeker } else { Role::Hider },
+            status: Status::Active,
+            control: Control::Human,
+            armed,
+            costume,
+        })
+        .collect();
+    let gaits: Gaits = avatars
+        .iter()
+        .map(|a| {
+            (
+                a.id,
+                Pose {
+                    phase: 0.3,
+                    speed: 1.2,
+                    ..Pose::default()
+                },
+            )
+        })
+        .collect();
+    let scene = draw::scene(&world, &avatars, None, &gaits);
+    let mut cam = OrbitCamera::new(Vec3::new(at, 0.5, 0.0));
+    cam.yaw = yaw;
+    cam.pitch = 0.3;
+    cam.distance = distance;
+    off.render(&cam.view(off.aspect()), &scene.draw())
 }
 
 /// A shooter with each weapon facing +Z, all but the last aiming, a shot
@@ -115,6 +178,7 @@ fn archers(off: &mut Offscreen, yaw: f32) -> Vec<u8> {
             status: Status::Active,
             control: Control::Human,
             armed: Some(weapon),
+            costume: game::Costume::Person,
         })
         .collect();
     let full = Pose {
@@ -326,6 +390,7 @@ fn scenery(off: &mut Offscreen, kind: SceneKind) -> Vec<u8> {
         status: Status::Active,
         control: Control::Human,
         armed: Some(Weapon::Rifle),
+        costume: game::Costume::Person,
     };
     let scene = draw::scene(&world, &[hider], None, &Gaits::default());
     let mut cam = OrbitCamera::new(Vec3::new(-0.5, 0.8, 0.0));
@@ -382,6 +447,7 @@ fn dishes(off: &mut Offscreen, target: Vec3, distance: f32) -> Vec<u8> {
         status: Status::Active,
         control: Control::Human,
         armed: None,
+        costume: game::Costume::Person,
     };
     let racks: Vec<Rack> = Weapon::ALL
         .iter()
@@ -413,6 +479,12 @@ fn place(world: &World) -> Vec<AvatarView> {
         status,
         control: Control::Human,
         armed: (role == Role::Seeker).then_some(Weapon::Rifle),
+        costume: game::rules::costume(
+            world.kind,
+            game::Mode::Classic,
+            role,
+            PlayerId(i as u32 + 1),
+        ),
     };
     let seeker = world.spawns[0];
     let near = world.spawns[1..4]

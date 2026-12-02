@@ -5,8 +5,8 @@ use game::rules::{
     BALANCE_STEP, DOWN_SECS, HUNGRY, MAX_BALANCE, MAX_BOTS, MAX_HUMANS, TICK_HZ, within_reach,
 };
 use game::{
-    Arms, AvatarView, Cause, Control, Dish, Link, LobbyConfig, Member, Mode, Phase, PlayerId,
-    Potion, Refusal, Role, Status, ViewState, Weapon,
+    Arms, AvatarView, Beast, Cause, Control, Costume, Dish, Link, LobbyConfig, Member, Mode, Phase,
+    PlayerId, Potion, Refusal, Role, Status, ViewState, Weapon,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -193,6 +193,11 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
             Role::Seeker => "Red side".into(),
             Role::Hider => "Blue side".into(),
         },
+        Some(m) if m.costume == Costume::Hunter => "Seeker · hunter".into(),
+        Some(AvatarView {
+            costume: Costume::Beast(b),
+            ..
+        }) => format!("Hider · {}", beast_name(b)),
         Some(m) if m.role == Role::Seeker => "Seeker".into(),
         Some(_) => "Hider".into(),
         None => "Spectating".into(),
@@ -269,6 +274,15 @@ pub fn winner(role: Role, mode: Mode, champion: Option<PlayerId>, roster: &[Memb
     .into()
 }
 
+pub fn beast_name(beast: Beast) -> &'static str {
+    match beast {
+        Beast::Deer => "deer",
+        Beast::Stag => "stag",
+        Beast::Fox => "fox",
+        Beast::Wolf => "wolf",
+    }
+}
+
 pub fn mode_name(mode: Mode) -> &'static str {
     match mode {
         Mode::Classic => "Classic",
@@ -287,7 +301,9 @@ pub fn mode_note(mode: Mode) -> &'static str {
         Mode::Freeze => "Caught hiders freeze until a teammate touches them.",
         Mode::Zombie => "Caught hiders turn into seekers.",
         Mode::Arena => "Everyone for themselves: grab a weapon, most knockouts wins.",
-        Mode::Royale => "Everyone for themselves, one life, a closing zone: last one standing wins.",
+        Mode::Royale => {
+            "Everyone for themselves, one life, a closing zone: last one standing wins."
+        }
         Mode::Warfront => "Two sides, one life each: wipe out the other side.",
     }
 }
@@ -494,6 +510,7 @@ mod tests {
             status,
             control: Control::Human,
             armed: None,
+            costume: game::Costume::Person,
         }
     }
 

@@ -194,6 +194,35 @@ pub enum Phase {
     },
 }
 
+/// What a player looks like, and so which weapons it can hold. Drawn from
+/// the scene, the mode, its side, and its id by `rules::costume`; never
+/// sent.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Costume {
+    /// Plain clothes: holds any weapon.
+    Person,
+    /// Cap, vest, and boots: a rifle or a bow.
+    Hunter,
+    /// A forest animal: no hands, no weapon.
+    Beast(Beast),
+    /// A river warrior: a bow or daggers.
+    Warrior,
+    /// Bites, and holds nothing.
+    Crocodile,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Beast {
+    Deer,
+    Stag,
+    Fox,
+    Wolf,
+}
+
+impl Beast {
+    pub const ALL: [Beast; 4] = [Beast::Deer, Beast::Stag, Beast::Fox, Beast::Wolf];
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SceneKind {
     Park,

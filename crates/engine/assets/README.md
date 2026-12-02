@@ -49,3 +49,18 @@ released under CC0 1.0 (public domain), so it is committed.
   release build. The source files are lost, so this file cannot be baked
   again. It is format version 1, which has no dye mask: the suit is found by
   colour when the file loads.
+
+## beasts.bin
+
+The animals hiders become in the forest: a deer, a stag, a fox, and a
+wolf, from Quaternius's Ultimate Animated Animal Pack
+(<https://quaternius.com/packs/ultimateanimatedanimals.html>), released
+under CC0 1.0 (public domain), so it is committed. Each animal keeps its
+own skeleton and plays its own Idle, Walk, Gallop, and Gallop_Jump clips.
+Each material's flat colour becomes one cell of a small palette texture,
+with no dye mask. The bake turns each to face +Z with its feet on the
+ground and scales it to a set height. It measures how far each loop
+travels by how fast a planted hoof slides back.
+
+`scripts/fetch-animals.sh` downloads the four GLBs from poly.pizza, checks
+them against pinned hashes, and bakes them again.

@@ -446,7 +446,7 @@ impl Renderer {
         let characters: Vec<(Mesh, wgpu::TextureView)> = Character::ALL
             .iter()
             .map(|&c| {
-                let body = figure::figures().body(c);
+                let body = figure::body(c);
                 let mesh = Mesh::new(device, &body.vertices, &body.indices);
                 (mesh, albedo_view(device, queue, &body.albedo))
             })
@@ -693,13 +693,12 @@ impl Renderer {
         queue: &wgpu::Queue,
         scene: &SceneDraw<'_>,
     ) {
-        let m = figure::figures();
         let stride = self.skeleton_stride as usize;
         let mut bytes = vec![0u8; stride * scene.figures.len()];
         for (f, out) in scene.figures.iter().zip(bytes.chunks_exact_mut(stride)) {
             let mut words: Vec<f32> = Vec::with_capacity(SKELETON_BYTES as usize / 4);
             words.extend(linear4(f.color, 1.0));
-            for bone in m.palette(f) {
+            for bone in figure::palette(f) {
                 for row in figure::rows(&bone) {
                     words.extend(row.to_array());
                 }

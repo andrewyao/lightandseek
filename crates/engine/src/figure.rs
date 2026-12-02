@@ -1,10 +1,14 @@
-//! The player figures: two textured characters, skinned by a skeleton the
-//! CPU poses from a handful of animation clips.
+//! The player figures: two textured people sharing one skeleton, and four
+//! animals each with its own, skinned by a skeleton the CPU poses from a
+//! handful of animation clips.
 //!
-//! The asset comes from `examples/bake_figures.rs`. The build embeds
-//! `assets/elves.bin` if it is there, else the committed `assets/figures.bin`
-//! (see `build.rs` and `assets/README.md`). Every number is little-endian; a
-//! rest is f32 x 4 rotation then f32 x 3 translation:
+//! The assets come from `examples/bake_figures.rs`. For the people the
+//! build embeds `assets/elves.bin` if it is there, else the committed
+//! `assets/figures.bin` (see `build.rs` and `assets/README.md`). The animals
+//! are the committed `assets/beasts.bin`: "LSBS", a u8 count, then per
+//! animal a u32 length and an LSFG file of its own skeleton, clips, and one
+//! body. Every number is little-endian; a rest is f32 x 4 rotation then
+//! f32 x 3 translation:
 //!
 //! ```text
 //! "LSFG" u32 version (1 or 2)
@@ -35,8 +39,8 @@ use std::sync::LazyLock;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Quat, Vec3, Vec4};
 
-/// How many joints the skeleton has, and so how many bones each figure
-/// uploads.
+/// How many joints the people's skeleton has, the most any skeleton may
+/// have, and so how many bones each figure uploads.
 pub const JOINTS: usize = 65;
 
 /// Which body a figure wears.
@@ -44,10 +48,43 @@ pub const JOINTS: usize = 65;
 pub enum Character {
     Man,
     Woman,
+    Deer,
+    Stag,
+    Fox,
+    Wolf,
 }
 
 impl Character {
-    pub const ALL: [Character; 2] = [Character::Man, Character::Woman];
+    pub const ALL: [Character; 6] = [
+        Character::Man,
+        Character::Woman,
+        Character::Deer,
+        Character::Stag,
+        Character::Fox,
+        Character::Wolf,
+    ];
+    /// The bodies on the people's shared skeleton.
+    pub const HUMANS: [Character; 2] = [Character::Man, Character::Woman];
+    /// The animals, in `assets/beasts.bin` order.
+    pub const BEASTS: [Character; 4] = [
+        Character::Deer,
+        Character::Stag,
+        Character::Fox,
+        Character::Wolf,
+    ];
+
+    /// Whether it has hands to hold a weapon in.
+    pub fn has_hands(self) -> bool {
+        Character::HUMANS.contains(&self)
+    }
+
+    /// Which of its family's bodies it is.
+    fn slot(self) -> usize {
+        match self {
+            Character::Woman => 1,
+            _ => 0,
+        }
+    }
 }
 
 /// One figure to draw.
@@ -90,18 +127,25 @@ pub enum Joint {
     Head,
     LeftHand,
     RightHand,
+    /// Only people: the upper spine, between the shoulder blades.
+    Chest,
+    /// Only people.
+    Hips,
 }
 
-/// Where `joint` of `figure` is in the world, and how it is turned.
-pub fn joint(figure: &Figure, joint: Joint) -> Affine3A {
-    let f = figures();
-    let rig = &f.rig;
-    let j = match joint {
-        Joint::Head => rig.head,
-        Joint::LeftHand => rig.left.hand,
-        Joint::RightHand => rig.right.hand,
+/// Where `joint` of `figure` is in the world, and how it is turned, if
+/// its body has one: an animal has no hands.
+pub fn joint(figure: &Figure, joint: Joint) -> Option<Affine3A> {
+    let f = family(figure.character);
+    let j = match (joint, f.rig) {
+        (Joint::Head, _) => f.head?,
+        (Joint::LeftHand, Some(rig)) => rig.left.hand,
+        (Joint::RightHand, Some(rig)) => rig.right.hand,
+        (Joint::Chest, Some(rig)) => rig.chest,
+        (Joint::Hips, Some(rig)) => rig.pelvis,
+        (_, None) => return None,
     };
-    f.world(figure)[j]
+    f.world(figure).get(j).copied()
 }
 
 /// How far the chest turns at full draw, side-on to the shot: negative
@@ -121,7 +165,7 @@ const STRING_ELBOW: Vec3 = Vec3::new(-1.0, 0.15, -0.8);
 /// How many stride cycles cover a metre for `character` at `speed`, so the
 /// planted foot keeps pace with the ground.
 pub fn cycles_per_metre(character: Character, speed: f32) -> f32 {
-    let f = figures();
+    let f = family(character);
     let body = f.body(character);
     let w = f.ground(body, speed);
     let moving: f32 = LOCOMOTION.iter().map(|&c| w[c as usize]).sum();
@@ -155,6 +199,8 @@ const CLIP_NAMES: [&str; 5] = [
     "Sprint_Loop",
     "Jump_Loop",
 ];
+/// An animal's clips for the same five: a gallop serves both faster gaits.
+const BEAST_CLIP_NAMES: [&str; 5] = ["Idle", "Walk", "Gallop", "Gallop", "Gallop_Jump"];
 /// From slowest to fastest; each is sampled at the shared `Pose::phase`.
 const LOCOMOTION: [Clip; 3] = [Clip::Walk, Clip::Jog, Clip::Sprint];
 
@@ -169,8 +215,10 @@ pub(crate) struct SkinVertex {
     pub weights: [u8; 4],
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Track {
+    /// Joints per sample.
+    joints: usize,
     seconds: f32,
     /// Metres per loop at the clips' own size; 0 for clips that stay put.
     travel: f32,
@@ -186,7 +234,7 @@ impl Track {
         let f = u.clamp(0.0, 1.0) * (self.samples - 1) as f32;
         let i = (f as usize).min(self.samples - 2);
         let t = f - i as f32;
-        let (a, b) = (i * JOINTS + j, (i + 1) * JOINTS + j);
+        let (a, b) = (i * self.joints + j, (i + 1) * self.joints + j);
         (
             self.rotations[a].slerp(self.rotations[b], t),
             self.translations[a].lerp(self.translations[b], t),
@@ -271,6 +319,7 @@ struct Arm {
 /// The joints drawing a bow moves.
 #[derive(Copy, Clone, Debug)]
 struct Rig {
+    pelvis: usize,
     chest: usize,
     neck: usize,
     head: usize,
@@ -283,7 +332,11 @@ pub(crate) struct Figures {
     /// Only tests look joints up by name.
     #[cfg(test)]
     names: Vec<String>,
-    rig: Rig,
+    /// How many joints the skeleton has, at most `JOINTS`.
+    joints: usize,
+    /// The arms a bow is drawn with, if it has any.
+    rig: Option<Rig>,
+    head: Option<usize>,
     parents: Vec<Option<usize>>,
     /// The rest the clips were made for.
     reference: Vec<(Quat, Vec3)>,
@@ -293,14 +346,38 @@ pub(crate) struct Figures {
 
 /// The asset `build.rs` picked.
 const ASSET: &[u8] = include_bytes!(env!("LIGHTSEEK_FIGURES"));
+const BEAST_ASSET: &[u8] = include_bytes!("../assets/beasts.bin");
 
 static FIGURES: LazyLock<Figures> = LazyLock::new(|| {
     Figures::parse(ASSET)
         .expect("the embedded asset parses: `the_embedded_figures_parse` checks it")
 });
 
+static BEASTS: LazyLock<Vec<Figures>> = LazyLock::new(|| {
+    Figures::parse_beasts(BEAST_ASSET)
+        .expect("the embedded animals parse: `the_embedded_animals_parse` checks it")
+});
+
 pub(crate) fn figures() -> &'static Figures {
     &FIGURES
+}
+
+/// The skeleton, clips, and bodies `character` is one of.
+fn family(character: Character) -> &'static Figures {
+    match Character::BEASTS.iter().position(|&b| b == character) {
+        Some(i) => &BEASTS[i],
+        None => figures(),
+    }
+}
+
+/// `character`'s mesh and texture.
+pub(crate) fn body(character: Character) -> &'static Body {
+    family(character).body(character)
+}
+
+/// Each bone's transform from the bind pose to where `figure` puts it.
+pub(crate) fn palette(figure: &Figure) -> [Affine3A; JOINTS] {
+    family(figure.character).palette(figure)
 }
 
 /// Why `assets/figures.bin` could not be read.
@@ -317,6 +394,7 @@ pub(crate) enum BadAsset {
     Characters(usize),
     Texture,
     MissingJoint(&'static str),
+    Beasts(usize),
 }
 
 struct Reader<'a> {
@@ -376,7 +454,40 @@ impl<'a> Reader<'a> {
 }
 
 impl Figures {
+    /// The people's asset.
     pub(crate) fn parse(bytes: &[u8]) -> Result<Figures, BadAsset> {
+        Self::parse_family(bytes, CLIP_NAMES, &Character::HUMANS, true)
+    }
+
+    /// The animals' asset, one family per animal in `Character::BEASTS`
+    /// order.
+    pub(crate) fn parse_beasts(bytes: &[u8]) -> Result<Vec<Figures>, BadAsset> {
+        let mut r = Reader { bytes, at: 0 };
+        if r.take(4)? != b"LSBS" {
+            return Err(BadAsset::Magic);
+        }
+        let count = usize::from(r.u8()?);
+        if count != Character::BEASTS.len() {
+            return Err(BadAsset::Beasts(count));
+        }
+        Character::BEASTS
+            .iter()
+            .map(|&c| {
+                let n = r.u32()?;
+                Self::parse_family(r.take(n)?, BEAST_CLIP_NAMES, &[c], false)
+            })
+            .collect()
+    }
+
+    /// An LSFG file of `characters`' bodies on one skeleton, playing
+    /// `clip_names`. A `rigged` skeleton has the arms and chest a bow is
+    /// drawn with, and exactly `JOINTS` joints.
+    fn parse_family(
+        bytes: &[u8],
+        clip_names: [&'static str; 5],
+        characters: &[Character],
+        rigged: bool,
+    ) -> Result<Figures, BadAsset> {
         let mut r = Reader { bytes, at: 0 };
         if r.take(4)? != b"LSFG" {
             return Err(BadAsset::Magic);
@@ -387,7 +498,7 @@ impl Figures {
             _ => return Err(BadAsset::Magic),
         };
         let joints = r.u16()?;
-        if joints != JOINTS {
+        if joints == 0 || joints > JOINTS || (rigged && joints != JOINTS) {
             return Err(BadAsset::Joints(joints));
         }
         let mut names: Vec<String> = Vec::with_capacity(joints);
@@ -421,13 +532,19 @@ impl Figures {
                 hand: find(hand)?,
             })
         };
-        let rig = Rig {
-            chest: find("spine_03")?,
-            neck: find("neck_01")?,
-            head: find("Head")?,
-            left: arm("l")?,
-            right: arm("r")?,
+        let rig = if rigged {
+            Some(Rig {
+                pelvis: find("pelvis")?,
+                chest: find("spine_03")?,
+                neck: find("neck_01")?,
+                head: find("Head")?,
+                left: arm("l")?,
+                right: arm("r")?,
+            })
+        } else {
+            None
         };
+        let head = find("Head").ok();
 
         let mut found: Vec<(String, Track)> = Vec::new();
         for c in 0..usize::from(r.u8()?) {
@@ -462,6 +579,7 @@ impl Figures {
             found.push((
                 name,
                 Track {
+                    joints,
                     seconds,
                     travel,
                     samples,
@@ -470,22 +588,22 @@ impl Figures {
                 },
             ));
         }
-        let mut clips = Vec::with_capacity(CLIP_NAMES.len());
-        for want in CLIP_NAMES {
-            let at = found
+        let mut clips = Vec::with_capacity(clip_names.len());
+        for want in clip_names {
+            let track = found
                 .iter()
-                .position(|(n, _)| n == want)
+                .find(|(n, _)| n == want)
                 .ok_or(BadAsset::MissingClip(want))?;
-            clips.push(found.swap_remove(at).1);
+            clips.push(track.1.clone());
         }
 
         let count = usize::from(r.u8()?);
-        if count != Character::ALL.len() {
+        if count != characters.len() {
             return Err(BadAsset::Characters(count));
         }
         let mut bodies = Vec::with_capacity(count);
         for _ in 0..count {
-            let mut body = Self::parse_body(&mut r, &reference)?;
+            let mut body = Self::parse_body(&mut r, &reference, joints)?;
             if !masked {
                 mask_suit(&mut body.albedo);
             }
@@ -494,23 +612,29 @@ impl Figures {
         let mut f = Figures {
             #[cfg(test)]
             names,
+            joints,
             rig,
+            head,
             parents,
             reference,
             clips,
             bodies,
         };
-        for c in Character::ALL {
+        for &c in characters {
             let lift = f.lowest_in_the_air(c);
-            f.bodies[c as usize].lift = lift;
+            f.bodies[c.slot()].lift = lift;
         }
         Ok(f)
     }
 
-    fn parse_body(r: &mut Reader<'_>, reference: &[(Quat, Vec3)]) -> Result<Body, BadAsset> {
+    fn parse_body(
+        r: &mut Reader<'_>,
+        reference: &[(Quat, Vec3)],
+        joints: usize,
+    ) -> Result<Body, BadAsset> {
         let stride = r.f32()?;
-        let mut retarget = Vec::with_capacity(JOINTS);
-        let mut inverse_bind = Vec::with_capacity(JOINTS);
+        let mut retarget = Vec::with_capacity(joints);
+        let mut inverse_bind = Vec::with_capacity(joints);
         for &(ref_r, ref_t) in reference {
             let (rot, t) = r.rest()?;
             let ratio = if ref_t.length() > 1e-6 {
@@ -528,17 +652,17 @@ impl Figures {
             let pos = [r.f32()?, r.f32()?, r.f32()?];
             let normal = r.array::<4>()?.map(|b| b as i8);
             let uv = [r.u16()?, r.u16()?].map(|c| c as u16);
-            let joints: [u8; 4] = r.array()?;
+            let bones: [u8; 4] = r.array()?;
             let weights: [u8; 4] = r.array()?;
             let sum: u32 = weights.iter().map(|&w| u32::from(w)).sum();
-            if joints.iter().any(|&j| usize::from(j) >= JOINTS) || sum != 255 {
+            if bones.iter().any(|&j| usize::from(j) >= joints) || sum != 255 {
                 return Err(BadAsset::Vertex(v));
             }
             vertices.push(SkinVertex {
                 pos,
                 normal,
                 uv,
-                joints,
+                joints: bones,
                 weights,
             });
         }
@@ -565,7 +689,7 @@ impl Figures {
     }
 
     pub(crate) fn body(&self, c: Character) -> &Body {
-        &self.bodies[c as usize]
+        &self.bodies[c.slot()]
     }
 
     /// The lowest the airborne loop reaches below its root, as a positive
@@ -640,7 +764,7 @@ impl Figures {
         let phase = pose.phase.rem_euclid(1.0);
         let at = [looped(Clip::Idle), phase, phase, phase, looped(Clip::Jump)];
         let mut out = [(Quat::IDENTITY, Vec3::ZERO); JOINTS];
-        for (j, o) in out.iter_mut().enumerate() {
+        for (j, o) in out.iter_mut().enumerate().take(self.joints) {
             let mut q = Vec4::ZERO;
             let mut t = Vec3::ZERO;
             for (c, track) in self.clips.iter().enumerate() {
@@ -658,8 +782,10 @@ impl Figures {
                 rest + (t - self.reference[j].1) * ratio,
             );
         }
-        if pose.aim > 0.0 {
-            self.draw_bow(&mut out, pose.aim.min(1.0));
+        if pose.aim > 0.0
+            && let Some(rig) = self.rig
+        {
+            self.draw_bow(rig, &mut out, pose.aim.min(1.0));
         }
         out
     }
@@ -668,7 +794,7 @@ impl Figures {
     /// `place`.
     fn posed(&self, locals: &[(Quat, Vec3); JOINTS], place: Affine3A) -> [Affine3A; JOINTS] {
         let mut out = [Affine3A::IDENTITY; JOINTS];
-        for (j, &(r, t)) in locals.iter().enumerate() {
+        for (j, &(r, t)) in locals.iter().enumerate().take(self.joints) {
             let local = Affine3A::from_rotation_translation(r, t);
             out[j] = match self.parents[j] {
                 Some(p) => out[p] * local,
@@ -725,8 +851,7 @@ impl Figures {
     /// Blends the upper body toward full draw by `aim`: the chest turned
     /// side-on, the head still ahead, the bow arm straight out at shoulder
     /// height, and the string hand at the cheek.
-    fn draw_bow(&self, locals: &mut [(Quat, Vec3); JOINTS], aim: f32) {
-        let rig = self.rig;
+    fn draw_bow(&self, rig: Rig, locals: &mut [(Quat, Vec3); JOINTS], aim: f32) {
         let mut full = *locals;
         self.turn(&mut full, rig.chest, Quat::from_rotation_y(DRAW_TWIST));
         self.turn(&mut full, rig.neck, Quat::from_rotation_y(-DRAW_TWIST));
@@ -908,7 +1033,7 @@ mod tests {
         let m = Figures::parse(ASSET).unwrap();
         assert_eq!(m.names.len(), JOINTS);
         assert_eq!(m.clips.len(), CLIP_NAMES.len());
-        for c in Character::ALL {
+        for c in Character::HUMANS {
             let b = m.body(c);
             assert!(b.vertices.len() > 1000 && b.indices.len().is_multiple_of(3));
             assert!(
@@ -992,7 +1117,7 @@ mod tests {
 
     #[test]
     fn at_rest_a_figure_stands_on_its_feet_about_as_tall_as_the_body() {
-        for c in Character::ALL {
+        for c in Character::HUMANS {
             let feet = Vec3::new(1.0, 2.0, -3.0);
             let points = skin(&figure(c, feet, 0.4, Pose::default()));
             assert!(
@@ -1012,7 +1137,7 @@ mod tests {
 
     #[test]
     fn a_figure_faces_its_yaw() {
-        for c in Character::ALL {
+        for c in Character::HUMANS {
             for yaw in [0.0, 1.0, -2.5, PI] {
                 for pose in [Pose::default(), walking(0.3, 2.0)] {
                     let f = figure(c, Vec3::new(3.0, 0.0, -1.0), yaw, pose);
@@ -1038,7 +1163,7 @@ mod tests {
     fn every_stride_touches_the_ground_without_sinking_into_it() {
         // Jogging and sprinting have a moment with both feet up, and blends
         // between clips push a toe a little through the floor.
-        for c in Character::ALL {
+        for c in Character::HUMANS {
             for speed in [
                 0.3,
                 natural(c, Clip::Walk),
@@ -1063,7 +1188,7 @@ mod tests {
 
     #[test]
     fn at_phase_zero_the_left_foot_leads_at_every_gait() {
-        for c in Character::ALL {
+        for c in Character::HUMANS {
             for speed in [
                 natural(c, Clip::Walk),
                 1.5,
@@ -1127,7 +1252,7 @@ mod tests {
 
     #[test]
     fn in_the_air_the_knees_come_up_and_nothing_dips_below_the_feet() {
-        for c in Character::ALL {
+        for c in Character::HUMANS {
             let rest = figure(c, Vec3::ZERO, 0.0, Pose::default());
             for air in [0.2, 0.5, 1.0] {
                 for clock in [0.0, 0.6, 1.3, 2.2] {
@@ -1160,7 +1285,7 @@ mod tests {
         // Bones keep their own length however clips mix: a broken blend, a
         // bad retarget, or a mis-ordered skeleton tears the mesh apart.
         let m = figures();
-        for c in Character::ALL {
+        for c in Character::HUMANS {
             let bone = |f: &Figure, j: usize| {
                 let p = m.parents[j].expect("not a root");
                 let at =
@@ -1206,7 +1331,7 @@ mod tests {
 
     #[test]
     fn at_each_clips_own_speed_a_loop_covers_its_own_ground() {
-        for character in Character::ALL {
+        for character in Character::HUMANS {
             for c in LOCOMOTION {
                 let t = &figures().clips[c as usize];
                 let v = natural(character, c);
@@ -1225,12 +1350,12 @@ mod tests {
 
     #[test]
     fn at_full_draw_the_bow_hand_is_out_ahead_and_the_string_hand_at_the_face() {
-        for c in Character::ALL {
+        for c in Character::HUMANS {
             for yaw in [0.0, 2.0] {
                 for gait in [Pose::default(), walking(0.3, 2.0)] {
                     let at = |aim: f32, j: Joint| -> Vec3 {
                         let f = figure(c, Vec3::new(1.0, 0.0, -2.0), yaw, drawing(aim, gait));
-                        joint(&f, j).translation.into()
+                        joint(&f, j).unwrap().translation.into()
                     };
                     let feet = Vec3::new(1.0, 0.0, -2.0);
                     let ahead = |p: Vec3| (p - feet).dot(facing(yaw));
@@ -1263,7 +1388,7 @@ mod tests {
     #[test]
     fn drawing_moves_only_the_upper_body_and_no_draw_changes_nothing() {
         let m = figures();
-        for c in Character::ALL {
+        for c in Character::HUMANS {
             let gait = walking(0.6, 2.5);
             let still = m.palette(&figure(c, Vec3::ZERO, 0.8, gait));
             let unset = m.palette(&figure(c, Vec3::ZERO, 0.8, drawing(-0.5, gait)));
@@ -1275,6 +1400,102 @@ mod tests {
             }
             let hand = joint_index("hand_r");
             assert_ne!(still[hand], drawn[hand]);
+        }
+    }
+
+    /// Every vertex of an animal where the GPU would put it.
+    fn beast_skin(f: &Figure) -> Vec<Vec3> {
+        let m = family(f.character);
+        m.skin(f.character, &m.palette(f)).collect()
+    }
+
+    /// How tall each animal is baked to stand, in metres.
+    fn beast_height(c: Character) -> f32 {
+        match c {
+            Character::Deer => 1.35,
+            Character::Stag => 1.6,
+            Character::Fox => 0.6,
+            _ => 0.95,
+        }
+    }
+
+    #[test]
+    fn the_embedded_animals_parse_each_on_its_own_skeleton() {
+        let beasts = Figures::parse_beasts(BEAST_ASSET).unwrap();
+        assert_eq!(beasts.len(), Character::BEASTS.len());
+        for (f, c) in beasts.iter().zip(Character::BEASTS) {
+            assert!(
+                f.joints < JOINTS && f.rig.is_none() && f.head.is_some(),
+                "{c:?}"
+            );
+            assert_eq!(f.clips.len(), BEAST_CLIP_NAMES.len());
+            assert!(!f.body(c).vertices.is_empty());
+        }
+        assert!(!Character::Fox.has_hands() && Character::Man.has_hands());
+        let foreign = Figures::parse_beasts(&BEAST_ASSET[..BEAST_ASSET.len() - 1]);
+        assert_eq!(foreign.unwrap_err(), BadAsset::Truncated);
+    }
+
+    #[test]
+    fn an_animal_stands_on_its_feet_at_its_height_facing_its_yaw() {
+        for c in Character::BEASTS {
+            let feet = Vec3::new(1.0, 2.0, -3.0);
+            let points = beast_skin(&figure(c, feet, 0.0, Pose::default()));
+            let (lo, hi) = (low(&points), high(&points));
+            assert!((lo - feet.y).abs() < 0.06, "{c:?} feet at {lo}");
+            let tall = hi - feet.y;
+            assert!(
+                (0.85 * beast_height(c)..1.1 * beast_height(c)).contains(&tall),
+                "{c:?} {tall}"
+            );
+            for yaw in [0.0, 1.0, -2.5] {
+                let f = figure(c, feet, yaw, Pose::default());
+                let head = joint(&f, Joint::Head).unwrap().translation;
+                let ahead = Vec3::from(head) - feet;
+                let flat = Vec3::new(ahead.x, 0.0, ahead.z).normalize();
+                assert!(flat.dot(facing(yaw)) > 0.8, "{c:?} yaw {yaw}: head {flat}");
+                assert!(joint(&f, Joint::RightHand).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn an_animal_walks_and_gallops_on_the_ground_and_covers_it() {
+        for c in Character::BEASTS {
+            let f = family(c);
+            for (clip, speed) in [(Clip::Walk, 1.0), (Clip::Sprint, 4.0)] {
+                let lows: Vec<f32> = phases()
+                    .map(|phase| {
+                        low(&beast_skin(&figure(
+                            c,
+                            Vec3::ZERO,
+                            0.7,
+                            walking(phase, speed),
+                        )))
+                    })
+                    .collect();
+                let deepest = lows.iter().copied().fold(f32::INFINITY, f32::min);
+                assert!(
+                    deepest > -0.1 && deepest < 0.06,
+                    "{c:?} {clip:?}: lowest {deepest}"
+                );
+                let natural = f.clips[clip as usize].natural_speed(f.body(c).stride);
+                assert!(
+                    (0.3..6.0).contains(&natural),
+                    "{c:?} {clip:?} goes {natural} m/s"
+                );
+            }
+            let still = beast_skin(&figure(c, Vec3::ZERO, 0.0, Pose::default()));
+            let striding = beast_skin(&figure(c, Vec3::ZERO, 0.0, walking(0.25, 2.0)));
+            let moved = still
+                .iter()
+                .zip(&striding)
+                .map(|(a, b)| a.distance(*b))
+                .fold(0.0, f32::max);
+            assert!(
+                moved > 0.05 * beast_height(c),
+                "{c:?} barely moves: {moved}"
+            );
         }
     }
 }

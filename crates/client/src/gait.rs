@@ -103,7 +103,14 @@ impl Gaits {
         for a in avatars.iter().filter(|a| a.status == Status::Active) {
             self.walks
                 .entry(a.id)
-                .and_modify(|g| g.step(character(a.id), a.body.pos, a.body.vy != 0.0, now_ms))
+                .and_modify(|g| {
+                    g.step(
+                        character(a.id, a.costume),
+                        a.body.pos,
+                        a.body.vy != 0.0,
+                        now_ms,
+                    )
+                })
                 .or_insert_with(|| Gait::at(a.body.pos, now_ms));
         }
     }
@@ -174,6 +181,7 @@ mod tests {
             status: Status::Active,
             control: Control::Human,
             armed: None,
+            costume: game::Costume::Person,
         }
     }
 
@@ -222,7 +230,9 @@ mod tests {
         // Feet don't skate: per second, the cycle covers the ground moved.
         let per_second = mean as f64 / FRAME_MS * 1000.0;
         let speed = poses.last().expect("ran").speed;
-        let expected = f64::from(speed * cycles_per_metre(character(PlayerId(1)), speed));
+        let expected = f64::from(
+            speed * cycles_per_metre(character(PlayerId(1), game::Costume::Person), speed),
+        );
         assert!(
             (per_second / expected - 1.0).abs() < 0.1,
             "{per_second} vs {expected}"

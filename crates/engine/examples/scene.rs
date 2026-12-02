@@ -142,6 +142,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
     write_png(&poses_out, SIZE, &rgba)?;
     println!("wrote {}", poses_out.display());
+
+    // The animals in the same four poses, a row each.
+    let herd: Vec<Figure> = Character::BEASTS
+        .iter()
+        .enumerate()
+        .flat_map(|(row, &character)| {
+            poses.iter().enumerate().map(move |(i, &pose)| Figure {
+                character,
+                feet: Vec3::new(3.0 - 2.0 * i as f32, 0.0, 1.5 - 1.6 * row as f32),
+                yaw: -FRAC_PI_2 + 0.5,
+                color: [0.8, 0.8, 0.8],
+                pose,
+            })
+        })
+        .collect();
+    let mut wide = OrbitCamera::new(Vec3::new(0.0, 0.5, -0.9));
+    wide.yaw = PI;
+    wide.pitch = 0.35;
+    wide.distance = 9.0;
+    let rgba = off.render(
+        &wide.view(off.aspect()),
+        &SceneDraw {
+            instances: &[],
+            figures: &herd,
+            wedges: &[],
+            env: Environment::default(),
+            seconds: 0.0,
+        },
+    );
+    let herd_out = out.with_file_name(format!(
+        "{}-animals.png",
+        out.file_stem().and_then(|s| s.to_str()).unwrap_or("scene")
+    ));
+    write_png(&herd_out, SIZE, &rgba)?;
+    println!("wrote {}", herd_out.display());
     Ok(())
 }
 

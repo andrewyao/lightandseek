@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::model::Projectile;
+use crate::model::{Beast, Costume};
 use crate::rules::{
     DOWN_SECS, FLASK_REFILL_SECS, HUNGRY_PACE, RACK_REFILL_SECS, STARVING_PACE, TURN_SECS,
     shot_hits,
@@ -2229,12 +2230,22 @@ fn a_war_splits_the_room_into_two_sides_at_opposite_ends() {
     let far_seeker = seekers.iter().copied().fold(f32::MIN, f32::max);
     let near_hider = hiders.iter().copied().fold(f32::MAX, f32::min);
     assert!(far_seeker < near_hider, "seekers start west of every hider");
-    let seeker = avatars.iter().find(|a| a.role == Role::Seeker).expect("a seeker");
+    let seeker = avatars
+        .iter()
+        .find(|a| a.role == Role::Seeker)
+        .expect("a seeker");
     let phase = net.room.phase();
     assert!(matches!(phase, Phase::Hiding { .. }));
     assert!(
-        mobility(Mode::Warfront, phase, seeker.role, seeker.status, None, Tuning::default())
-            .is_some(),
+        mobility(
+            Mode::Warfront,
+            phase,
+            seeker.role,
+            seeker.status,
+            None,
+            Tuning::default()
+        )
+        .is_some(),
         "both sides scatter while hiding"
     );
 }
@@ -2265,7 +2276,11 @@ fn a_royale_zone_closes_off_centre_and_takes_anyone_left_outside() {
     put(&mut net, a, outside);
     net.take(1);
     net.ticks(secs(DANGER_SECS) + 1);
-    assert_eq!(status(&net, a), Status::Died(Cause::Zone), "no one is spared");
+    assert_eq!(
+        status(&net, a),
+        Status::Died(Cause::Zone),
+        "no one is spared"
+    );
 }
 
 #[test]
@@ -2299,6 +2314,83 @@ fn an_arena_knockout_comes_back_fresh_and_empty_handed_away_from_rivals() {
     assert_eq!(me.state.status, Status::Active);
     assert!(me.arms.is_none() && me.vitals.water > 0.9);
     assert!(r.world.spawns.contains(&me.state.body.pos));
-    assert!(me.state.body.pos.distance(rival) > 8.0, "away from its rival");
-    assert!(matches!(net.room.phase(), Phase::Seeking { .. }), "the arena plays on");
+    assert!(
+        me.state.body.pos.distance(rival) > 8.0,
+        "away from its rival"
+    );
+    assert!(
+        matches!(net.room.phase(), Phase::Seeking { .. }),
+        "the arena plays on"
+    );
+}
+
+#[test]
+fn in_the_forest_animals_take_no_weapon_and_hunters_only_rifles_and_bows() {
+    let mut net = Net::new(5);
+    net.join(1, None);
+    net.join(2, None);
+    net.join(3, None);
+    net.configure(
+        1,
+        LobbyConfig {
+            scene: Some(SceneKind::Forest),
+            hide_secs: 1,
+            seek_secs: 600,
+            ..config(3, 0)
+        },
+    );
+    net.send(1, &ClientMsg::Start);
+    net.tick_until(100, |p| matches!(p, Phase::Seeking { .. }));
+    let seeker = net.seeker();
+    let hider = round(&mut net)
+        .avatars
+        .keys()
+        .copied()
+        .find(|&id| id != seeker)
+        .expect("a hider");
+    assert!(matches!(
+        costume(SceneKind::Forest, Mode::Classic, Role::Hider, hider),
+        Costume::Beast(_)
+    ));
+    for weapon in [Weapon::Pistol, Weapon::Rifle] {
+        let i = rack_of(&mut net, weapon);
+        let (at, _) = rack(&mut net, i);
+        place(&mut net, hider, at);
+        place(&mut net, seeker, at);
+        net.tick();
+        assert_eq!(
+            hider_mut(&mut net, hider).arms,
+            None,
+            "an animal has no hands"
+        );
+        let held = hider_mut(&mut net, seeker).arms.map(|a| a.weapon);
+        let want = (weapon == Weapon::Rifle).then_some(Weapon::Rifle);
+        assert_eq!(held, want, "a hunter and a {weapon:?}");
+    }
+}
+
+#[test]
+fn costumes_follow_the_scene_mode_and_side() {
+    let id = PlayerId(6);
+    let dress = |kind, mode, role| costume(kind, mode, role, id);
+    assert_eq!(
+        dress(SceneKind::Park, Mode::Classic, Role::Seeker),
+        Costume::Person
+    );
+    assert_eq!(
+        dress(SceneKind::Forest, Mode::Freeze, Role::Seeker),
+        Costume::Hunter
+    );
+    assert_eq!(
+        dress(SceneKind::Forest, Mode::Arena, Role::Hider),
+        Costume::Person
+    );
+    let beasts: Vec<Costume> = (0..8)
+        .map(|i| costume(SceneKind::Forest, Mode::Zombie, Role::Hider, PlayerId(i)))
+        .collect();
+    for b in Beast::ALL {
+        assert!(beasts.contains(&Costume::Beast(b)), "{b:?} turns up");
+    }
+    assert!(wields(Costume::Warrior, Weapon::Daggers) && !wields(Costume::Warrior, Weapon::Rifle));
+    assert!(!wields(Costume::Crocodile, Weapon::Daggers));
 }

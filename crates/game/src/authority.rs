@@ -21,11 +21,12 @@ use crate::model::{
 use crate::physics::{self, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
-    self as rules, Aim, COMBAT_HITS, COMBAT_RACK_REFILL_SECS, Closing, DANGER_SECS, DOWN_SECS, DRINK_SECS,
-    Effect, FLASK_REFILL_SECS, FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS, Landing, MAX_BOTS,
-    MAX_FLASKS, MAX_FOOD, MAX_HUMANS, MAX_NAME, MAX_RACKS, RACK_REFILL_SECS, RESPAWN_SECS,
-    RESULTS_TICKS, TURN_SECS, Tuning, Vitals, WATER_SECS, Zone, can_catch, can_thaw, closing_at,
-    eye, hostile, mobility, picks_up, reaches, rivals, secs, valid_balance, within_reach,
+    self as rules, Aim, COMBAT_HITS, COMBAT_RACK_REFILL_SECS, Closing, DANGER_SECS, DOWN_SECS,
+    DRINK_SECS, Effect, FLASK_REFILL_SECS, FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS, Landing,
+    MAX_BOTS, MAX_FLASKS, MAX_FOOD, MAX_HUMANS, MAX_NAME, MAX_RACKS, RACK_REFILL_SECS,
+    RESPAWN_SECS, RESULTS_TICKS, TURN_SECS, Tuning, Vitals, WATER_SECS, Zone, can_catch, can_thaw,
+    closing_at, costume, eye, hostile, mobility, picks_up, reaches, rivals, secs, valid_balance,
+    wields, within_reach,
 };
 use crate::weapon::Arms;
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
@@ -118,8 +119,12 @@ struct Flight {
 /// A round's phases. `Phase` adds `Lobby` for the wire.
 #[derive(Copy, Clone, Debug)]
 enum Clock {
-    Hiding { until: Tick },
-    Seeking { until: Tick },
+    Hiding {
+        until: Tick,
+    },
+    Seeking {
+        until: Tick,
+    },
     Results {
         until: Tick,
         winner: Role,
@@ -718,9 +723,9 @@ impl Room {
             return;
         }
         let standing = |role: Role| {
-            r.avatars.values().any(|a| {
-                a.state.role == role && (!r.mode.combat() || a.state.status.in_play())
-            })
+            r.avatars
+                .values()
+                .any(|a| a.state.role == role && (!r.mode.combat() || a.state.status.in_play()))
         };
         let winner = if !standing(Role::Seeker) {
             Role::Hider
@@ -858,7 +863,9 @@ impl Round {
             .map(|a| a.state.id)
             .collect();
         for id in rising {
-            let at = (self.mode == Mode::Arena).then(|| self.far_spawn(id)).flatten();
+            let at = (self.mode == Mode::Arena)
+                .then(|| self.far_spawn(id))
+                .flatten();
             let Some(a) = self.avatars.get_mut(&id) else {
                 continue;
             };
@@ -1012,6 +1019,7 @@ impl Round {
     /// emptied rack may restock.
     fn arm(&mut self, rng: &mut Rng) {
         let combat = self.mode.combat();
+        let mode = self.mode;
         let Round {
             world,
             racks,
@@ -1023,9 +1031,13 @@ impl Round {
             if s.status != Status::Active {
                 continue;
             }
+            let dress = costume(world.kind, mode, s.role, s.id);
             for (i, rack) in world.racks.iter().enumerate().take(MAX_RACKS) {
                 let bit = 1u8 << i;
-                if *racks & bit != 0 && reaches(s.body, rack.at) && Arms::takes(a.arms, rack.weapon)
+                if *racks & bit != 0
+                    && reaches(s.body, rack.at)
+                    && wields(dress, rack.weapon)
+                    && Arms::takes(a.arms, rack.weapon)
                 {
                     *racks &= !bit;
                     a.arms = Some(Arms::full(rack.weapon));
@@ -1072,13 +1084,9 @@ impl Round {
             .collect();
         for by in firing {
             let tuning = self.tuning;
-            let Some(shooter) = self
-                .avatars
-                .get_mut(&by)
-                .filter(|a| {
-                    mobility(mode, phase, a.state.role, a.state.status, None, tuning).is_some()
-                })
-            else {
+            let Some(shooter) = self.avatars.get_mut(&by).filter(|a| {
+                mobility(mode, phase, a.state.role, a.state.status, None, tuning).is_some()
+            }) else {
                 continue;
             };
             let Some(arms) = shooter.arms else {
@@ -1174,7 +1182,14 @@ impl Round {
             struck.vitals.wounds = struck.vitals.wounds.saturating_add(1);
             let left = COMBAT_HITS.saturating_sub(struck.vitals.wounds);
             if left > 0 {
-                step.push(To::All, &ServerMsg::Wounded { player: id, by, left });
+                step.push(
+                    To::All,
+                    &ServerMsg::Wounded {
+                        player: id,
+                        by,
+                        left,
+                    },
+                );
                 return;
             }
             struck.capture(mode, now);
@@ -1368,8 +1383,14 @@ impl Round {
             a.drew = input.shoot;
             let s = &mut a.state;
             let vitals = Some(a.vitals);
-            s.body = match mobility(mode, self.clock.phase(), s.role, s.status, vitals, self.tuning)
-            {
+            s.body = match mobility(
+                mode,
+                self.clock.phase(),
+                s.role,
+                s.status,
+                vitals,
+                self.tuning,
+            ) {
                 Some(speed) => physics::step(s.body, &input, speed, &self.world),
                 None => physics::fall(s.body, &self.world),
             };
@@ -1385,7 +1406,11 @@ impl Round {
 fn seat(mode: Mode, ids: &[PlayerId], world: &World, rng: &mut Rng) -> Vec<(PlayerId, Role, Vec2)> {
     let spot = |i: usize| -> Vec2 {
         let n = world.spawns.len().max(1);
-        let base = world.spawns.get(i % n).copied().unwrap_or(world.bounds.center());
+        let base = world
+            .spawns
+            .get(i % n)
+            .copied()
+            .unwrap_or(world.bounds.center());
         let ring = (i / n) as f32;
         base + Vec2::new(ring * 0.8, 0.0)
     };

@@ -646,7 +646,11 @@ fn boulder(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Ins
     let s = w * d.range(0.35, 0.5);
     out.push(shape(
         Shape::Blob,
-        Vec3::new(c.x + a.sin() * w * 0.4, y0 + s * 0.3, c.z + a.cos() * w * 0.4),
+        Vec3::new(
+            c.x + a.sin() * w * 0.4,
+            y0 + s * 0.3,
+            c.z + a.cos() * w * 0.4,
+        ),
         Vec3::new(s, s * 0.7, s),
         d.range(0.0, TAU),
         scale(color, d.range(0.85, 1.1)),
@@ -659,7 +663,9 @@ fn boulder(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Ins
 fn peak(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
     let (w, h) = (size.x, size.y);
     let y0 = c.y - h / 2.0;
-    let cone = |at: Vec3, w: f32, h: f32, color, m| shape(Shape::Cone, at, Vec3::new(w, h, w), 0.0, color, m);
+    let cone = |at: Vec3, w: f32, h: f32, color, m| {
+        shape(Shape::Cone, at, Vec3::new(w, h, w), 0.0, color, m)
+    };
     out.push(cone(
         Vec3::new(c.x, y0 + h / 2.0, c.z),
         w,
@@ -681,7 +687,11 @@ fn peak(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instan
         let a = turn + side + d.range(-0.4, 0.4);
         let sw = w * d.range(0.45, 0.6);
         let sh = h * d.range(0.45, 0.6);
-        let at = Vec3::new(c.x + a.sin() * w * 0.35, y0 + sh / 2.0, c.z + a.cos() * w * 0.35);
+        let at = Vec3::new(
+            c.x + a.sin() * w * 0.35,
+            y0 + sh / 2.0,
+            c.z + a.cos() * w * 0.35,
+        );
         out.push(cone(at, sw, sh, scale(color, 0.9), Material::Stone));
     }
 }
@@ -700,7 +710,8 @@ fn holds(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Insta
         let half = normal.abs().dot(size) / 2.0;
         let n = ((width * size.y * 1.5) as usize).clamp(1, MAX_REPEAT);
         for _ in 0..n {
-            let at = c + normal * half
+            let at = c
+                + normal * half
                 + across * (d.range(-0.45, 0.45) * width)
                 + Vec3::Y * (y0 + d.range(0.1, 0.92) * size.y - c.y);
             let s = d.range(0.09, 0.15);
@@ -760,7 +771,14 @@ fn rock_face(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<I
 fn big_top(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
     let (w, h) = (size.x, size.y);
     let y0 = c.y - h / 2.0;
-    out.push(shape(Shape::Cylinder, c, size, 0.0, color, Material::Fabric));
+    out.push(shape(
+        Shape::Cylinder,
+        c,
+        size,
+        0.0,
+        color,
+        Material::Fabric,
+    ));
     let roof = w * 0.42;
     out.push(shape(
         Shape::Cone,
@@ -774,9 +792,20 @@ fn big_top(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Ins
     let panels = 8;
     for k in 0..panels {
         let a = k as f32 / panels as f32 * TAU;
-        let rim = Vec3::new(c.x + a.sin() * w * 0.52, y0 + h + 0.02, c.z + a.cos() * w * 0.52);
+        let rim = Vec3::new(
+            c.x + a.sin() * w * 0.52,
+            y0 + h + 0.02,
+            c.z + a.cos() * w * 0.52,
+        );
         let tip = Vec3::new(c.x, y0 + h + roof, c.z);
-        out.push(along(Shape::Prism, rim, tip, w * 0.12, TRIM, Material::Fabric));
+        out.push(along(
+            Shape::Prism,
+            rim,
+            tip,
+            w * 0.12,
+            TRIM,
+            Material::Fabric,
+        ));
     }
     out.push(shape(
         Shape::Torus,
@@ -789,7 +818,11 @@ fn big_top(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Ins
     let door = d.range(0.0, TAU);
     out.push(shape(
         Shape::Box,
-        Vec3::new(c.x + door.sin() * w * 0.5, y0 + 0.9, c.z + door.cos() * w * 0.5),
+        Vec3::new(
+            c.x + door.sin() * w * 0.5,
+            y0 + 0.9,
+            c.z + door.cos() * w * 0.5,
+        ),
         Vec3::new(1.2, 1.8, 0.06),
         door,
         [0.08, 0.06, 0.06],
@@ -819,7 +852,14 @@ fn big_top(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Ins
 fn canopy(c: Vec3, size: Vec3, color: [f32; 3], out: &mut Vec<Instance>) {
     let (w, h) = (size.x, size.y);
     let top = c.y + h / 2.0;
-    out.push(shape(Shape::Cylinder, c, size, 0.0, color, Material::Fabric));
+    out.push(shape(
+        Shape::Cylinder,
+        c,
+        size,
+        0.0,
+        color,
+        Material::Fabric,
+    ));
     let roof = w * 0.28;
     out.push(shape(
         Shape::Cone,
@@ -944,10 +984,22 @@ fn gondola(c: Vec3, size: Vec3, color: [f32; 3], out: &mut Vec<Instance>) {
         ));
     }
     for (center, dims) in [
-        (Vec3::new(c.x, floor + 0.4, c.z + hz), Vec3::new(size.x, 0.05, 0.05)),
-        (Vec3::new(c.x, floor + 0.4, c.z - hz), Vec3::new(size.x, 0.05, 0.05)),
-        (Vec3::new(c.x + hx, floor + 0.4, c.z), Vec3::new(0.05, 0.05, size.z)),
-        (Vec3::new(c.x - hx, floor + 0.4, c.z), Vec3::new(0.05, 0.05, size.z)),
+        (
+            Vec3::new(c.x, floor + 0.4, c.z + hz),
+            Vec3::new(size.x, 0.05, 0.05),
+        ),
+        (
+            Vec3::new(c.x, floor + 0.4, c.z - hz),
+            Vec3::new(size.x, 0.05, 0.05),
+        ),
+        (
+            Vec3::new(c.x + hx, floor + 0.4, c.z),
+            Vec3::new(0.05, 0.05, size.z),
+        ),
+        (
+            Vec3::new(c.x - hx, floor + 0.4, c.z),
+            Vec3::new(0.05, 0.05, size.z),
+        ),
     ] {
         out.push(shape(Shape::Box, center, dims, 0.0, STEEL, Material::Metal));
     }
@@ -1249,7 +1301,12 @@ mod tests {
     #[test]
     fn the_great_wheel_stands_in_its_plane_around_its_hub() {
         for (size, thin_x) in [([11.0, 11.0, 0.3], false), ([0.3, 11.0, 11.0], true)] {
-            let p = prop(game::Shape::Box, [2.0, 6.5, -3.0], size, game::Material::Metal);
+            let p = prop(
+                game::Shape::Box,
+                [2.0, 6.5, -3.0],
+                size,
+                game::Material::Metal,
+            );
             let parts = dressed(SceneKind::Carnival, &p);
             assert!(parts.len() > 30, "rims, spokes, and bulbs");
             for i in parts.iter().filter(|i| i.material == Material::Glow) {
@@ -1293,7 +1350,11 @@ mod tests {
         };
         let lowest = parts
             .iter()
-            .map(|i| i.model.transform_point3(Vec3::new(0.0, -below(i.shape), 0.0)).y)
+            .map(|i| {
+                i.model
+                    .transform_point3(Vec3::new(0.0, -below(i.shape), 0.0))
+                    .y
+            })
             .fold(f32::MAX, f32::min);
         assert!(lowest > 1.9, "{lowest}: room to hide underneath");
     }

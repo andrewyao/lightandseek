@@ -3,9 +3,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Vec2, Vec3, facing, finite};
-use crate::model::{AvatarState, Body, Mode, Phase, PlayerId, Role, Status, Tick};
-use crate::rng::Rng;
+use crate::model::{
+    AvatarState, Beast, Body, Costume, Mode, Phase, PlayerId, Role, SceneKind, Status, Tick,
+};
 use crate::physics::{JUMP_APEX, Stride};
+use crate::rng::Rng;
 use crate::weapon::Weapon;
 use crate::world::{Dish, Flask, Food, Potion, World};
 
@@ -109,7 +111,10 @@ pub fn mobility(
     // In a combat mode both sides scatter while the seeker would hide,
     // and both run at a hider's pace.
     let (role, moving) = if mode.combat() {
-        (Role::Hider, matches!(phase, Phase::Hiding { .. } | Phase::Seeking { .. }))
+        (
+            Role::Hider,
+            matches!(phase, Phase::Hiding { .. } | Phase::Seeking { .. }),
+        )
     } else {
         let moving = matches!(
             (phase, role),
@@ -441,6 +446,30 @@ pub fn hostile(mode: Mode, a: &AvatarState, b: &AvatarState) -> bool {
     rivals(mode, (a.id, a.role), (b.id, b.role))
 }
 
+/// What player `id` on `role`'s side wears on `kind` in `mode`. In the
+/// forest's hide-and-seek the hiders are animals and the seekers hunters.
+/// Everywhere else, and in every combat mode, people in plain clothes.
+pub fn costume(kind: SceneKind, mode: Mode, role: Role, id: PlayerId) -> Costume {
+    match (kind, role) {
+        _ if mode.combat() => Costume::Person,
+        (SceneKind::Forest, Role::Hider) => {
+            Costume::Beast(Beast::ALL[id.0 as usize % Beast::ALL.len()])
+        }
+        (SceneKind::Forest, Role::Seeker) => Costume::Hunter,
+        _ => Costume::Person,
+    }
+}
+
+/// Whether one dressed as `costume` can hold `weapon`.
+pub fn wields(costume: Costume, weapon: Weapon) -> bool {
+    match costume {
+        Costume::Person => true,
+        Costume::Hunter => matches!(weapon, Weapon::Rifle | Weapon::Bow),
+        Costume::Warrior => matches!(weapon, Weapon::Bow | Weapon::Daggers),
+        Costume::Beast(_) | Costume::Crocodile => false,
+    }
+}
+
 /// `hostile` for a player and role each side, as a shot in flight knows
 /// its shooter.
 pub fn rivals(mode: Mode, a: (PlayerId, Role), b: (PlayerId, Role)) -> bool {
@@ -606,8 +635,8 @@ fn within_cone(seeker: Body, hider: Body, reach: f32, half_angle: f32, world: &W
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::HALF_EXTENT;
     use crate::model::SceneKind;
+    use crate::world::HALF_EXTENT;
 
     #[test]
     fn the_zone_shrinks_slowly_then_fast_to_forty_percent() {
@@ -680,7 +709,15 @@ mod tests {
                 food,
                 ..Vitals::FULL
             };
-            mobility(Mode::Classic, seek, Role::Hider, status, Some(v), Tuning::default()).map(|s| s.speed)
+            mobility(
+                Mode::Classic,
+                seek,
+                Role::Hider,
+                status,
+                Some(v),
+                Tuning::default(),
+            )
+            .map(|s| s.speed)
         };
         assert_eq!(hider(Status::Active, 1.0), Some(HIDER_SPEED));
         assert_eq!(hider(Status::Active, HUNGRY), Some(HIDER_SPEED));
@@ -692,7 +729,14 @@ mod tests {
         assert_eq!(hider(Status::Caught, 1.0), None);
         assert_eq!(hider(Status::Died(crate::model::Cause::Thirst), 1.0), None);
         assert_eq!(
-            mobility(Mode::Classic, seek, Role::Seeker, Status::Active, None, Tuning::default()),
+            mobility(
+                Mode::Classic,
+                seek,
+                Role::Seeker,
+                Status::Active,
+                None,
+                Tuning::default()
+            ),
             Some(Stride::walk(SEEKER_SPEED))
         );
     }
@@ -745,7 +789,8 @@ mod tests {
         }
 
         let seek = Phase::Seeking { until: Tick(9) };
-        let stride = |role, t| mobility(Mode::Classic, seek, role, Status::Active, None, t).map(|s| s.speed);
+        let stride =
+            |role, t| mobility(Mode::Classic, seek, role, Status::Active, None, t).map(|s| s.speed);
         assert_eq!(stride(Role::Seeker, seekers), Some(seekers.seeker_speed));
         assert_eq!(stride(Role::Hider, seekers), Some(HIDER_SPEED));
 

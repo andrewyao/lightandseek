@@ -343,7 +343,10 @@ impl Brain {
                         .filter(|a| a.status == Status::Active && hostile(s.mode, &me, a))
                         .filter(|a| s.sees(a.body, reach(arms), None))
                         .min_by(|a, b| {
-                            a.body.pos.distance(pos).total_cmp(&b.body.pos.distance(pos))
+                            a.body
+                                .pos
+                                .distance(pos)
+                                .total_cmp(&b.body.pos.distance(pos))
                         })
                 {
                     *errand = None;
