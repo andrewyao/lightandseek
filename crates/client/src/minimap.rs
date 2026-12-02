@@ -73,9 +73,12 @@ fn bearing(p: [f32; 2]) -> f32 {
 }
 
 /// The minimap for your avatar seen along the camera's `yaw`. None while
-/// spectating, before a round, or while a seeker waits blind.
+/// spectating, once you are out, before a round, or while a seeker waits
+/// blind.
 pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
-    let me = view.me?;
+    let me = view
+        .me
+        .filter(|m| !matches!(m.status, Status::Caught | Status::Died(_)))?;
     let world = view.world?;
     if view.blind() || !matches!(view.phase, Phase::Hiding { .. } | Phase::Seeking { .. }) {
         return None;
@@ -355,6 +358,29 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() <= 0.051
+    }
+
+    #[test]
+    fn out_of_the_round_there_is_no_map() {
+        let world = World::open(SceneKind::Park);
+        let seeker = || {
+            vec![avatar(
+                2,
+                Role::Seeker,
+                Status::Active,
+                at(facing(YAW), 5.0),
+            )]
+        };
+        for status in [Status::Caught, Status::Died(game::Cause::Zone)] {
+            let me = avatar(1, Role::Hider, status, ME);
+            assert_eq!(
+                build(&view(&world, Mode::Royale, me, seeker()), YAW),
+                None,
+                "{status:?}"
+            );
+        }
+        let frozen = avatar(1, Role::Hider, Status::Frozen, ME);
+        assert!(build(&view(&world, Mode::Freeze, frozen, seeker()), YAW).is_some());
     }
 
     #[test]
