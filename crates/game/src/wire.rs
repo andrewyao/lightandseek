@@ -11,12 +11,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    AvatarState, Cause, Input, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Tick,
+    Arrow, AvatarState, Cause, Input, LobbyConfig, Member, Phase, PlayerId, Refusal, Role, Tick,
 };
 use crate::rules::{Vitals, Zone};
 use crate::world::World;
 
-pub(crate) const VERSION: u8 = 7;
+pub(crate) const VERSION: u8 = 8;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,6 +92,9 @@ pub(crate) enum ServerMsg {
         bows: u8,
         /// The recipient's arrows left.
         arrows: u8,
+        /// Arrows in flight, and those that landed this tick, in loose
+        /// order. At most `BOW_ARROWS` per player.
+        flights: Vec<Arrow>,
     },
     Caught {
         hider: PlayerId,
@@ -114,11 +117,10 @@ pub(crate) enum ServerMsg {
         hider: PlayerId,
         by: PlayerId,
     },
-    /// `by` loosed an arrow. `hit` is whom it struck, if anyone; a
-    /// `Caught` (a seeker's arrow) or `Downed` (a hider's) follows.
+    /// `by` loosed an arrow. Snapshots carry it in flight; whom it strikes
+    /// gets a `Caught` (a seeker's arrow) or `Downed` (a hider's).
     Shot {
         by: PlayerId,
-        hit: Option<PlayerId>,
     },
     /// A hider's arrow from `by` put `player` down for `rules::DOWN_SECS`.
     Downed {
@@ -221,6 +223,7 @@ mod tests {
                 },
                 role: Role::Hider,
                 status: crate::model::Status::Active,
+                armed: true,
             }],
             zone: Zone {
                 half: 20.0,
@@ -240,6 +243,14 @@ mod tests {
             flasks: 0b10,
             bows: 0b01,
             arrows: 2,
+            flights: vec![crate::model::Arrow {
+                id: 7,
+                by: PlayerId(1),
+                from: Vec3::new(1.0, 0.6, 2.0),
+                at: Vec3::new(1.0, 0.6, 3.5),
+                yaw: 0.0,
+                landed: false,
+            }],
         };
         let snapshot = |y: f32, vy: f32| snapshot_with(y, vy, 0.5);
         let Ok(ServerMsg::Snapshot {
@@ -248,6 +259,8 @@ mod tests {
             vitals,
             bows,
             arrows,
+            avatars,
+            flights,
             ..
         }) = decode::<ServerMsg>(&encode(&snapshot(0.0, 0.0)))
         else {
@@ -255,6 +268,9 @@ mod tests {
         };
         assert_eq!((zone.ceiling, food), (5.0, 0b101));
         assert_eq!((bows, arrows), (0b01, 2));
+        assert!(avatars[0].armed, "everyone sees who holds a bow");
+        assert_eq!(flights.len(), 1);
+        assert_eq!((flights[0].id, flights[0].at.z), (7, 3.5));
         assert_eq!(vitals.map(|v| (v.food, v.danger)), Some((0.25, 3)));
         assert_eq!(
             decode::<ServerMsg>(&encode(&snapshot_with(0.0, 0.0, f32::NAN))).err(),
@@ -269,6 +285,15 @@ mod tests {
                 "y {y} vy {vy}"
             );
         }
+        let mut wild = snapshot(0.0, 0.0);
+        if let ServerMsg::Snapshot { flights, .. } = &mut wild {
+            flights[0].yaw = f32::NAN;
+        }
+        assert_eq!(
+            decode::<ServerMsg>(&encode(&wild)).err(),
+            Some(WireError::Malformed),
+            "non-finite arrow yaw"
+        );
 
         let mut world = World::generate(SceneKind::Park, 1);
         world.solids[2].base = f32::NAN;
@@ -312,17 +337,12 @@ mod tests {
     }
 
     #[test]
-    fn a_shot_round_trips_hit_or_miss() {
-        for hit in [Some(PlayerId(4)), None] {
-            let bytes = encode(&ServerMsg::Shot {
-                by: PlayerId(2),
-                hit,
-            });
-            let Ok(ServerMsg::Shot { by, hit: back }) = decode::<ServerMsg>(&bytes) else {
-                panic!("a shot decodes");
-            };
-            assert_eq!((by, back), (PlayerId(2), hit));
-        }
+    fn a_shot_and_a_downing_round_trip() {
+        let bytes = encode(&ServerMsg::Shot { by: PlayerId(2) });
+        let Ok(ServerMsg::Shot { by }) = decode::<ServerMsg>(&bytes) else {
+            panic!("a shot decodes");
+        };
+        assert_eq!(by, PlayerId(2));
         let bytes = encode(&ServerMsg::Downed {
             player: PlayerId(5),
             by: PlayerId(6),
@@ -337,6 +357,7 @@ mod tests {
             body: crate::model::Body::default(),
             role: Role::Seeker,
             status: down,
+            armed: false,
         });
         assert_eq!(decode::<AvatarState>(&bytes).map(|a| a.status), Ok(down));
     }

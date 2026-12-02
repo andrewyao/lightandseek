@@ -78,7 +78,45 @@ pub struct Pose {
     /// Seconds on any running clock: drives breathing at rest and the
     /// airborne loop.
     pub clock: f32,
+    /// How far into drawing a bow: 0 not at all, 1 at full draw, the bow
+    /// arm straight ahead and the string hand at the cheek. The legs keep
+    /// to the gait.
+    pub aim: f32,
 }
+
+/// A joint other code may place things at.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Joint {
+    Head,
+    LeftHand,
+    RightHand,
+}
+
+/// Where `joint` of `figure` is in the world, and how it is turned.
+pub fn joint(figure: &Figure, joint: Joint) -> Affine3A {
+    let f = figures();
+    let rig = &f.rig;
+    let j = match joint {
+        Joint::Head => rig.head,
+        Joint::LeftHand => rig.left.hand,
+        Joint::RightHand => rig.right.hand,
+    };
+    f.world(figure)[j]
+}
+
+/// How far the chest turns at full draw, side-on to the shot: negative
+/// brings the left shoulder forward.
+const DRAW_TWIST: f32 = -0.45;
+/// The bow arm at full draw points this way from the shoulder, in the
+/// figure's frame: +Z ahead, +X its left.
+const BOW_ARM: Vec3 = Vec3::new(-0.2, 0.08, 1.0);
+/// The string hand at full draw sits this far from the head joint, at the
+/// right cheek.
+const CHEEK: Vec3 = Vec3::new(-0.05, 0.03, 0.07);
+/// Which way each elbow bends at full draw: the bow arm's out and down, the
+/// string arm's out to the right and back.
+const BOW_ELBOW: Vec3 = Vec3::new(1.0, -1.0, 0.0);
+const STRING_ELBOW: Vec3 = Vec3::new(-1.0, 0.15, -0.8);
 
 /// How many stride cycles cover a metre for `character` at `speed`, so the
 /// planted foot keeps pace with the ground.
@@ -222,11 +260,30 @@ pub(crate) struct Body {
     lift: f32,
 }
 
+/// The joints of one arm, shoulder to wrist.
+#[derive(Copy, Clone, Debug)]
+struct Arm {
+    upper: usize,
+    lower: usize,
+    hand: usize,
+}
+
+/// The joints drawing a bow moves.
+#[derive(Copy, Clone, Debug)]
+struct Rig {
+    chest: usize,
+    neck: usize,
+    head: usize,
+    left: Arm,
+    right: Arm,
+}
+
 #[derive(Debug)]
 pub(crate) struct Figures {
     /// Only tests look joints up by name.
     #[cfg(test)]
     names: Vec<String>,
+    rig: Rig,
     parents: Vec<Option<usize>>,
     /// The rest the clips were made for.
     reference: Vec<(Quat, Vec3)>,
@@ -259,6 +316,7 @@ pub(crate) enum BadAsset {
     Clip(usize),
     Characters(usize),
     Texture,
+    MissingJoint(&'static str),
 }
 
 struct Reader<'a> {
@@ -346,6 +404,31 @@ impl Figures {
             reference.push(r.rest()?);
         }
 
+        let find = |name: &'static str| {
+            names
+                .iter()
+                .position(|n| n == name)
+                .ok_or(BadAsset::MissingJoint(name))
+        };
+        let arm = |side: &str| -> Result<Arm, BadAsset> {
+            let [upper, lower, hand] = match side {
+                "l" => ["upperarm_l", "lowerarm_l", "hand_l"],
+                _ => ["upperarm_r", "lowerarm_r", "hand_r"],
+            };
+            Ok(Arm {
+                upper: find(upper)?,
+                lower: find(lower)?,
+                hand: find(hand)?,
+            })
+        };
+        let rig = Rig {
+            chest: find("spine_03")?,
+            neck: find("neck_01")?,
+            head: find("Head")?,
+            left: arm("l")?,
+            right: arm("r")?,
+        };
+
         let mut found: Vec<(String, Track)> = Vec::new();
         for c in 0..usize::from(r.u8()?) {
             let name = r.name()?;
@@ -411,6 +494,7 @@ impl Figures {
         let mut f = Figures {
             #[cfg(test)]
             names,
+            rig,
             parents,
             reference,
             clips,
@@ -574,26 +658,114 @@ impl Figures {
                 rest + (t - self.reference[j].1) * ratio,
             );
         }
+        if pose.aim > 0.0 {
+            self.draw_bow(&mut out, pose.aim.min(1.0));
+        }
         out
+    }
+
+    /// Each joint's transform from `locals`, the skeleton set down at
+    /// `place`.
+    fn posed(&self, locals: &[(Quat, Vec3); JOINTS], place: Affine3A) -> [Affine3A; JOINTS] {
+        let mut out = [Affine3A::IDENTITY; JOINTS];
+        for (j, &(r, t)) in locals.iter().enumerate() {
+            let local = Affine3A::from_rotation_translation(r, t);
+            out[j] = match self.parents[j] {
+                Some(p) => out[p] * local,
+                None => place * local,
+            };
+        }
+        out
+    }
+
+    /// Turns joint `j` by `turn` in the figure's frame, carrying its
+    /// children along.
+    fn turn(&self, locals: &mut [(Quat, Vec3); JOINTS], j: usize, turn: Quat) {
+        let posed = self.posed(locals, Affine3A::IDENTITY);
+        let parent = self.parents[j].map_or(Quat::IDENTITY, |p| {
+            Quat::from_mat3a(&posed[p].matrix3).normalize()
+        });
+        let r = &mut locals[j].0;
+        *r = (parent.inverse() * turn * parent * *r).normalize();
+    }
+
+    /// Bends `arm` so its wrist reaches `target`, the elbow toward `pole`,
+    /// as near as the arm's length allows.
+    fn reach(&self, locals: &mut [(Quat, Vec3); JOINTS], arm: Arm, target: Vec3, pole: Vec3) {
+        let at = |locals: &[(Quat, Vec3); JOINTS], j: usize| -> Vec3 {
+            self.posed(locals, Affine3A::IDENTITY)[j].translation.into()
+        };
+        let (shoulder, elbow, wrist) = (
+            at(locals, arm.upper),
+            at(locals, arm.lower),
+            at(locals, arm.hand),
+        );
+        let (upper, lower) = (shoulder.distance(elbow), elbow.distance(wrist));
+        let to = target - shoulder;
+        let reach = to.length().clamp(1e-4, (upper + lower) * 0.999);
+        let dir = to.normalize_or(Vec3::Z);
+        let bend = pole.reject_from_normalized(dir).normalize_or(Vec3::Y);
+        let cos = ((upper * upper + reach * reach - lower * lower) / (2.0 * upper * reach))
+            .clamp(-1.0, 1.0);
+        let want_elbow = shoulder + (dir * cos + bend * (1.0 - cos * cos).sqrt()) * upper;
+        let want_wrist = shoulder + dir * reach;
+        let arc = |from: Vec3, to: Vec3| {
+            Quat::from_rotation_arc(from.normalize_or(Vec3::Z), to.normalize_or(Vec3::Z))
+        };
+        self.turn(
+            locals,
+            arm.upper,
+            arc(elbow - shoulder, want_elbow - shoulder),
+        );
+        let elbow = at(locals, arm.lower);
+        let wrist = at(locals, arm.hand);
+        self.turn(locals, arm.lower, arc(wrist - elbow, want_wrist - elbow));
+    }
+
+    /// Blends the upper body toward full draw by `aim`: the chest turned
+    /// side-on, the head still ahead, the bow arm straight out at shoulder
+    /// height, and the string hand at the cheek.
+    fn draw_bow(&self, locals: &mut [(Quat, Vec3); JOINTS], aim: f32) {
+        let rig = self.rig;
+        let mut full = *locals;
+        self.turn(&mut full, rig.chest, Quat::from_rotation_y(DRAW_TWIST));
+        self.turn(&mut full, rig.neck, Quat::from_rotation_y(-DRAW_TWIST));
+        let posed = self.posed(&full, Affine3A::IDENTITY);
+        let shoulder = Vec3::from(posed[rig.left.upper].translation);
+        let length = Vec3::from(posed[rig.left.lower].translation).distance(shoulder)
+            + Vec3::from(posed[rig.left.hand].translation)
+                .distance(posed[rig.left.lower].translation.into());
+        let bow = shoulder + BOW_ARM.normalize() * length;
+        self.reach(&mut full, rig.left, bow, BOW_ELBOW);
+        let cheek = Vec3::from(posed[rig.head].translation) + CHEEK;
+        self.reach(&mut full, rig.right, cheek, STRING_ELBOW);
+        for j in [
+            rig.chest,
+            rig.neck,
+            rig.left.upper,
+            rig.left.lower,
+            rig.right.upper,
+            rig.right.lower,
+        ] {
+            locals[j].0 = locals[j].0.slerp(full[j].0, aim);
+        }
+    }
+
+    /// Each joint's transform in the world for `figure`.
+    fn world(&self, figure: &Figure) -> [Affine3A; JOINTS] {
+        let body = self.body(figure.character);
+        let place = Affine3A::from_rotation_translation(
+            Quat::from_rotation_y(figure.yaw),
+            figure.feet + Vec3::Y * body.lift * figure.pose.air.clamp(0.0, 1.0),
+        );
+        self.posed(&self.locals(body, figure.pose), place)
     }
 
     /// Each bone's transform from the bind pose to where `figure` puts it in
     /// the world.
     pub(crate) fn palette(&self, figure: &Figure) -> [Affine3A; JOINTS] {
         let body = self.body(figure.character);
-        let place = Affine3A::from_rotation_translation(
-            Quat::from_rotation_y(figure.yaw),
-            figure.feet + Vec3::Y * body.lift * figure.pose.air.clamp(0.0, 1.0),
-        );
-        let mut world = [Affine3A::IDENTITY; JOINTS];
-        for (j, &(r, t)) in self.locals(body, figure.pose).iter().enumerate() {
-            let local = Affine3A::from_rotation_translation(r, t);
-            world[j] = match self.parents[j] {
-                Some(p) => world[p] * local,
-                None => place * local,
-            };
-        }
-        let mut out = world;
+        let mut out = self.world(figure);
         for (o, ibm) in out.iter_mut().zip(&body.inverse_bind) {
             *o *= *ibm;
         }
@@ -690,7 +862,7 @@ mod tests {
         m.skin(f.character, &m.palette(f)).collect()
     }
 
-    fn joint(name: &str) -> usize {
+    fn joint_index(name: &str) -> usize {
         figures()
             .names
             .iter()
@@ -701,7 +873,7 @@ mod tests {
     /// Where joint `name` sits in the world for `f`.
     fn joint_at(f: &Figure, name: &str) -> Vec3 {
         let m = figures();
-        let j = joint(name);
+        let j = joint_index(name);
         (m.palette(f)[j] * m.body(f.character).inverse_bind[j].inverse())
             .translation
             .into()
@@ -1009,6 +1181,14 @@ mod tests {
                     speed: 4.0,
                     ..Pose::default()
                 },
+                Pose {
+                    aim: 1.0,
+                    ..walking(0.4, 2.0)
+                },
+                Pose {
+                    aim: 0.5,
+                    ..Pose::default()
+                },
             ] {
                 let f = figure(c, Vec3::ZERO, 1.0, pose);
                 // A root's children move freely: the pelvis bobs.
@@ -1036,6 +1216,65 @@ mod tests {
             assert!(cycles_per_metre(character, 0.0).is_finite());
             assert!(cycles_per_metre(character, 0.0) > 0.0);
             assert!(cycles_per_metre(character, 10.0) > 0.0);
+        }
+    }
+
+    fn drawing(aim: f32, pose: Pose) -> Pose {
+        Pose { aim, ..pose }
+    }
+
+    #[test]
+    fn at_full_draw_the_bow_hand_is_out_ahead_and_the_string_hand_at_the_face() {
+        for c in Character::ALL {
+            for yaw in [0.0, 2.0] {
+                for gait in [Pose::default(), walking(0.3, 2.0)] {
+                    let at = |aim: f32, j: Joint| -> Vec3 {
+                        let f = figure(c, Vec3::new(1.0, 0.0, -2.0), yaw, drawing(aim, gait));
+                        joint(&f, j).translation.into()
+                    };
+                    let feet = Vec3::new(1.0, 0.0, -2.0);
+                    let ahead = |p: Vec3| (p - feet).dot(facing(yaw));
+                    let (rest, drawn) = (at(0.0, Joint::LeftHand), at(1.0, Joint::LeftHand));
+                    assert!(
+                        ahead(drawn) > ahead(rest) + 0.12 && ahead(drawn) > 0.18,
+                        "{c:?} bow hand {} ahead, was {}",
+                        ahead(drawn),
+                        ahead(rest)
+                    );
+                    let head = at(1.0, Joint::Head).y;
+                    assert!(
+                        drawn.y > rest.y + 0.15 && drawn.y < head,
+                        "{c:?} bow hand raised to {} from {}, under the head at {head}",
+                        drawn.y,
+                        rest.y
+                    );
+                    let face = |aim: f32| at(aim, Joint::RightHand).distance(at(aim, Joint::Head));
+                    assert!(
+                        face(1.0) < 0.12 && face(1.0) < face(0.0) - 0.1,
+                        "{c:?} string hand {} from the head, was {}",
+                        face(1.0),
+                        face(0.0)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn drawing_moves_only_the_upper_body_and_no_draw_changes_nothing() {
+        let m = figures();
+        for c in Character::ALL {
+            let gait = walking(0.6, 2.5);
+            let still = m.palette(&figure(c, Vec3::ZERO, 0.8, gait));
+            let unset = m.palette(&figure(c, Vec3::ZERO, 0.8, drawing(-0.5, gait)));
+            assert_eq!(still, unset, "nothing below zero");
+            let drawn = m.palette(&figure(c, Vec3::ZERO, 0.8, drawing(1.0, gait)));
+            for leg in ["thigh_l", "calf_r", "foot_l", "ball_r", "pelvis"] {
+                let j = joint_index(leg);
+                assert_eq!(still[j], drawn[j], "{c:?} {leg} keeps the gait");
+            }
+            let hand = joint_index("hand_r");
+            assert_ne!(still[hand], drawn[hand]);
         }
     }
 }

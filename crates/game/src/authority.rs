@@ -15,16 +15,17 @@ use std::collections::{BTreeMap, VecDeque};
 use crate::bots::{Brain, Senses};
 use crate::geom::Vec2;
 use crate::model::{
-    AvatarState, Body, Cause, ConnId, Control, Input, Link, LobbyConfig, Member, Mode, Phase,
-    PlayerId, Refusal, Role, SceneKind, Seat, Status, Tick,
+    Arrow, AvatarState, Body, Cause, ConnId, Control, Input, Link, LobbyConfig, Member, Mode,
+    Phase, PlayerId, Refusal, Role, SceneKind, Seat, Status, Tick,
 };
 use crate::physics::{self, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
-    BOW_ARROWS, BOW_REFILL_SECS, DANGER_SECS, DOWN_SECS, DRINK_SECS, Effect, FLASK_REFILL_SECS,
-    FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS, MAX_BOTS, MAX_BOWS, MAX_FLASKS, MAX_FOOD, MAX_HUMANS,
-    MAX_NAME, RESULTS_TICKS, TURN_SECS, Tuning, Vitals, WATER_SECS, Zone, arrow_hits, can_catch,
-    can_thaw, mobility, picks_up, reaches, secs, valid_balance, within_reach, zone_at,
+    self as rules, ARROW_REACH, ARROW_SPEED, BOW_ARROWS, BOW_REFILL_SECS, DANGER_SECS, DOWN_SECS,
+    DRINK_SECS, DT, Effect, FLASK_REFILL_SECS, FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS, Landing,
+    MAX_BOTS, MAX_BOWS, MAX_FLASKS, MAX_FOOD, MAX_HUMANS, MAX_NAME, RESULTS_TICKS, TURN_SECS,
+    Tuning, Vitals, WATER_SECS, Zone, can_catch, can_thaw, eye, mobility, picks_up, reaches, secs,
+    valid_balance, within_reach, zone_at,
 };
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
@@ -90,6 +91,20 @@ struct Round {
     flasks: u8,
     /// Bit `i` is set while a bow lies at `world.bows[i]`.
     bows: u8,
+    /// Arrows in flight, and those that landed this tick, in loose order.
+    flights: Vec<Flight>,
+    /// The next arrow's id.
+    next_arrow: u32,
+}
+
+/// An arrow the room is flying.
+#[derive(Copy, Clone, Debug)]
+struct Flight {
+    arrow: Arrow,
+    /// The archer's role when it loosed, which picks whom it strikes.
+    role: Role,
+    /// Metres of range left.
+    left: f32,
 }
 
 /// A round's phases. `Phase` adds `Lobby` for the wire.
@@ -558,6 +573,7 @@ impl Room {
                 },
                 role,
                 status: Status::Active,
+                armed: false,
             };
             avatars.insert(
                 id,
@@ -590,6 +606,8 @@ impl Room {
             food,
             flasks,
             bows,
+            flights: Vec::new(),
+            next_arrow: 0,
         }));
         let msg = ServerMsg::RoundStart {
             world: sent,
@@ -673,6 +691,9 @@ impl Room {
             r.thaw(step);
             r.catch(now, step);
         }
+        for a in r.avatars.values_mut() {
+            a.state.armed = a.arrows > 0;
+        }
         // A catch on the deadline tick wins for the seeker, so settle first.
         self.settle(step);
         let Stage::Round(r) = &mut self.stage else {
@@ -707,8 +728,8 @@ impl Room {
             Stage::Round(r) => (r.zone(self.now), r.food, r.flasks, r.bows),
         };
         for (id, conn) in self.connected() {
-            let (avatars, ack, vitals, arrows) = match &self.stage {
-                Stage::Lobby => (Vec::new(), Tick(0), None, 0),
+            let (avatars, ack, vitals, arrows, flights) = match &self.stage {
+                Stage::Lobby => (Vec::new(), Tick(0), None, 0, Vec::new()),
                 Stage::Round(r) => {
                     let mine = r.avatars.get(&id);
                     let seeking = mine.is_some_and(|a| a.state.role == Role::Seeker);
@@ -728,7 +749,12 @@ impl Room {
                         .filter(|a| a.state.role == Role::Hider && a.state.status.in_play())
                         .map(|a| a.vitals);
                     let arrows = mine.map_or(0, |a| a.arrows);
-                    (avatars, ack, vitals, arrows)
+                    let flights = if blind {
+                        Vec::new()
+                    } else {
+                        r.flights.iter().map(|f| f.arrow).collect()
+                    };
+                    (avatars, ack, vitals, arrows, flights)
                 }
             };
             let msg = ServerMsg::Snapshot {
@@ -742,6 +768,7 @@ impl Room {
                 flasks,
                 bows,
                 arrows,
+                flights,
             };
             step.push(To::One(conn), &msg);
         }
@@ -858,11 +885,16 @@ impl Round {
         }
     }
 
-    /// Every player free to move that pressed Shoot this tick with an arrow
-    /// left, in id order, looses it at the nearest target on its aim line.
-    /// A seeker's arrow catches a hider in play. A hider's puts any other
-    /// active player down.
+    /// Arrows that landed last tick are gone and the rest fly on, in loose
+    /// order. Then every player free to move that pressed Shoot this tick
+    /// with an arrow left, in id order, looses one from its eye along its
+    /// yaw, which flies its first tick at once: one struck before its turn
+    /// looses nothing.
     fn shoot(&mut self, now: Tick, step: &mut Step) {
+        self.flights.retain(|f| !f.arrow.landed);
+        for i in 0..self.flights.len() {
+            self.fly(i, now, step);
+        }
         let phase = self.clock.phase();
         let loosed: Vec<PlayerId> = self
             .avatars
@@ -871,7 +903,6 @@ impl Round {
             .map(|a| a.state.id)
             .collect();
         for by in loosed {
-            // Checked at its turn: an earlier arrow this tick may have struck it.
             let Some(archer) = self.avatars.get_mut(&by).filter(|a| {
                 a.arrows > 0
                     && mobility(phase, a.state.role, a.state.status, None, self.tuning).is_some()
@@ -879,43 +910,76 @@ impl Round {
                 continue;
             };
             archer.arrows -= 1;
-            let (from, role) = (archer.state.body, archer.state.role);
-            let target = |a: &&Avatar| match role {
-                Role::Seeker => a.state.role == Role::Hider && a.state.status.in_play(),
-                Role::Hider => a.state.id != by && a.state.status == Status::Active,
-            };
-            let hit = self
-                .avatars
-                .values()
-                .filter(target)
-                .filter(|a| arrow_hits(from, a.state.body, &self.world, self.tuning))
-                .min_by(|a, b| {
-                    let d = |x: &Avatar| x.state.body.pos.distance(from.pos);
-                    d(a).total_cmp(&d(b))
-                })
-                .map(|a| a.state.id);
-            step.push(To::All, &ServerMsg::Shot { by, hit });
-            let Some(struck) = hit.and_then(|id| self.avatars.get_mut(&id)) else {
-                continue;
-            };
-            let id = struck.state.id;
-            match role {
-                Role::Seeker => {
-                    struck.capture(self.mode, now);
-                    step.push(To::All, &ServerMsg::Caught { hider: id, by });
+            let body = archer.state.body;
+            let from = eye(body);
+            self.flights.push(Flight {
+                arrow: Arrow {
+                    id: self.next_arrow,
+                    by,
+                    from,
+                    at: from,
+                    yaw: body.yaw,
+                    landed: false,
+                },
+                role: archer.state.role,
+                left: self.tuning.catch_dist * ARROW_REACH,
+            });
+            self.next_arrow = self.next_arrow.wrapping_add(1);
+            step.push(To::All, &ServerMsg::Shot { by });
+            self.fly(self.flights.len() - 1, now, step);
+        }
+    }
+
+    /// Flight `i` flies one tick and strikes whom it reaches first. A
+    /// seeker's arrow catches a hider in play. A hider's puts any other
+    /// active player down. Others it passes through, as it does its own
+    /// archer.
+    fn fly(&mut self, i: usize, now: Tick, step: &mut Step) {
+        let Some(&Flight { arrow, role, left }) = self.flights.get(i) else {
+            return;
+        };
+        let target = |a: &&Avatar| {
+            a.state.id != arrow.by
+                && match role {
+                    Role::Seeker => a.state.role == Role::Hider && a.state.status.in_play(),
+                    Role::Hider => a.state.status == Status::Active,
                 }
-                Role::Hider => {
-                    struck.state.status = Status::Down {
-                        until: now.plus(secs(DOWN_SECS)),
-                    };
-                    struck.meal = None;
-                    step.push(To::All, &ServerMsg::Downed { player: id, by });
-                }
+        };
+        let bodies = self
+            .avatars
+            .values()
+            .filter(target)
+            .map(|a| (a.state.id, a.state.body));
+        let flight = rules::fly(arrow.at, arrow.yaw, left, &self.world, bodies);
+        if let Some(f) = self.flights.get_mut(i) {
+            f.arrow.at = flight.to;
+            f.arrow.landed = flight.end.is_some();
+            f.left = left - ARROW_SPEED * DT;
+        }
+        let Some(Landing::Hit(id)) = flight.end else {
+            return;
+        };
+        let Some(struck) = self.avatars.get_mut(&id) else {
+            return;
+        };
+        let by = arrow.by;
+        match role {
+            Role::Seeker => {
+                struck.capture(self.mode, now);
+                step.push(To::All, &ServerMsg::Caught { hider: id, by });
+            }
+            Role::Hider => {
+                struck.state.status = Status::Down {
+                    until: now.plus(secs(DOWN_SECS)),
+                };
+                struck.meal = None;
+                step.push(To::All, &ServerMsg::Downed { player: id, by });
             }
         }
     }
 
     fn finish(&mut self, now: Tick, winner: Role, step: &mut Step) {
+        self.flights.clear();
         self.clock = Clock::Results {
             until: now.plus(RESULTS_TICKS),
             winner,

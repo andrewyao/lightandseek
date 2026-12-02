@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Vec2, Vec3, facing, finite};
-use crate::model::{Body, Phase, Role, Status, Tick};
+use crate::model::{Body, Phase, PlayerId, Role, Status, Tick};
 use crate::physics::{JUMP_APEX, Stride};
 use crate::world::{Dish, Flask, Food, HALF_EXTENT, Potion, World};
 
@@ -174,9 +174,14 @@ pub const BOW_ARROWS: u8 = 3;
 /// An arrow reaches this many times `Tuning::catch_dist`, so the balance
 /// stretches it too.
 pub const ARROW_REACH: f32 = 5.0;
-/// An arrow flies along a narrow line: the catch cone is far too wide at
-/// ten metres.
-pub const ARROW_HALF_ANGLE: f32 = std::f32::consts::PI / 24.0;
+/// Metres per second an arrow flies: 1.5 m a tick, so a target ten metres
+/// off has a third of a second to step aside.
+pub const ARROW_SPEED: f32 = 30.0;
+/// An arrow strikes a body it passes within this far of, across.
+pub const ARROW_RADIUS: f32 = 0.5;
+/// An arrow strikes a body at any height from its feet to this far above
+/// them, so one flying at chest height passes over a jumper's head.
+pub const BODY_TOP: f32 = 1.0;
 /// The mean time a taken bow takes to appear again.
 pub const BOW_REFILL_SECS: u32 = 60;
 /// How long a hider's arrow keeps whoever it strikes down.
@@ -370,12 +375,91 @@ pub fn can_catch(seeker: Body, hider: Body, world: &World, tuning: Tuning) -> bo
     within_cone(seeker, hider, tuning.catch_dist, CATCH_HALF_ANGLE, world)
 }
 
-/// Whether an arrow loosed by `archer` along its yaw strikes `target`:
-/// within `ARROW_REACH` catches across, close enough up, on the aim line,
-/// and in sight.
+/// How one tick of an arrow's flight ends.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Flight {
+    /// Where its tip is after the tick: where it landed, if it did.
+    pub to: Vec3,
+    pub end: Option<Landing>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Landing {
+    Hit(PlayerId),
+    Blocked,
+    /// Its range ran out.
+    Spent,
+}
+
+/// One tick of an arrow at `at` flying level along `yaw` with `left`
+/// metres of range: the first of `bodies` it passes within
+/// `ARROW_RADIUS` of at a height it covers, or a solid, whichever comes
+/// first along the way; else on, until its range runs out. Ties go to the
+/// earlier body.
+pub fn fly(
+    at: Vec3,
+    yaw: f32,
+    left: f32,
+    world: &World,
+    bodies: impl IntoIterator<Item = (PlayerId, Body)>,
+) -> Flight {
+    let dir = facing(yaw);
+    let step = (ARROW_SPEED * DT).min(left.max(0.0));
+    let start = Vec2::new(at.x, at.z);
+    let point = |d: f32| {
+        let p = start + dir * d;
+        Vec3::new(p.x, at.y, p.y)
+    };
+    let mut first: Option<(f32, Landing)> = world
+        .ray_hit(at, point(step))
+        .map(|d| (d, Landing::Blocked));
+    for (id, body) in bodies {
+        if !(body.y..=body.y + BODY_TOP).contains(&at.y) {
+            continue;
+        }
+        let rel = body.pos - start;
+        let along = rel.dot(dir);
+        let across = (rel.dot(rel) - along * along).max(0.0);
+        let reach = ARROW_RADIUS * ARROW_RADIUS - across;
+        if reach <= 0.0 {
+            continue;
+        }
+        let enter = (along - reach.sqrt()).max(0.0);
+        let leave = along + reach.sqrt();
+        if leave < 0.0 || enter > step {
+            continue;
+        }
+        if first.is_none_or(|(d, _)| enter < d) {
+            first = Some((enter, Landing::Hit(id)));
+        }
+    }
+    match first {
+        Some((d, end)) => Flight {
+            to: point(d),
+            end: Some(end),
+        },
+        None => Flight {
+            to: point(step),
+            end: (step >= left).then_some(Landing::Spent),
+        },
+    }
+}
+
+/// Whether an arrow loosed by `archer` along its yaw would strike
+/// `target` if it stood still: no solid in the way, within range.
 pub fn arrow_hits(archer: Body, target: Body, world: &World, tuning: Tuning) -> bool {
-    let reach = tuning.catch_dist * ARROW_REACH;
-    within_cone(archer, target, reach, ARROW_HALF_ANGLE, world)
+    let id = PlayerId(u32::MAX);
+    let (mut at, mut left) = (eye(archer), tuning.catch_dist * ARROW_REACH);
+    loop {
+        let f = fly(at, archer.yaw, left, world, [(id, target)]);
+        match f.end {
+            Some(end) => return end == Landing::Hit(id),
+            None => {
+                at = f.to;
+                left -= ARROW_SPEED * DT;
+            }
+        }
+    }
 }
 
 fn within_cone(seeker: Body, hider: Body, reach: f32, half_angle: f32, world: &World) -> bool {
@@ -546,29 +630,65 @@ mod tests {
     fn an_arrow_flies_five_catches_along_a_narrow_line_and_balance_stretches_it() {
         let world = World::open(crate::model::SceneKind::Park);
         let seeker = Body::default();
-        let at = |angle: f32, dist: f32| Body {
-            pos: facing(angle) * dist,
+        let at = |across: f32, dist: f32| Body {
+            pos: Vec2::new(across, dist),
             ..Body::default()
         };
         let hits = |hider, t| arrow_hits(seeker, hider, &world, t);
         let even = Tuning::new(0);
         assert!(hits(at(0.0, 8.0), even), "8 m dead ahead");
-        assert!(hits(at(0.0, 9.9), even));
-        assert!(!hits(at(0.0, 10.1), even), "past 5 x 2 m");
-        assert!(!hits(at(0.0, 8.0), Tuning::new(-100)), "7.5 m reach");
+        assert!(hits(at(0.0, 10.3), even), "its edge is in reach");
+        assert!(!hits(at(0.0, 10.6), even), "past 5 x 2 m");
+        assert!(!hits(at(0.0, 8.2), Tuning::new(-100)), "7.5 m reach");
         assert!(hits(at(0.0, 12.0), Tuning::new(100)), "12.5 m reach");
-        assert!(hits(at(ARROW_HALF_ANGLE * 0.9, 8.0), even), "on the line");
-        assert!(!hits(at(ARROW_HALF_ANGLE * 1.1, 8.0), even), "off it");
+        assert!(hits(at(ARROW_RADIUS * 0.9, 8.0), even), "on the line");
+        assert!(!hits(at(ARROW_RADIUS * 1.1, 8.0), even), "off it");
+        assert!(!hits(at(0.0, -1.0), even), "not behind");
         assert!(
-            can_catch(seeker, at(CATCH_HALF_ANGLE * 0.9, 1.0), &world, even)
-                && !hits(at(CATCH_HALF_ANGLE * 0.9, 1.0), even),
+            can_catch(seeker, at(0.55, 1.5), &world, even) && !hits(at(0.55, 1.5), even),
             "narrower than the catch cone"
         );
         let up = Body {
-            y: CATCH_HEIGHT + 0.1,
+            y: EYE_Y + 0.05,
             ..at(0.0, 8.0)
         };
-        assert!(!hits(up, even), "too high");
+        assert!(!hits(up, even), "over its head");
+        let low = Body {
+            y: EYE_Y - BODY_TOP + 0.05,
+            ..at(0.0, 8.0)
+        };
+        assert!(hits(low, even), "a body below whose head it passes");
+    }
+
+    #[test]
+    fn a_flight_strikes_the_nearest_of_a_wall_and_the_bodies_along_its_tick() {
+        let mut world = World::open(crate::model::SceneKind::Park);
+        let at = Vec3::new(0.0, EYE_Y, 0.0);
+        let body = |z: f32| Body {
+            pos: Vec2::new(0.0, z),
+            ..Body::default()
+        };
+        let (a, b) = (PlayerId(1), PlayerId(2));
+        let f = fly(at, 0.0, 10.0, &world, [(a, body(5.0))]);
+        assert_eq!(f.end, None, "out of this tick's reach");
+        assert!((f.to.z - ARROW_SPEED * DT).abs() < 1e-5 && f.to.y == EYE_Y);
+        let f = fly(at, 0.0, 10.0, &world, [(b, body(1.4)), (a, body(1.0))]);
+        assert_eq!(f.end, Some(Landing::Hit(a)), "the nearer");
+        assert!((f.to.z - (1.0 - ARROW_RADIUS)).abs() < 1e-5, "at its edge");
+        let f = fly(at, 0.0, 1.0, &world, []);
+        assert_eq!(f.end, Some(Landing::Spent));
+        assert!((f.to.z - 1.0).abs() < 1e-5);
+        world.solids.push(crate::world::Solid {
+            shape: crate::geom::Footprint::Aabb(crate::geom::Aabb2::centered(
+                Vec2::new(0.0, 1.2),
+                Vec2::new(2.0, 0.1),
+            )),
+            base: 0.0,
+            height: 3.0,
+        });
+        let f = fly(at, 0.0, 10.0, &world, [(a, body(2.0))]);
+        assert_eq!(f.end, Some(Landing::Blocked), "the wall comes first");
+        assert!((f.to.z - 1.1).abs() < 1e-4);
     }
 
     #[test]

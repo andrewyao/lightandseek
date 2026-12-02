@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use engine::figure::{Character, Pose, cycles_per_metre};
 use game::{AvatarView, PlayerId, Status, Vec2};
 
+use crate::archery::Draws;
 use crate::draw::character;
 
 /// Frames further apart than this (a backgrounded tab) re-anchor the gait
@@ -77,12 +78,13 @@ impl Gait {
     }
 }
 
-/// Walk cycles of every active player, kept across frames, and the time
-/// of the frame they were last posed for, which the rest of the scene
-/// animates to.
+/// Walk cycles of every active player and archers' draws, kept across
+/// frames, and the time of the frame they were last posed for, which the
+/// rest of the scene animates to.
 #[derive(Clone, Debug, Default)]
 pub struct Gaits {
     walks: BTreeMap<PlayerId, Gait>,
+    pub draws: Draws,
     at_ms: f64,
 }
 
@@ -97,6 +99,7 @@ impl Gaits {
             .collect();
         self.at_ms = now_ms;
         self.walks.retain(|id, _| active.contains(id));
+        self.draws.retain(now_ms, |id| active.contains(&id));
         for a in avatars.iter().filter(|a| a.status == Status::Active) {
             self.walks
                 .entry(a.id)
@@ -117,6 +120,7 @@ impl Gaits {
             speed: g.speed,
             air: g.air,
             clock: g.clock,
+            aim: self.draws.aim(id, self.at_ms),
         })
     }
 }
@@ -125,9 +129,13 @@ impl Gaits {
 /// where it then stands.
 impl FromIterator<(PlayerId, Pose)> for Gaits {
     fn from_iter<I: IntoIterator<Item = (PlayerId, Pose)>>(poses: I) -> Gaits {
+        let mut draws = Draws::default();
         let walks = poses
             .into_iter()
             .map(|(id, pose)| {
+                if pose.aim > 0.0 {
+                    draws.hold(id, pose.aim);
+                }
                 let speed = pose.speed.max(0.0);
                 let gait = Gait {
                     rough: speed,
@@ -140,7 +148,11 @@ impl FromIterator<(PlayerId, Pose)> for Gaits {
                 (id, gait)
             })
             .collect();
-        Gaits { walks, at_ms: 0.0 }
+        Gaits {
+            walks,
+            draws,
+            at_ms: 0.0,
+        }
     }
 }
 
@@ -161,6 +173,7 @@ mod tests {
             role: Role::Hider,
             status: Status::Active,
             control: Control::Human,
+            armed: false,
         }
     }
 
@@ -303,6 +316,7 @@ mod tests {
             phase: 0.3,
             speed: 2.0,
             clock: 1.5,
+            aim: 0.8,
             ..Pose::default()
         };
         let mut gaits: Gaits = [(PlayerId(3), pose)].into_iter().collect();

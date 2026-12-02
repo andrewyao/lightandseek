@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::geom::{Vec2, finite};
+use crate::geom::{Vec2, Vec3, finite};
 
 /// A player in one room. Never reused within the room. Bots get one too.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -237,6 +237,26 @@ pub struct AvatarState {
     pub body: Body,
     pub role: Role,
     pub status: Status,
+    /// Holds a bow with an arrow left. Everyone sees it.
+    pub armed: bool,
+}
+
+/// An arrow in a snapshot: in flight, or where it landed this tick.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Arrow {
+    /// Unique within the round, in loose order.
+    pub id: u32,
+    pub by: PlayerId,
+    /// Where it was loosed: the archer's eye.
+    pub from: Vec3,
+    /// Where its tip is now.
+    pub at: Vec3,
+    /// It flies level along this yaw.
+    #[serde(deserialize_with = "finite")]
+    pub yaw: f32,
+    /// It struck someone, a wall, or the end of its range this tick, and
+    /// is gone from the next snapshot.
+    pub landed: bool,
 }
 
 /// Why the room ignored a `Configure` or `Start`.

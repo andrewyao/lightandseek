@@ -4,14 +4,16 @@
 //!
 //! `game::Vec2(x, y)` is world `(x, 0, y)`; both crates put yaw 0 on +Z.
 
-use engine::figure::{Character, Figure};
-use engine::{Environment, FollowCamera, Instance, Material, SceneDraw, Shape, View, Wedge};
-use game::rules::{ARROW_HALF_ANGLE, ARROW_REACH, CATCH_DIST, CATCH_HALF_ANGLE, EYE_Y};
+use engine::figure::{self, Character, Figure, Joint};
+use engine::{
+    Environment, FollowCamera, Instance, Material, SceneDraw, Shape, View, Wedge, facing,
+};
+use game::rules::{ARROW_REACH, CATCH_DIST, CATCH_HALF_ANGLE};
 use game::{
-    AvatarView, Body, Dish, Flask, Food, PlayerId, Potion, Role, SceneKind, Status, Vec2,
+    Arrow, AvatarView, Body, Dish, Flask, Food, PlayerId, Potion, Role, SceneKind, Status, Vec2,
     ViewState, World, Zone,
 };
-use glam::{Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 
 use crate::gait::Gaits;
 
@@ -20,12 +22,25 @@ pub const SEEKER: [f32; 3] = [0.9, 0.16, 0.12];
 pub const ICE: [f32; 3] = [0.55, 0.85, 1.0];
 const WEDGE: [f32; 4] = [0.95, 0.05, 0.05, 0.8];
 const AIM: [f32; 4] = [1.0, 0.85, 0.2, 0.35];
-const STREAK: [f32; 4] = [1.0, 0.95, 0.6, 0.95];
-/// An arrow in flight is drawn this wide at its far end.
-const STREAK_WIDTH: f32 = 0.12;
+/// The aim line is this wide all along.
+const AIM_WIDTH: f32 = 0.08;
 const BOW_WOOD: [f32; 3] = [0.45, 0.26, 0.1];
 const BOW_STRING: [f32; 3] = [0.92, 0.9, 0.8];
 const ARROW_TIP: [f32; 3] = [1.0, 0.85, 0.2];
+const FLETCH: [f32; 3] = [0.85, 0.2, 0.15];
+/// An arrow at an avatar's scale, tip to tail.
+const ARROW_LENGTH: f32 = 0.55;
+/// Arrows fly at chest height; they are drawn this much higher, where
+/// the bow is held at full draw.
+const ARROW_LIFT: f32 = 0.2;
+/// The fading trail behind an arrow in flight, at its longest.
+const TRAIL: f32 = 1.6;
+const TRAIL_COLOR: [f32; 4] = [1.0, 0.95, 0.7, 0.4];
+/// Where an arrow lands, a glowing puff this wide.
+const PUFF: f32 = 0.3;
+const PUFF_COLOR: [f32; 3] = [1.0, 0.95, 0.75];
+/// A bow in hand, against one lying on the ground.
+const HELD_BOW: f32 = 0.45;
 /// A bow is a wooden arc this far from its grip to its tips, lying flat.
 const BOW_RADIUS: f32 = 0.55;
 const BOW_SPAN: f32 = 1.2;
@@ -104,56 +119,122 @@ fn bottle(potion: Potion) -> Vec<Part> {
     ]
 }
 
-/// A bow lying flat at `at`, turned `turn` about +Y: an arc of wooden
-/// segments, its string across the chord, and an arrow nocked with a
-/// glowing tip so it reads from far off.
-fn bow(at: Vec3, turn: f32) -> Vec<Instance> {
-    let rot = Quat::from_rotation_y(turn);
-    let place = |x: f32, z: f32| at + rot * Vec3::new(x, 0.04, z);
+/// A thin box from `a` to `b`, `across` wide (level) and tall.
+fn rod(a: Vec3, b: Vec3, across: [f32; 2], color: [f32; 3]) -> Instance {
+    let d = b - a;
+    Instance {
+        model: Mat4::from_scale_rotation_translation(
+            Vec3::new(across[0], across[1], d.length().max(1e-4)),
+            Quat::from_rotation_arc(Vec3::Z, d.normalize_or(Vec3::Z)),
+            (a + b) / 2.0,
+        ),
+        ..Instance::new(Shape::Box, Vec3::ZERO, Vec3::ONE, 0.0, color)
+    }
+}
+
+/// An arrow `length` long with its tip at `tip`, pointing along `dir`: a
+/// pale shaft, a glowing head, and two crossed fletches at its tail.
+fn arrow(tip: Vec3, dir: Vec3, length: f32) -> Vec<Instance> {
+    let k = length / ARROW_LENGTH;
+    let back = |d: f32| tip - dir * d * k;
+    let tail = back(ARROW_LENGTH);
+    vec![
+        rod(tail, back(0.08), [0.02 * k; 2], BOW_STRING),
+        rod(back(0.1), tip, [0.05 * k, 0.03 * k], ARROW_TIP).with_material(Material::Glow),
+        rod(
+            tail,
+            back(ARROW_LENGTH - 0.1),
+            [0.06 * k, 0.008 * k],
+            FLETCH,
+        ),
+        rod(
+            tail,
+            back(ARROW_LENGTH - 0.1),
+            [0.008 * k, 0.06 * k],
+            FLETCH,
+        ),
+    ]
+}
+
+/// A strung bow's wooden arc at ground size, its grip at the origin, its
+/// back toward +X where it shoots and its limbs reaching along ±Z.
+fn limbs() -> impl Iterator<Item = Instance> {
     let step = 2.0 * BOW_SPAN / BOW_SEGMENTS as f32;
     let seg = 2.0 * BOW_RADIUS * (step / 2.0).sin() + 0.03;
-    let mut out: Vec<Instance> = (0..BOW_SEGMENTS)
-        .map(|i| {
-            let phi = -BOW_SPAN + (i as f32 + 0.5) * step;
-            let c = place(BOW_RADIUS * phi.cos(), BOW_RADIUS * phi.sin());
-            // The arc's tangent at `phi` faces yaw `-phi` before the turn.
-            Instance::new(
-                Shape::Box,
-                c,
-                Vec3::new(0.07, 0.06, seg),
-                turn - phi,
-                BOW_WOOD,
-            )
+    (0..BOW_SEGMENTS).map(move |i| {
+        let phi = -BOW_SPAN + (i as f32 + 0.5) * step;
+        let c = BOW_RADIUS * Vec3::new(phi.cos() - 1.0, 0.0, phi.sin());
+        // The arc's tangent at `phi` faces yaw `-phi`.
+        Instance::new(Shape::Box, c, Vec3::new(0.07, 0.06, seg), -phi, BOW_WOOD)
             .with_material(Material::Wood)
+    })
+}
+
+/// Where the string meets each limb, in `limbs`' frame.
+fn bow_tips() -> [Vec3; 2] {
+    let (x, z) = (
+        BOW_RADIUS * (BOW_SPAN.cos() - 1.0),
+        BOW_RADIUS * BOW_SPAN.sin(),
+    );
+    [Vec3::new(x, 0.0, -z), Vec3::new(x, 0.0, z)]
+}
+
+/// A bow in `place`: its limbs, and its string from tip to tip through
+/// `nock`, or straight across when `nock` is `None`.
+fn strung(place: Mat4, nock: Option<Vec3>, thick: f32) -> Vec<Instance> {
+    let mut out: Vec<Instance> = limbs()
+        .map(|i| Instance {
+            model: place * i.model,
+            ..i
         })
         .collect();
-    let chord = BOW_RADIUS * BOW_SPAN.cos();
-    let string = 2.0 * BOW_RADIUS * BOW_SPAN.sin();
-    out.push(Instance::new(
-        Shape::Box,
-        place(chord, 0.0),
-        Vec3::new(0.02, 0.02, string),
-        turn,
-        BOW_STRING,
+    let [a, b] = bow_tips().map(|t| place.transform_point3(t));
+    match nock {
+        Some(n) => {
+            out.push(rod(a, n, [thick; 2], BOW_STRING));
+            out.push(rod(n, b, [thick; 2], BOW_STRING));
+        }
+        None => out.push(rod(a, b, [thick; 2], BOW_STRING)),
+    }
+    out
+}
+
+/// A bow lying flat around `at`, turned `turn` about +Y, with an arrow
+/// nocked whose glowing tip reads from far off.
+fn bow(at: Vec3, turn: f32) -> Vec<Instance> {
+    let rot = Quat::from_rotation_y(turn);
+    let grip = at + Vec3::Y * 0.04 + rot * Vec3::X * BOW_RADIUS;
+    let place = Mat4::from_rotation_translation(rot, grip);
+    let mut out = strung(place, None, 0.02);
+    let nock = place.transform_point3(bow_tips()[0] * Vec3::X);
+    let dir = rot * Vec3::X;
+    out.extend(arrow(
+        nock + dir * (BOW_RADIUS + 0.35),
+        dir,
+        BOW_RADIUS + 0.35,
     ));
-    let shaft = BOW_RADIUS + 0.35;
-    out.push(Instance::new(
-        Shape::Box,
-        place(chord + shaft / 2.0 - 0.05, 0.0),
-        Vec3::new(shaft, 0.025, 0.025),
-        turn,
-        BOW_STRING,
-    ));
-    out.push(
-        Instance::new(
-            Shape::Box,
-            place(chord + shaft, 0.0),
-            Vec3::new(0.12, 0.06, 0.06),
-            turn,
-            ARROW_TIP,
-        )
-        .with_material(Material::Glow),
-    );
+    out
+}
+
+/// The bow `figure` holds in its left hand, upright and facing its yaw.
+/// As it draws, the string comes back to its right hand with an arrow
+/// nocked.
+fn held_bow(figure: &Figure) -> Vec<Instance> {
+    let at = |j: Joint| Vec3::from(figure::joint(figure, j).translation);
+    let (grip, hand) = (at(Joint::LeftHand), at(Joint::RightHand));
+    let ahead = facing(figure.yaw);
+    let turn = Mat3::from_cols(ahead, Vec3::Y.cross(ahead), Vec3::Y);
+    let place = Mat4::from_translation(grip)
+        * Mat4::from_mat3(turn)
+        * Mat4::from_scale(Vec3::splat(HELD_BOW));
+    let aim = figure.pose.aim.clamp(0.0, 1.0);
+    let rest = place.transform_point3(bow_tips()[0] * Vec3::X);
+    let nock = rest.lerp(hand, aim);
+    let mut out = strung(place, Some(nock), 0.012);
+    if aim > 0.2 {
+        let dir = (grip - nock).normalize_or(ahead);
+        out.extend(arrow(nock + dir * ARROW_LENGTH, dir, ARROW_LENGTH));
+    }
     out
 }
 
@@ -462,29 +543,44 @@ impl Scene {
     }
 
     /// Lays the aim line of an archer standing at `body` along the ground:
-    /// how far and how narrowly its arrow flies under `catch_dist`.
+    /// a thin line as far as its arrow flies under `catch_dist`.
     pub fn with_aim(mut self, body: Body, catch_dist: f32) -> Scene {
+        let radius = catch_dist * ARROW_REACH;
         self.wedges.push(Wedge {
             center: feet(body) + Vec3::Y * 0.03,
             yaw: body.yaw,
-            half_angle: ARROW_HALF_ANGLE,
-            radius: catch_dist * ARROW_REACH,
+            half_angle: (AIM_WIDTH / 2.0 / radius.max(0.1)).atan(),
+            radius,
             color: AIM,
         });
         self
     }
 
-    /// Adds an arrow in flight from each `(body, length)`: a bright streak
-    /// at chest height from the archer along its yaw.
-    pub fn with_arrows(mut self, arrows: &[(Body, f32)]) -> Scene {
-        for &(body, length) in arrows {
-            self.wedges.push(Wedge {
-                center: feet(body) + Vec3::Y * EYE_Y,
-                yaw: body.yaw,
-                half_angle: (STREAK_WIDTH / 2.0 / length.max(0.1)).atan(),
-                radius: length,
-                color: STREAK,
-            });
+    /// Adds each arrow in `flights`: one in flight with a fading trail as
+    /// long as it has flown, one that just landed as a puff.
+    pub fn with_flights(mut self, flights: &[Arrow]) -> Scene {
+        for a in flights {
+            let tip = Vec3::new(a.at.x, a.at.y + ARROW_LIFT, a.at.z);
+            if a.landed {
+                self.instances.push(
+                    Instance::new(Shape::Sphere, tip, Vec3::splat(PUFF), 0.0, PUFF_COLOR)
+                        .with_material(Material::Glow),
+                );
+                continue;
+            }
+            let dir = facing(a.yaw);
+            let flown = Vec2::new(a.at.x - a.from.x, a.at.z - a.from.z).length();
+            self.instances.extend(arrow(tip, dir, ARROW_LENGTH));
+            let trail = (flown - ARROW_LENGTH).clamp(0.0, TRAIL);
+            if trail > 0.0 {
+                self.wedges.push(Wedge {
+                    center: tip - dir * (ARROW_LENGTH + trail),
+                    yaw: a.yaw,
+                    half_angle: (0.03 / trail).atan(),
+                    radius: trail,
+                    color: TRAIL_COLOR,
+                });
+            }
         }
         self
     }
@@ -497,23 +593,6 @@ impl Scene {
             env: self.env,
         }
     }
-}
-
-/// The arrow `by` just loosed as `(from, length)` for `Scene::with_arrows`:
-/// to `hit` if it struck someone, else out to full reach. `None` when the
-/// archer is not in view.
-pub fn arrow(view: &ViewState<'_>, by: PlayerId, hit: Option<PlayerId>) -> Option<(Body, f32)> {
-    let all = avatars(view);
-    let body_of = |id: PlayerId| all.iter().find(|a| a.id == id).map(|a| a.body);
-    let from = body_of(by)?;
-    Some(match hit.and_then(body_of) {
-        Some(to) => {
-            let d = to.pos - from.pos;
-            let yaw = game::geom::yaw_toward(d);
-            (Body { yaw, ..from }, d.length())
-        }
-        None => (from, view.tuning.catch_dist * ARROW_REACH),
-    })
 }
 
 /// Every avatar in `view`: yours, predicted, then everyone else.
@@ -559,7 +638,7 @@ pub fn scene(
     for a in avatars.iter().filter(|a| !a.status.is_out()) {
         let feet = feet(a.body);
         if hidden != Some(a.id) {
-            figures.push(Figure {
+            let figure = Figure {
                 character: character(a.id),
                 feet,
                 yaw: a.body.yaw,
@@ -569,7 +648,11 @@ pub fn scene(
                     _ => color(a.id, a.role),
                 },
                 pose: gaits.pose(a.id),
-            });
+            };
+            if a.armed {
+                instances.extend(held_bow(&figure));
+            }
+            figures.push(figure);
         }
         if a.role == Role::Seeker && a.status == Status::Active {
             wedges.push(Wedge {
@@ -684,6 +767,7 @@ pub fn shot(
 
 #[cfg(test)]
 mod tests {
+    use game::rules::EYE_Y;
     use game::{Body, Control, Prop, SceneKind};
 
     use super::*;
@@ -699,6 +783,7 @@ mod tests {
             role,
             status,
             control: Control::Human,
+            armed: false,
         }
     }
 
@@ -846,19 +931,105 @@ mod tests {
     }
 
     #[test]
-    fn an_archer_lays_a_long_narrow_aim_line_and_arrows_streak_from_it() {
+    fn an_archer_lays_a_thin_aim_line_as_long_as_its_arrow_flies() {
         let world = World::open(SceneKind::Park);
         let seeker = avatar(1, Role::Seeker, Status::Active, Vec2::ZERO);
         let base = scene(&world, &[seeker], None, &Gaits::default()).with_reach(2.0);
         let aimed = base.clone().with_aim(seeker.body, 2.0);
         let aim = aimed.wedges.last().copied().expect("an aim line");
         assert_eq!(aim.radius, 2.0 * ARROW_REACH);
-        assert_eq!(aim.half_angle, ARROW_HALF_ANGLE);
-        assert!(aim.half_angle < CATCH_HALF_ANGLE);
-        let flying = base.clone().with_arrows(&[(seeker.body, 7.0)]);
-        let streak = flying.wedges.last().copied().expect("a streak");
-        assert_eq!(streak.radius, 7.0);
-        assert!((streak.center.y - EYE_Y).abs() < 1e-5, "at chest height");
+        let width = 2.0 * aim.radius * aim.half_angle.tan();
+        assert!((width - AIM_WIDTH).abs() < 1e-4, "{width} wide at its end");
+    }
+
+    fn flight(from: f32, at: f32, landed: bool) -> Arrow {
+        Arrow {
+            id: 1,
+            by: PlayerId(1),
+            from: game::Vec3::new(2.0, EYE_Y, from),
+            at: game::Vec3::new(2.0, EYE_Y, at),
+            yaw: 0.0,
+            landed,
+        }
+    }
+
+    #[test]
+    fn an_arrow_in_flight_points_its_way_trailing_what_it_has_flown() {
+        let world = World::open(SceneKind::Park);
+        let base = scene(&world, &[], None, &Gaits::default());
+        let s = base.clone().with_flights(&[flight(0.0, 6.0, false)]);
+        let parts = &s.instances[base.instances.len()..];
+        assert!(parts.iter().any(|i| i.material == Material::Glow), "a head");
+        let zs: Vec<f32> = parts.iter().map(|i| centre(i).z).collect();
+        let (back, front) = zs
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), &z| (lo.min(z), hi.max(z)));
+        assert!(
+            front <= 6.0 && back >= 6.0 - ARROW_LENGTH,
+            "{back}..{front}"
+        );
+        for i in parts {
+            let c = centre(i);
+            assert!((c.x - 2.0).abs() < 1e-4, "{c:?} along its yaw");
+            assert!((c.y - EYE_Y - ARROW_LIFT).abs() < 1e-4, "{c:?} level");
+        }
+        let trail = s.wedges.last().copied().expect("a trail");
+        assert_eq!(trail.radius, TRAIL);
+        assert!((trail.center.z + TRAIL - (6.0 - ARROW_LENGTH)).abs() < 1e-4);
+
+        let young = base.clone().with_flights(&[flight(0.0, 1.0, false)]);
+        let trail = young.wedges.last().copied().expect("a short trail");
+        assert!(
+            (trail.radius - (1.0 - ARROW_LENGTH)).abs() < 1e-5,
+            "only what it flew"
+        );
+
+        let landed = base.clone().with_flights(&[flight(0.0, 6.0, true)]);
+        let puff = &landed.instances[base.instances.len()..];
+        assert_eq!(puff.len(), 1, "a puff, no arrow");
+        assert_eq!(puff[0].shape, Shape::Sphere);
+        assert_eq!(landed.wedges.len(), base.wedges.len(), "and no trail");
+    }
+
+    #[test]
+    fn an_armed_player_holds_a_bow_in_the_left_hand_and_nocks_an_arrow_to_draw() {
+        let world = World::open(SceneKind::Park);
+        let mut archer = avatar(1, Role::Seeker, Status::Active, Vec2::new(3.0, 1.0));
+        let bare = scene(&world, &[archer], None, &Gaits::default());
+        archer.armed = true;
+        let rest = scene(&world, &[archer], None, &Gaits::default());
+        let held = &rest.instances[bare.instances.len()..];
+        assert!(held.len() > BOW_SEGMENTS, "a bow and its string");
+        let hand = figure::joint(&rest.figures[0], Joint::LeftHand).translation;
+        for i in held {
+            assert!(
+                centre(i).distance(hand.into()) < BOW_RADIUS * HELD_BOW * 1.2,
+                "{:?} by the left hand",
+                centre(i)
+            );
+        }
+        assert!(
+            !held.iter().any(|i| i.material == Material::Glow),
+            "no arrow at rest"
+        );
+
+        let drawing: Gaits = [(
+            archer.id,
+            engine::figure::Pose {
+                aim: 1.0,
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect();
+        let drawn = scene(&world, &[archer], None, &drawing);
+        let parts = &drawn.instances[bare.instances.len()..];
+        let head = parts
+            .iter()
+            .find(|i| i.material == Material::Glow)
+            .expect("an arrow nocked");
+        let ahead = (centre(head) - feet(archer.body)).dot(facing(archer.body.yaw));
+        assert!(ahead > 0.2, "pointing ahead: {ahead}");
     }
 
     #[test]

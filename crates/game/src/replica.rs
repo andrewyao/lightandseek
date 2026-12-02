@@ -16,8 +16,8 @@ use std::collections::VecDeque;
 
 use crate::geom::{Vec2, Vec3};
 use crate::model::{
-    AvatarState, Body, Cause, Control, Input, LobbyConfig, Member, Phase, PlayerId, Refusal, Role,
-    Status, Tick,
+    Arrow, AvatarState, Body, Cause, Control, Input, LobbyConfig, Member, Phase, PlayerId, Refusal,
+    Role, Status, Tick,
 };
 use crate::physics;
 use crate::rules::{MAX_BOWS, MAX_FLASKS, MAX_FOOD, TICK_HZ, Tuning, Vitals, Zone, mobility};
@@ -56,10 +56,10 @@ pub enum Event {
         hider: PlayerId,
         by: PlayerId,
     },
-    /// `by` loosed an arrow, striking `hit` if it is set.
+    /// `by` loosed an arrow. Whom it strikes, if anyone, comes later as
+    /// `Caught` or `Downed`.
     Shot {
         by: PlayerId,
-        hit: Option<PlayerId>,
     },
     /// A hider's arrow from `by` put `player` down.
     Downed {
@@ -76,6 +76,8 @@ pub struct AvatarView {
     pub role: Role,
     pub status: Status,
     pub control: Control,
+    /// Holds a bow with an arrow left.
+    pub armed: bool,
 }
 
 /// Everything the engine and HUD read for one frame.
@@ -106,6 +108,9 @@ pub struct ViewState<'a> {
     pub bows: Vec<Vec3>,
     /// Your arrows left.
     pub arrows: u8,
+    /// Arrows in flight, interpolated like `others`, and those that just
+    /// landed, where they did.
+    pub flights: Vec<Arrow>,
     /// Seconds until you can move again, while an arrow has you down.
     pub down_left: Option<f32>,
     /// Your meters, while you are a living hider.
@@ -128,6 +133,7 @@ impl ViewState<'_> {
 struct Snapshot {
     tick: Tick,
     avatars: Vec<AvatarState>,
+    flights: Vec<Arrow>,
 }
 
 #[derive(Debug)]
@@ -258,6 +264,7 @@ impl Replica {
                 flasks,
                 bows,
                 arrows,
+                flights,
             } => {
                 self.observe_clock(tick, now_ms);
                 self.phase = phase;
@@ -271,7 +278,11 @@ impl Replica {
                     self.round = None;
                 }
                 self.reconcile(ack, &avatars);
-                self.snapshots.push_back(Snapshot { tick, avatars });
+                self.snapshots.push_back(Snapshot {
+                    tick,
+                    avatars,
+                    flights,
+                });
                 if self.snapshots.len() > KEPT_SNAPSHOTS {
                     self.snapshots.pop_front();
                 }
@@ -283,7 +294,7 @@ impl Replica {
             ServerMsg::Replaced => Some(Event::Replaced),
             ServerMsg::Died { hider, cause } => Some(Event::Died { hider, cause }),
             ServerMsg::Thawed { hider, by } => Some(Event::Thawed { hider, by }),
-            ServerMsg::Shot { by, hit } => Some(Event::Shot { by, hit }),
+            ServerMsg::Shot { by } => Some(Event::Shot { by }),
             ServerMsg::Downed { player, by } => Some(Event::Downed { player, by }),
         })
     }
@@ -375,6 +386,7 @@ impl Replica {
             role: s.role,
             status: s.status,
             control: Control::Human,
+            armed: s.armed,
         });
         let at = self.server_ticks(now_ms) - INTERP_MS / TICK_MS;
         let others = match self.snapshots.back() {
@@ -389,6 +401,7 @@ impl Replica {
                     role: a.role,
                     status: a.status,
                     control: control(a.id),
+                    armed: a.armed,
                 })
                 .collect(),
         };
@@ -463,6 +476,7 @@ impl Replica {
             flasks,
             bows,
             arrows: self.arrows,
+            flights: self.flights(at),
             down_left,
             vitals: self.vitals,
             danger,
@@ -488,6 +502,56 @@ impl Replica {
         }
         later.map_or(newest.body, |(_, b)| b)
     }
+
+    /// The arrows at server time `at`: each in the last snapshot at or
+    /// before it moves toward where the next has it, and one loosed in
+    /// between flies out from its archer's eye. Before the oldest kept
+    /// snapshot, that snapshot's.
+    fn flights(&self, at: f64) -> Vec<Arrow> {
+        let Some(base) = self
+            .snapshots
+            .iter()
+            .rposition(|s| f64::from(s.tick.0) <= at)
+        else {
+            return self
+                .snapshots
+                .front()
+                .map_or_else(Vec::new, |s| s.flights.clone());
+        };
+        let now = &self.snapshots[base];
+        let Some(next) = self.snapshots.get(base + 1) else {
+            return now.flights.clone();
+        };
+        let (t0, t1) = (f64::from(now.tick.0), f64::from(next.tick.0));
+        let t = ((at - t0) / (t1 - t0).max(1.0)).clamp(0.0, 1.0) as f32;
+        let toward = |a: Arrow, from: Vec3, to: Vec3| Arrow {
+            at: lerp3(from, to, t),
+            landed: false,
+            ..a
+        };
+        let mut out: Vec<Arrow> = now
+            .flights
+            .iter()
+            .map(|&a| match next.flights.iter().find(|b| b.id == a.id) {
+                Some(b) if !a.landed => toward(a, a.at, b.at),
+                _ => a,
+            })
+            .collect();
+        for &b in &next.flights {
+            if !now.flights.iter().any(|a| a.id == b.id) {
+                out.push(toward(b, b.from, b.at));
+            }
+        }
+        out
+    }
+}
+
+fn lerp3(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    Vec3::new(
+        a.x + (b.x - a.x) * t,
+        a.y + (b.y - a.y) * t,
+        a.z + (b.z - a.z) * t,
+    )
 }
 
 fn lerp(a: Body, b: Body, t: f32) -> Body {
@@ -499,5 +563,78 @@ fn lerp(a: Body, b: Body, t: f32) -> Body {
         yaw: a.yaw + turn * t,
         y: a.y + (b.y - a.y) * t,
         vy: b.vy,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Mode;
+
+    fn arrow(id: u32, z: f32, landed: bool) -> Arrow {
+        Arrow {
+            id,
+            by: PlayerId(2),
+            from: Vec3::new(0.0, 0.6, 0.0),
+            at: Vec3::new(0.0, 0.6, z),
+            yaw: 0.0,
+            landed,
+        }
+    }
+
+    fn snapshot(tick: u32, flights: Vec<Arrow>) -> Vec<u8> {
+        wire::encode(&ServerMsg::Snapshot {
+            tick: Tick(tick),
+            phase: Phase::Seeking { until: Tick(999) },
+            ack: Tick(0),
+            avatars: Vec::new(),
+            zone: Zone::EVERYWHERE,
+            food: 0,
+            vitals: None,
+            flasks: 0,
+            bows: 0,
+            arrows: 0,
+            flights,
+        })
+    }
+
+    #[test]
+    fn arrows_fly_smoothly_between_snapshots_and_land_where_the_room_says() {
+        let welcome = wire::encode(&ServerMsg::Welcome {
+            you: PlayerId(1),
+            host: None,
+            config: LobbyConfig {
+                mode: Mode::Classic,
+                ..LobbyConfig::default()
+            },
+            roster: Vec::new(),
+        });
+        let mut r = Replica::new(&welcome).expect("a welcome");
+        let frames = [
+            snapshot(10, vec![arrow(1, 1.5, false)]),
+            snapshot(11, vec![arrow(1, 3.0, false), arrow(2, 1.5, false)]),
+            snapshot(12, vec![arrow(1, 3.5, true), arrow(2, 3.0, false)]),
+        ];
+        for (i, f) in frames.iter().enumerate() {
+            r.receive(f, i as f64 * TICK_MS).expect("a snapshot");
+        }
+        let z = |r: &Replica, at: f64| -> Vec<(u32, f32, bool)> {
+            r.flights(at)
+                .iter()
+                .map(|a| (a.id, a.at.z, a.landed))
+                .collect()
+        };
+        assert_eq!(
+            z(&r, 10.5),
+            [(1, 2.25, false), (2, 0.75, false)],
+            "between two ticks, and a new one out from its archer's eye"
+        );
+        assert_eq!(
+            z(&r, 11.5),
+            [(1, 3.25, false), (2, 2.25, false)],
+            "toward where it landed"
+        );
+        assert_eq!(z(&r, 12.0), [(1, 3.5, true), (2, 3.0, false)]);
+        assert_eq!(z(&r, 9.0), [(1, 1.5, false)], "before the oldest, as it is");
     }
 }

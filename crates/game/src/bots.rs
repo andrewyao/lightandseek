@@ -648,6 +648,7 @@ mod tests {
             },
             role,
             status: Status::Active,
+            armed: false,
         }
     }
 

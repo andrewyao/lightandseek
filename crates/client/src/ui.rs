@@ -276,11 +276,6 @@ pub fn caught(name: &str, mode: Mode) -> String {
     }
 }
 
-/// The toast when a seeker's arrow from `by` strikes `name`.
-pub fn shot(by: &str, name: &str) -> String {
-    format!("{by} shot {name}")
-}
-
 /// The toast when a hider's arrow from `by` puts `name` down.
 pub fn downed(name: &str, by: &str) -> String {
     format!("{by} shot {name}: down for {DOWN_SECS}s")
@@ -439,6 +434,7 @@ mod tests {
             role,
             status,
             control: Control::Human,
+            armed: false,
         }
     }
 
@@ -465,6 +461,7 @@ mod tests {
             flasks: Vec::new(),
             bows: Vec::new(),
             arrows: 0,
+            flights: Vec::new(),
             down_left: None,
             vitals: None,
             danger: false,
@@ -657,7 +654,6 @@ mod tests {
         assert_eq!(h.role, "You're down: 7s");
         assert_eq!(Camera::Follow.resolve(&v), Camera::Follow, "still playing");
         assert_eq!(downed("Bo", "Al"), "Al shot Bo: down for 10s");
-        assert_eq!(shot("Al", "Bo"), "Al shot Bo");
     }
 
     #[test]
