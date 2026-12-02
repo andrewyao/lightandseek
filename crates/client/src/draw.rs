@@ -671,6 +671,14 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground_material: Material::Concrete,
             fog: [40.0, 120.0],
         },
+        SceneKind::Royale => Environment {
+            // A bright island morning with a sea breeze clearing the haze.
+            sky: [0.62, 0.8, 0.96],
+            ground: [0.36, 0.5, 0.24],
+            sun: Vec3::new(0.5, 0.9, 0.2),
+            ground_material: Material::Grass,
+            fog: [45.0, 170.0],
+        },
     }
 }
 
@@ -876,7 +884,7 @@ pub fn scene(
     for p in &world.props {
         scenery::prop(world.kind, p, &mut instances);
     }
-    scenery::river(&world.water, &mut instances);
+    scenery::river(world.kind, &world.water, &mut instances);
     let mut wedges = Vec::new();
     for d in &world.pads {
         let at = Vec3::new(d.center.x, d.y, d.center.y);

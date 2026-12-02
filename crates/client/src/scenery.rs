@@ -129,6 +129,8 @@ pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>) {
         (game::Shape::Box, M::Fabric, SceneKind::River) if base > 1.0 => {
             thatch(c, size, color, out)
         }
+        (game::Shape::Box, M::Tile, SceneKind::Royale) if base > 1.0 => roof(c, size, color, out),
+        (game::Shape::Cylinder, M::Grass, SceneKind::Royale) => bale(c, size, color, out),
         (game::Shape::Cylinder, M::Stone, _) if size.x > PEAK_WIDE => peak(c, size, color, d, out),
         (game::Shape::Cylinder, M::Stone, _) => boulder(c, size, color, d, out),
         (game::Shape::Box, M::Stone, SceneKind::Carnival) => holds(c, size, color, d, out),
@@ -417,7 +419,7 @@ fn pool(
                 ));
             }
         }
-        SceneKind::Park | SceneKind::Forest | SceneKind::River => {
+        SceneKind::Park | SceneKind::Forest | SceneKind::River | SceneKind::Royale => {
             out.push(shape(
                 Shape::Cylinder,
                 Vec3::new(c.x, 0.008, c.z),
@@ -782,9 +784,58 @@ fn crate_box(c: Vec3, size: Vec3, color: [f32; 3], out: &mut Vec<Instance>) {
 
 const ARENA_GLOW: [f32; 3] = [1.0, 0.55, 0.2];
 
-/// Open water at ground level: each circle a muddy bank under a water
-/// surface, rippling in the shader.
-pub fn river(water: &[game::Footprint], out: &mut Vec<Instance>) {
+/// A pitched roof over a house: tiles rising to a ridge along its long
+/// side, a darker eave below.
+fn roof(c: Vec3, size: Vec3, color: [f32; 3], out: &mut Vec<Instance>) {
+    let along_x = size.x > size.z;
+    let yaw = if along_x {
+        std::f32::consts::FRAC_PI_2
+    } else {
+        0.0
+    };
+    let (across, length) = if along_x {
+        (size.z, size.x)
+    } else {
+        (size.x, size.z)
+    };
+    out.push(shape(
+        Shape::Prism,
+        c,
+        Vec3::new(across, size.y, length),
+        yaw,
+        color,
+        Material::Tile,
+    ));
+    out.push(shape(
+        Shape::Box,
+        Vec3::new(c.x, c.y - size.y / 2.0 + 0.04, c.z),
+        Vec3::new(size.x, 0.08, size.z),
+        0.0,
+        scale(color, 0.7),
+        Material::Wood,
+    ));
+}
+
+/// A round hay bale standing on end, its rolled face on top.
+fn bale(c: Vec3, size: Vec3, color: [f32; 3], out: &mut Vec<Instance>) {
+    out.push(shape(Shape::Cylinder, c, size, 0.0, color, Material::Grass));
+    out.push(shape(
+        Shape::Torus,
+        Vec3::new(c.x, c.y + size.y / 2.0, c.z),
+        Vec3::new(size.x * 0.7, 0.12, size.z * 0.7),
+        0.0,
+        scale(color, 0.82),
+        Material::Grass,
+    ));
+}
+
+/// Open water at ground level: each circle a bank under a water surface,
+/// rippling in the shader. The island's sea lies on sand.
+pub fn river(kind: SceneKind, water: &[game::Footprint], out: &mut Vec<Instance>) {
+    let (bank, surface) = match kind {
+        SceneKind::Royale => (SHORE_SAND, SEA),
+        _ => (MUD, RIVER),
+    };
     for w in water.iter().take(game::MAX_WATER) {
         let (center, half) = match *w {
             game::Footprint::Circle { center, radius } => (center, Vec2::new(radius, radius)),
@@ -802,7 +853,7 @@ pub fn river(water: &[game::Footprint], out: &mut Vec<Instance>) {
             Vec3::new(center.x, 0.006, center.y),
             Vec3::new(half.x * 2.0 + 1.2, 0.012, half.y * 2.0 + 1.2),
             0.0,
-            MUD,
+            bank,
             Material::Stone,
         ));
         out.push(shape(
@@ -810,13 +861,15 @@ pub fn river(water: &[game::Footprint], out: &mut Vec<Instance>) {
             Vec3::new(center.x, 0.03, center.y),
             Vec3::new(half.x * 2.0, 0.02, half.y * 2.0),
             0.0,
-            RIVER,
+            surface,
             Material::Water,
         ));
     }
 }
 
 const RIVER: [f32; 3] = [0.3, 0.38, 0.26];
+const SEA: [f32; 3] = [0.2, 0.5, 0.62];
+const SHORE_SAND: [f32; 3] = [0.8, 0.74, 0.56];
 
 /// A fallen trunk along the long side of `size`, its cut ends paler,
 /// moss along its back.

@@ -12,6 +12,7 @@ mod kitchen;
 pub(crate) mod nav;
 mod park;
 mod river;
+mod royale;
 
 use serde::{Deserialize, Serialize};
 
@@ -159,10 +160,11 @@ pub enum Dish {
     Banana,
     Mango,
     EnergyBar,
+    Bread,
 }
 
 impl Dish {
-    pub const ALL: [Dish; 17] = [
+    pub const ALL: [Dish; 18] = [
         Dish::Berries,
         Dish::Apple,
         Dish::Mushroom,
@@ -180,6 +182,7 @@ impl Dish {
         Dish::Banana,
         Dish::Mango,
         Dish::EnergyBar,
+        Dish::Bread,
     ];
 
     /// What grows in a world of `kind`.
@@ -192,6 +195,7 @@ impl Dish {
             SceneKind::Forest => &[Dish::Berries, Dish::Mushroom, Dish::Nuts],
             SceneKind::River => &[Dish::Banana, Dish::Mango, Dish::Nuts],
             SceneKind::Arena => &[Dish::EnergyBar, Dish::Pretzel, Dish::Sandwich],
+            SceneKind::Royale => &[Dish::Apple, Dish::Bread, Dish::Cheese, Dish::Berries],
         }
     }
 }
@@ -388,10 +392,7 @@ impl World {
 
 /// How many spawns a world of `kind` has: room for its biggest room.
 pub fn spawns_for(kind: SceneKind) -> usize {
-    match kind {
-        SceneKind::River => BIG_SPAWNS,
-        _ => SPAWNS,
-    }
+    if kind.big() { BIG_SPAWNS } else { SPAWNS }
 }
 
 /// Spawns in a world big enough for `rules::MAX_BIG_BOTS` bots.
@@ -415,6 +416,7 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             SceneKind::Forest => forest::build(&mut b),
             SceneKind::River => river::build(&mut b),
             SceneKind::Arena => arena::build(&mut b),
+            SceneKind::Royale => royale::build(&mut b),
         }
         let (bounds, solids, props, pads, water) = (b.bounds, b.solids, b.props, b.pads, b.water);
         let mut world = World {

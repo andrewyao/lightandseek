@@ -261,6 +261,7 @@ impl Dish {
             Dish::Banana => (0.35, 1.5),
             Dish::Mango => (0.45, 2.0),
             Dish::EnergyBar => (0.5, 1.5),
+            Dish::Bread => (0.6, 3.0),
             Dish::Popcorn => (0.35, 1.5),
             Dish::CandyApple => (0.5, 2.5),
             Dish::CornDog => (0.7, 3.5),
@@ -501,18 +502,20 @@ pub fn unseen(
 /// The most bots a lobby may seat on `scene`: a big world takes
 /// `MAX_BIG_BOTS`.
 pub fn max_bots(scene: Option<SceneKind>) -> u8 {
-    match scene {
-        Some(SceneKind::River) => MAX_BIG_BOTS,
-        _ => MAX_BOTS,
+    if scene.is_some_and(SceneKind::big) {
+        MAX_BIG_BOTS
+    } else {
+        MAX_BOTS
     }
 }
 
 /// How many seekers a classic round of `players` on `kind` starts with:
 /// one, or on a big world one for every `PLAYERS_PER_SEEKER`.
 pub fn seekers(kind: SceneKind, players: usize) -> usize {
-    match kind {
-        SceneKind::River => (players / PLAYERS_PER_SEEKER).max(1),
-        _ => 1,
+    if kind.big() {
+        (players / PLAYERS_PER_SEEKER).max(1)
+    } else {
+        1
     }
 }
 

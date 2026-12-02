@@ -141,6 +141,7 @@ pub fn dish_name(dish: Dish) -> &'static str {
         Dish::Banana => "banana",
         Dish::Mango => "mango",
         Dish::EnergyBar => "energy bar",
+        Dish::Bread => "bread",
     }
 }
 
@@ -859,6 +860,8 @@ mod tests {
             MAX_BOTS
         );
         assert_eq!(with_scene(c(1, 5), Some(SceneKind::River)).bots, 5);
+        let island = with_scene(river(MAX_BIG_BOTS), Some(SceneKind::Royale));
+        assert_eq!(island.bots, MAX_BIG_BOTS, "the island seats as many");
         assert_eq!(stepped(c(2, 0), Count::Bots, false), None);
     }
 

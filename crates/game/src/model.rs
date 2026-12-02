@@ -248,10 +248,13 @@ pub enum SceneKind {
     /// A walled deathmatch arena: walkways over alcoves, bastions, and an
     /// atrium round a spire.
     Arena,
+    /// An island ringed by sea: villages, farms, woods, and a lookout.
+    /// Big, like the river.
+    Royale,
 }
 
 impl SceneKind {
-    pub const ALL: [SceneKind; 7] = [
+    pub const ALL: [SceneKind; 8] = [
         SceneKind::Park,
         SceneKind::City,
         SceneKind::Kitchen,
@@ -259,7 +262,13 @@ impl SceneKind {
         SceneKind::Forest,
         SceneKind::River,
         SceneKind::Arena,
+        SceneKind::Royale,
     ];
+
+    /// A big world: more spawns, more bots, and more seekers.
+    pub fn big(self) -> bool {
+        matches!(self, SceneKind::River | SceneKind::Royale)
+    }
 }
 
 /// What the host sets in the lobby. `seed`, `hide_secs`, and `seek_secs` are

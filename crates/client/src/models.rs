@@ -830,6 +830,28 @@ pub fn dish(d: Dish) -> Vec<Instance> {
             ));
             parts
         }
+        Dish::Bread => {
+            // A round country loaf, its top scored in a cross.
+            let mut parts = vec![
+                at(Sphere, [0.0, 0.1, 0.0], [0.42, 0.24, 0.42], CRUST),
+                at(
+                    Cylinder,
+                    [0.0, 0.03, 0.0],
+                    [0.4, 0.06, 0.4],
+                    [0.6, 0.38, 0.17],
+                ),
+            ];
+            for yaw in [0.3, 0.3 + FRAC_PI_2] {
+                parts.push(spun(
+                    Box,
+                    [0.0, 0.215, 0.0],
+                    [0.26, 0.02, 0.035],
+                    yaw,
+                    BREAD,
+                ));
+            }
+            parts
+        }
         Dish::EnergyBar => {
             // A foil-wrapped bar with crimped ends, a stripe across its
             // middle.

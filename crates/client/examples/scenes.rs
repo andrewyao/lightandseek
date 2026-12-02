@@ -65,12 +65,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         wide.yaw = 0.7;
         wide.pitch = 0.32;
         wide.distance = 46.0 * reach.sqrt();
-        for (name, view) in [
-            ("top", top.view(off.aspect())),
-            ("wide", wide.view(off.aspect())),
+        // Seen from that far off, the fog starts where the ground does.
+        let mut aloft = scene.clone();
+        aloft.env.fog = aloft.env.fog.map(|f| f + top.distance);
+        for (name, view, scene) in [
+            ("top", top.view(off.aspect()), &aloft),
+            ("wide", wide.view(off.aspect()), &scene),
             (
                 "follow",
                 draw::clipped(&world, draw::follow(seeker, seeker.yaw), off.aspect()),
+                &scene,
             ),
         ] {
             let path = dir.join(format!("scene-{kind:?}-{name}.png").to_lowercase());
@@ -482,6 +486,41 @@ fn scenery(off: &mut Offscreen, kind: SceneKind) -> Vec<u8> {
                 [120, 128, 92],
                 M::Metal,
             );
+        }
+        SceneKind::Royale => {
+            // A cottage under a tiled roof, a hay bale, and the sea.
+            for (center, size) in [
+                ([4.0, 1.3, -8.0], [6.0, 2.6, 0.3]),
+                ([4.0, 1.3, -3.15], [6.0, 2.6, 0.3]),
+                ([1.15, 1.3, -5.6], [0.3, 2.6, 4.6]),
+            ] {
+                add(S::Box, center, size, [226, 218, 196], M::Plaster);
+            }
+            add(
+                S::Box,
+                [4.0, 2.7, -5.6],
+                [6.0, 0.2, 5.1],
+                [120, 96, 70],
+                M::Wood,
+            );
+            add(
+                S::Box,
+                [4.0, 3.5, -5.6],
+                [6.5, 1.4, 5.6],
+                [170, 74, 54],
+                M::Tile,
+            );
+            add(
+                S::Cylinder,
+                [-3.0, 0.8, -3.0],
+                [1.8, 1.6, 1.8],
+                [214, 180, 96],
+                M::Grass,
+            );
+            world.water.push(game::Footprint::Aabb(game::Aabb2 {
+                min: game::Vec2::new(-12.0, 3.0),
+                max: game::Vec2::new(12.0, 12.0),
+            }));
         }
     }
     world.pads.push(game::Pad {
