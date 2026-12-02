@@ -9,7 +9,7 @@ use std::fmt::Write;
 
 use game::geom::{facing, right};
 use game::rules::rivals;
-use game::{Aabb2, Footprint, Phase, Role, SceneKind, Status, Vec2, ViewState};
+use game::{Aabb2, AvatarView, Footprint, Mode, Phase, Role, SceneKind, Status, Vec2, ViewState};
 use serde::Serialize;
 
 /// How far the map reaches on `kind`, in metres: on a small map, close
@@ -90,13 +90,25 @@ fn bearing(p: [f32; 2]) -> f32 {
     p[0].atan2(-p[1]).to_degrees().rem_euclid(360.0).round() % 360.0
 }
 
+/// Out of the round: caught, or dead.
+pub fn out(status: Status) -> bool {
+    matches!(status, Status::Caught | Status::Died(_))
+}
+
+/// Whether `o` can hurt `me` now: a rival on its feet that hunts. A hider
+/// is never a threat outside the combat modes, and a seeker may not learn
+/// where the hiders are.
+pub fn threatens(mode: Mode, me: &AvatarView, o: &AvatarView) -> bool {
+    rivals(mode, (me.id, me.role), (o.id, o.role))
+        && (mode.combat() || o.role == Role::Seeker)
+        && matches!(o.status, Status::Active | Status::Turning { .. })
+}
+
 /// The minimap for your avatar seen along the camera's `yaw`. None while
 /// spectating, once you are out, before a round, or while a seeker waits
 /// blind.
 pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
-    let me = view
-        .me
-        .filter(|m| !matches!(m.status, Status::Caught | Status::Died(_)))?;
+    let me = view.me.filter(|m| !out(m.status))?;
     let world = view.world?;
     if view.blind() || !matches!(view.phase, Phase::Hiding { .. } | Phase::Seeking { .. }) {
         return None;
@@ -117,14 +129,15 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
             if dist > reach {
                 return None;
             }
-            let rival = rivals(mode, (me.id, me.role), (o.id, o.role));
-            let kind = match o.status {
-                // A seeker may not learn where the hiders are.
-                _ if rival && !mode.combat() && o.role != Role::Seeker => return None,
-                Status::Active | Status::Turning { .. } if rival => BlipKind::Threat,
-                Status::Caught | Status::Died(_) => return None,
-                _ if rival || mode.free_for_all() => return None,
-                _ => BlipKind::Ally,
+            let kind = if threatens(mode, &me, o) {
+                BlipKind::Threat
+            } else if out(o.status)
+                || mode.free_for_all()
+                || rivals(mode, (me.id, me.role), (o.id, o.role))
+            {
+                return None;
+            } else {
+                BlipKind::Ally
             };
             let [x, y] = local(o.body.pos);
             Some(Blip {

@@ -247,8 +247,7 @@ impl Play {
         for cue in self.ears.hear(&view, now) {
             self.audio.play(cue);
         }
-        let at = sound::listener(&view, self.camera.resolve(&view));
-        self.audio.music(Some(Mood::of(&view, at)));
+        self.audio.music(Some(Mood::of(&view)));
     }
 
     /// Sends every input tick that is due: one per 50 ms, zero moves too.

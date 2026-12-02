@@ -2,9 +2,9 @@
 //! notes drawn deterministically from the bar's index, each note a few
 //! `sound::Tone`s for the shell to play.
 
-use game::rules::rivals;
-use game::{Phase, Vec2, ViewState};
+use game::{Phase, ViewState};
 
+use crate::minimap::{out, threatens};
 use crate::sound::{Tone, Wave};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -22,18 +22,18 @@ pub const TENSE_SECS: f32 = 20.0;
 pub const RIVAL_NEAR: f32 = 10.0;
 
 impl Mood {
-    /// The mood for `view`, heard at `at` (your avatar or the one watched).
-    pub fn of(view: &ViewState<'_>, at: Option<Vec2>) -> Mood {
+    /// The mood for `view`.
+    pub fn of(view: &ViewState<'_>) -> Mood {
         match view.phase {
             Phase::Lobby => Mood::Lobby,
             Phase::Results { .. } => Mood::Results,
             Phase::Hiding { .. } => Mood::Hiding,
             Phase::Seeking { .. } => {
-                let rival_near = view.me.zip(at).is_some_and(|(me, at)| {
+                // Only while you play: a spectator's `at` is the one watched.
+                let rival_near = view.me.filter(|m| !out(m.status)).is_some_and(|me| {
                     view.others.iter().any(|o| {
-                        o.status.in_play()
-                            && rivals(view.config.mode, (me.id, me.role), (o.id, o.role))
-                            && o.body.pos.distance(at) < RIVAL_NEAR
+                        threatens(view.config.mode, &me, o)
+                            && o.body.pos.distance(me.body.pos) < RIVAL_NEAR
                     })
                 });
                 if view.seconds_left <= TENSE_SECS || view.danger || rival_near {
@@ -357,8 +357,7 @@ mod tests {
     fn the_mood_follows_the_phase_the_clock_the_zone_and_rivals() {
         let me = avatar(1, Role::Hider, 0.0);
         let far = vec![avatar(2, Role::Seeker, 30.0)];
-        let at = Some(me.body.pos);
-        let mood = |v: &ViewState<'_>| Mood::of(v, at);
+        let mood = |v: &ViewState<'_>| Mood::of(v);
         assert_eq!(mood(&view(Phase::Lobby, None, Vec::new())), Mood::Lobby);
         let hiding = Phase::Hiding { until: Tick(9) };
         assert_eq!(mood(&view(hiding, Some(me), far.clone())), Mood::Hiding);
@@ -384,6 +383,39 @@ mod tests {
             champion: Some(PlayerId(1)),
         };
         assert_eq!(mood(&view(results, Some(me), Vec::new())), Mood::Results);
+    }
+
+    #[test]
+    fn only_a_live_threat_near_you_turns_it_tense() {
+        let seek = |me, others| {
+            let mut v = view(SEEK, Some(me), others);
+            v.config.mode = game::Mode::Zombie;
+            v
+        };
+        let mut out = avatar(1, Role::Hider, 0.0);
+        out.status = Status::Caught;
+        let watched = avatar(2, Role::Seeker, 0.0);
+        assert_eq!(
+            Mood::of(&seek(out, vec![watched])),
+            Mood::Seeking,
+            "watching the seeker after you are caught"
+        );
+
+        let me = avatar(1, Role::Hider, 0.0);
+        let mut turning = avatar(2, Role::Seeker, 4.0);
+        turning.status = Status::Turning { until: Tick(9) };
+        assert_eq!(
+            Mood::of(&seek(me, vec![turning])),
+            Mood::Tense,
+            "a zombie rising"
+        );
+        let mut down = avatar(2, Role::Seeker, 4.0);
+        down.status = Status::Down { until: Tick(9) };
+        assert_eq!(
+            Mood::of(&seek(me, vec![down])),
+            Mood::Seeking,
+            "a rival who cannot act"
+        );
     }
 
     #[test]
