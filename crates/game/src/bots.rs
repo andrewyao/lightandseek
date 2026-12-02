@@ -1,9 +1,9 @@
 //! Bot brains. Each tick a brain looks at the room and returns an `Input`,
 //! which goes through the same `physics::step` as a human's.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use crate::geom::{Vec2, facing, yaw_toward};
+use crate::geom::{Vec2, facing, right, yaw_toward};
 use crate::model::Body;
 use crate::model::{AvatarState, Costume, Difficulty, Input, Mode, Phase, PlayerId, Role, Status, Tick};
 use crate::physics::{GRAVITY, JUMP_APEX, RADIUS, STEP_UP};
@@ -86,6 +86,12 @@ struct Skill {
     memory: u32,
     /// The share of a rival's run ahead that a bot leads it by.
     lead: f32,
+    /// A searching seeker prefers stale regions, covered cells, and ground
+    /// no other seeker is on.
+    thorough: bool,
+    /// How far, in radians, a searching seeker glances either side of
+    /// where it walks.
+    scan: f32,
 }
 
 impl Skill {
@@ -98,6 +104,8 @@ impl Skill {
             aim_jitter: 0.0,
             memory: 0,
             lead: 0.0,
+            thorough: false,
+            scan: 0.0,
         };
         match level {
             Difficulty::Easy => Skill {
@@ -112,6 +120,8 @@ impl Skill {
             Difficulty::Hard => Skill {
                 memory: 4 * TICK_HZ,
                 lead: 0.7,
+                thorough: true,
+                scan: 0.6,
                 ..medium
             },
             Difficulty::Extreme => Skill {
@@ -119,6 +129,8 @@ impl Skill {
                 flee_dist: 10.0,
                 memory: 8 * TICK_HZ,
                 lead: 1.0,
+                thorough: true,
+                scan: 0.8,
                 ..medium
             },
         }
@@ -182,7 +194,8 @@ struct Hunt {
 enum Mind {
     /// Explores, remembering which regions it has stood in.
     Seeker {
-        visited: BTreeSet<usize>,
+        /// The tick it last stood in each region.
+        visited: BTreeMap<usize, Tick>,
         chasing: Option<PlayerId>,
         boarding: Option<Board>,
         /// Off to eat between chases.
@@ -192,7 +205,7 @@ enum Mind {
     Hider(Hide),
     /// In a combat mode: arms itself, then hunts its nearest rival.
     Fighter {
-        visited: BTreeSet<usize>,
+        visited: BTreeMap<usize, Tick>,
         errand: Option<Duty>,
     },
 }
@@ -253,11 +266,11 @@ impl Brain {
             skill: Skill::of(level),
             mind: match role {
                 _ if mode.combat() => Mind::Fighter {
-                    visited: BTreeSet::new(),
+                    visited: BTreeMap::new(),
                     errand: None,
                 },
                 Role::Seeker => Mind::Seeker {
-                    visited: BTreeSet::new(),
+                    visited: BTreeMap::new(),
                     chasing: None,
                     boarding: None,
                     snack: None,
@@ -336,7 +349,7 @@ impl Brain {
                     return still(me.body.yaw);
                 };
                 if let Some(r) = region(s.world, me.body.pos) {
-                    visited.insert(r);
+                    visited.insert(r, s.now);
                 }
                 if let Some(b) = *boarding {
                     if me.body.vy != 0.0 {
@@ -472,14 +485,14 @@ impl Brain {
                         *snack = hungry;
                     }
                     if self.path.is_empty() {
-                        self.path = explore(s, visited, rng).unwrap_or_default();
+                        self.path = explore(s, visited, skill.thorough, rng).unwrap_or_default();
                     }
                 }
             }
             Mind::Fighter { visited, errand } => {
                 let pos = me.body.pos;
                 if let Some(r) = region(s.world, pos) {
-                    visited.insert(r);
+                    visited.insert(r, s.now);
                 }
                 let water = s.vitals.map_or(1.0, |v| v.water);
                 let outside = !s.zone.contains(me.body);
@@ -554,7 +567,7 @@ impl Brain {
                     *errand = wanted;
                 }
                 if self.path.is_empty() && errand.is_none() {
-                    self.path = explore(s, visited, rng).unwrap_or_default();
+                    self.path = explore(s, visited, false, rng).unwrap_or_default();
                 }
             }
             Mind::Hider(hide) => {
@@ -630,7 +643,15 @@ impl Brain {
                 ..still(me.body.yaw)
             };
         }
-        self.follow(me.body.pos, me.body.yaw)
+        let walk = self.follow(me.body.pos, me.body.yaw);
+        match self.mind {
+            Mind::Seeker {
+                chasing: None,
+                boarding: None,
+                ..
+            } if skill.scan > 0.0 => glance(walk, s.now, skill.scan),
+            _ => walk,
+        }
     }
 
     fn follow(&mut self, pos: Vec2, yaw: f32) -> Input {
@@ -700,6 +721,25 @@ fn aim(s: &Senses, yaw: f32) -> Option<f32> {
             .map(|a| (yaw_toward(a.body.pos - me.body.pos), a))
             .find(|(yaw, a)| hits(*yaw, a))
             .map(|(yaw, _)| yaw),
+    }
+}
+
+/// Ticks for one look left and right.
+const SCAN_TICKS: u32 = 2 * TICK_HZ;
+
+/// `walk` looking up to `scan` radians either side of the way it goes, the
+/// look swinging with `now`, and still going the same way.
+fn glance(walk: Input, now: Tick, scan: f32) -> Input {
+    if walk.mv == Vec2::ZERO {
+        return walk;
+    }
+    let phase = (now.0 % SCAN_TICKS) as f32 / SCAN_TICKS as f32;
+    let yaw = walk.yaw + scan * (phase * std::f32::consts::TAU).sin();
+    let way = facing(walk.yaw) * walk.mv.x + right(walk.yaw) * walk.mv.y;
+    Input {
+        yaw,
+        mv: Vec2::new(way.dot(facing(yaw)), way.dot(right(yaw))),
+        ..walk
     }
 }
 
@@ -876,19 +916,42 @@ fn sweep(s: &Senses, near: Vec2, rng: &mut Rng) -> Option<Vec<Vec2>> {
     s.nav.path(me, best?.1)
 }
 
-/// A path to a reachable cell, preferring regions not yet visited.
-fn explore(s: &Senses, visited: &BTreeSet<usize>, rng: &mut Rng) -> Option<Vec<Vec2>> {
+/// Seconds away after which a region counts as unsearched.
+const STALE_SECS: u32 = 30;
+
+/// A path to a reachable cell, preferring regions not yet visited. A
+/// `thorough` searcher weighs more cells and prefers the regions it has
+/// been away from longest, covered cells where hiders tuck in, and ground
+/// no other seeker is on.
+fn explore(
+    s: &Senses,
+    visited: &BTreeMap<usize, Tick>,
+    thorough: bool,
+    rng: &mut Rng,
+) -> Option<Vec<Vec2>> {
+    let me = s.me;
     let mut best: Option<(f32, usize)> = None;
-    for _ in 0..12 {
+    for _ in 0..if thorough { 24 } else { 12 } {
         let c = s.nav.random_reachable(rng)?;
         let at = s.nav.center(c);
-        let fresh = region(s.world, at).is_some_and(|r| !visited.contains(&r));
-        let score = if fresh { 100.0 } else { 0.0 } - at.distance(s.me.body.pos) * 0.5;
+        let last = region(s.world, at).and_then(|r| visited.get(&r));
+        let near = at.distance(me.body.pos) * 0.5;
+        let score = if thorough {
+            let away = last.map_or(STALE_SECS, |t| t.until(s.now) / TICK_HZ);
+            let crowded = s.avatars.iter().any(|a| {
+                a.id != me.id && a.role == me.role && a.body.pos.distance(at) < 2.0 * REGION
+            });
+            away.min(STALE_SECS) as f32 * 3.0 + s.nav.cover(c, 2) as f32 * 4.0
+                - near
+                - if crowded { 60.0 } else { 0.0 }
+        } else {
+            (if last.is_none() { 100.0 } else { 0.0 }) - near
+        };
         if best.is_none_or(|(b, _)| score > b) {
             best = Some((score, c));
         }
     }
-    s.nav.path(s.me.body.pos, best?.1)
+    s.nav.path(me.body.pos, best?.1)
 }
 
 /// What a hider should fetch now, if anything. An errand under way lasts
@@ -1196,6 +1259,73 @@ mod tests {
             panic!("a crossing hider got away");
         };
         assert!(hard < medium, "hard caught at {hard}, medium at {medium}");
+    }
+
+    #[test]
+    fn a_hard_seeker_bot_glances_aside_and_spots_a_hider_off_its_path() {
+        let world = World::open(SceneKind::Park);
+        let nav = NavGrid::new(&world);
+        // Ahead, but just outside a medium seeker's view of a walk due north,
+        // and only further out as it walks.
+        let hider = avatar(2, Role::Hider, Vec2::new(9.0, 11.0));
+        let spots = |level| {
+            let mut brain = Brain::new(Role::Seeker, Mode::Classic, level);
+            brain.path = vec![Vec2::new(0.0, 15.0)];
+            let mut seeker = avatar(1, Role::Seeker, Vec2::ZERO);
+            let mut rng = Rng::new(1);
+            let mut heading = Vec2::ZERO;
+            for t in 0..30 {
+                let avatars = [seeker, hider];
+                let input = brain
+                    .think(&senses(seeker, &avatars, &world, &nav, t), &mut rng)
+                    .clamped();
+                if matches!(brain.mind, Mind::Seeker { chasing: Some(_), .. }) {
+                    return true;
+                }
+                let before = seeker.body.pos;
+                seeker.body = physics::step(
+                    seeker.body,
+                    &input,
+                    physics::Stride::walk(SEEKER_SPEED),
+                    &world,
+                );
+                heading = heading + (seeker.body.pos - before);
+            }
+            // Searching or not, it kept to its path.
+            assert!(heading.x.abs() < 0.05 * heading.y, "{level:?} went {heading:?}");
+            false
+        };
+        assert!(!spots(Difficulty::Medium), "medium looks only ahead");
+        assert!(spots(Difficulty::Hard), "hard looks around");
+    }
+
+    #[test]
+    fn a_thorough_seeker_bot_searches_covered_ground_first() {
+        let mut world = World::open(SceneKind::Park);
+        // A cluttered corner, and open grass everywhere else.
+        for (x, y) in [(13.0, 13.0), (16.0, 12.0), (12.0, 16.5), (16.5, 16.5)] {
+            let post = crate::geom::Aabb2::centered(Vec2::new(x, y), Vec2::new(0.8, 0.8));
+            world.solids.push(crate::world::Solid::ground(
+                crate::geom::Footprint::Aabb(post),
+                2.0,
+            ));
+        }
+        let nav = NavGrid::new(&world);
+        let seeker = avatar(1, Role::Seeker, Vec2::new(-10.0, -10.0));
+        let avatars = [seeker];
+        let s = senses(seeker, &avatars, &world, &nav, 0);
+        let covered = |thorough| {
+            (0..20)
+                .filter(|&seed| {
+                    let path = explore(&s, &BTreeMap::new(), thorough, &mut Rng::new(seed));
+                    let end = path.and_then(|p| p.last().copied()).expect("a path");
+                    nav.cell(end).is_some_and(|c| nav.cover(c, 2) > 0)
+                })
+                .count()
+        };
+        let (plain, thorough) = (covered(false), covered(true));
+        assert!(thorough >= 15, "thorough ended in cover {thorough} of 20");
+        assert!(plain <= 5, "plain ended in cover {plain} of 20");
     }
 
     #[test]
