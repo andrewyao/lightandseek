@@ -6,7 +6,7 @@ use game::rules::{
 };
 use game::{
     Arms, AvatarView, Beast, Cause, Control, Costume, Dish, Link, LobbyConfig, Member, Mode, Phase,
-    PlayerId, Potion, Refusal, Role, SceneKind, Status, ViewState, Weapon,
+    PlayerId, Potion, Refusal, Role, Status, ViewState, Weapon,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -392,11 +392,11 @@ pub enum Count {
     Bots,
 }
 
-/// `config` set to `scene`, with no more bots than that scene seats.
-pub fn with_scene(config: LobbyConfig, scene: Option<SceneKind>) -> LobbyConfig {
+/// `config` with no more bots than the scene its rounds are on seats.
+/// Applied after changing the scene or the mode.
+pub fn fitted(config: LobbyConfig) -> LobbyConfig {
     LobbyConfig {
-        scene,
-        bots: config.bots.min(max_bots(scene)),
+        bots: config.bots.min(max_bots(config.map())),
         ..config
     }
 }
@@ -407,7 +407,7 @@ pub fn with_scene(config: LobbyConfig, scene: Option<SceneKind>) -> LobbyConfig 
 pub fn stepped(config: LobbyConfig, count: Count, up: bool) -> Option<LobbyConfig> {
     let (value, max) = match count {
         Count::Humans => (config.humans, MAX_HUMANS),
-        Count::Bots => (config.bots, max_bots(config.scene)),
+        Count::Bots => (config.bots, max_bots(config.map())),
     };
     let value = if up {
         value.checked_add(1).filter(|v| *v <= max)?
@@ -500,7 +500,7 @@ pub fn roster_line(m: &Member, you: PlayerId, host: Option<PlayerId>) -> String 
 #[cfg(test)]
 mod tests {
     use game::rules::{MAX_BIG_BOTS, MAX_BOTS};
-    use game::{AvatarView, Body, Seat, Tick, Vec2};
+    use game::{AvatarView, Body, SceneKind, Seat, Tick, Vec2};
 
     use super::*;
 
@@ -857,12 +857,42 @@ mod tests {
         );
         assert_eq!(stepped(river(MAX_BIG_BOTS), Count::Bots, true), None);
         assert_eq!(
-            with_scene(river(MAX_BIG_BOTS), Some(SceneKind::Park)).bots,
+            fitted(LobbyConfig {
+                scene: Some(SceneKind::Park),
+                ..river(MAX_BIG_BOTS)
+            })
+            .bots,
             MAX_BOTS
         );
-        assert_eq!(with_scene(c(1, 5), Some(SceneKind::River)).bots, 5);
-        let island = with_scene(river(MAX_BIG_BOTS), Some(SceneKind::Royale));
+        assert_eq!(fitted(river(5)).bots, 5);
+        let island = fitted(LobbyConfig {
+            scene: Some(SceneKind::Royale),
+            ..river(MAX_BIG_BOTS)
+        });
         assert_eq!(island.bots, MAX_BIG_BOTS, "the island seats as many");
+        let royale = |scene, bots| LobbyConfig {
+            scene,
+            mode: Mode::Royale,
+            ..c(1, bots)
+        };
+        assert_eq!(
+            stepped(royale(None, MAX_BOTS), Count::Bots, true),
+            Some(royale(None, MAX_BOTS + 1)),
+            "a royale on no chosen scene plays the island"
+        );
+        assert_eq!(
+            fitted(LobbyConfig {
+                mode: Mode::Classic,
+                ..royale(None, MAX_BIG_BOTS)
+            })
+            .bots,
+            MAX_BOTS,
+            "leaving the royale for a random scene seats fewer"
+        );
+        assert_eq!(
+            fitted(royale(Some(SceneKind::Park), MAX_BIG_BOTS)).bots,
+            MAX_BOTS
+        );
         assert_eq!(stepped(c(2, 0), Count::Bots, false), None);
     }
 

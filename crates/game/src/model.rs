@@ -123,6 +123,17 @@ impl Mode {
     pub fn free_for_all(self) -> bool {
         matches!(self, Mode::Arena | Mode::Royale)
     }
+
+    /// The scene built for this mode, which a round with no scene chosen
+    /// plays on.
+    pub fn home_scene(self) -> Option<SceneKind> {
+        match self {
+            Mode::Arena => Some(SceneKind::Arena),
+            Mode::Royale => Some(SceneKind::Royale),
+            Mode::Warfront => Some(SceneKind::Warfront),
+            Mode::Classic | Mode::Freeze | Mode::Zombie => None,
+        }
+    }
 }
 
 /// What killed a hider who was not caught.
@@ -281,7 +292,8 @@ impl SceneKind {
 pub struct LobbyConfig {
     pub humans: u8,
     pub bots: u8,
-    /// `None` picks a random scene each round.
+    /// `None` plays the mode's home scene, if it has one, else a random
+    /// scene each round.
     pub scene: Option<SceneKind>,
     /// Overrides the room's seed at `Start`, so the rounds that follow are
     /// reproducible.
@@ -292,6 +304,14 @@ pub struct LobbyConfig {
     /// Who the round's numbers favour, -100 (hiders) to 100 (seekers) in
     /// steps of 5. `rules::Tuning::new` turns it into speeds and reach.
     pub balance: i8,
+}
+
+impl LobbyConfig {
+    /// The scene rounds are on: the one chosen, else the mode's home
+    /// scene. `None` draws one at random each round.
+    pub fn map(&self) -> Option<SceneKind> {
+        self.scene.or(self.mode.home_scene())
+    }
 }
 
 impl Default for LobbyConfig {

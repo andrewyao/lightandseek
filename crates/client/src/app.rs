@@ -368,6 +368,15 @@ fn scene_name(scene: Option<SceneKind>) -> &'static str {
     }
 }
 
+/// A scene button's label. With no scene chosen, a mode with a home scene
+/// plays there, and the button says so.
+fn scene_label(scene: Option<SceneKind>, mode: Mode) -> String {
+    match (scene, mode.home_scene()) {
+        (None, Some(home)) => format!("Auto: {}", scene_name(Some(home))),
+        _ => scene_name(scene).to_string(),
+    }
+}
+
 const SCENES: [Option<SceneKind>; 10] = [
     None,
     Some(SceneKind::Park),
@@ -439,10 +448,10 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                                     class:on=move || config.get().scene == s
                                     data-testid=format!("scene-{}", scene_name(s).to_lowercase())
                                     on:click=move |_| {
-                                        send.run(ui::with_scene(config.get(), s))
+                                        send.run(ui::fitted(LobbyConfig { scene: s, ..config.get() }))
                                     }
                                 >
-                                    {scene_name(s)}
+                                    {move || scene_label(s, config.get().mode)}
                                 </button>
                             }
                         })
@@ -459,7 +468,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                                     data-testid=format!("mode-{}", ui::mode_name(m).to_lowercase())
                                     title=ui::mode_note(m)
                                     on:click=move |_| {
-                                        send.run(LobbyConfig { mode: m, ..config.get() })
+                                        send.run(ui::fitted(LobbyConfig { mode: m, ..config.get() }))
                                     }
                                 >
                                     {ui::mode_name(m)}

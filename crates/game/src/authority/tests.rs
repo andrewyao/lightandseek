@@ -286,7 +286,7 @@ fn headless_round(seed: u64, scene: SceneKind) -> (Net, Role) {
 #[test]
 fn one_human_and_three_bots_finish_a_round_with_a_winner() {
     let mut seeker_wins = 0;
-    for (seed, scene) in (0..6).zip(SceneKind::ALL.into_iter().cycle()) {
+    for (seed, scene) in (0..).zip(SceneKind::ALL) {
         let (mut net, winner) = headless_round(seed, scene);
         let msgs = net.take(1);
         assert_eq!(round_ends(&msgs), [winner], "seed {seed}: one RoundEnd");
@@ -2172,14 +2172,20 @@ fn combat_bots_arm_themselves_and_fight_to_a_result_in_every_combat_mode() {
         (Mode::Arena, SceneKind::City),
         (Mode::Royale, SceneKind::Forest),
         (Mode::Warfront, SceneKind::Park),
+        (Mode::Arena, SceneKind::Arena),
+        (Mode::Royale, SceneKind::Royale),
+        (Mode::Warfront, SceneKind::Warfront),
     ] {
         let (mut net, seen) = combat_round(mode, scene, 3, 7);
         let struck = hits(&seen);
         assert!(
             seen.iter().any(|m| matches!(m, ServerMsg::Shot { .. })),
-            "{mode:?}: bots fire"
+            "{mode:?} on {scene:?}: bots fire"
         );
-        assert!(!struck.is_empty(), "{mode:?}: bots hit someone");
+        assert!(
+            !struck.is_empty(),
+            "{mode:?} on {scene:?}: bots hit someone"
+        );
         let roles: BTreeMap<PlayerId, Role> = round(&mut net)
             .avatars
             .values()
@@ -2204,6 +2210,56 @@ fn combat_bots_arm_themselves_and_fight_to_a_result_in_every_combat_mode() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn a_combat_mode_with_no_scene_chosen_plays_its_own_and_a_chosen_scene_wins() {
+    let kind = |scene: Option<SceneKind>, mode: Mode, seed: u64| {
+        let mut net = Net::new(seed);
+        net.join(1, None);
+        net.configure(
+            1,
+            LobbyConfig {
+                scene,
+                mode,
+                seed: Some(seed),
+                ..config(1, 3)
+            },
+        );
+        net.send(1, &ClientMsg::Start);
+        net.tick();
+        round(&mut net).world.kind
+    };
+    for seed in 0..4 {
+        for (mode, home) in [
+            (Mode::Arena, SceneKind::Arena),
+            (Mode::Royale, SceneKind::Royale),
+            (Mode::Warfront, SceneKind::Warfront),
+        ] {
+            assert_eq!(kind(None, mode, seed), home, "{mode:?} seed {seed}");
+            let chosen = Some(SceneKind::Kitchen);
+            assert_eq!(kind(chosen, mode, seed), SceneKind::Kitchen, "{mode:?}");
+        }
+    }
+    let drawn: BTreeSet<String> = (0..12)
+        .map(|seed| format!("{:?}", kind(None, Mode::Classic, seed)))
+        .collect();
+    assert!(drawn.len() > 3, "a classic round still draws at random");
+
+    let mut net = Net::new(1);
+    net.join(1, None);
+    let crowd = |mode| LobbyConfig {
+        scene: None,
+        mode,
+        ..config(1, rules::MAX_BIG_BOTS)
+    };
+    net.send(1, &ClientMsg::Configure(crowd(Mode::Classic)));
+    assert!(
+        !refusals(&net.take(1)).is_empty(),
+        "a random scene seats fewer"
+    );
+    net.send(1, &ClientMsg::Configure(crowd(Mode::Royale)));
+    assert_eq!(refusals(&net.take(1)), [], "the island seats a crowd");
 }
 
 #[test]

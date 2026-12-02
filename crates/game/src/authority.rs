@@ -582,7 +582,7 @@ impl Room {
         }
         let kind = self
             .config
-            .scene
+            .map()
             .unwrap_or_else(|| SceneKind::ALL[self.rng.below(SceneKind::ALL.len())]);
         let world = World::generate(kind, self.rng.next_u64());
         let nav = NavGrid::new(&world);
@@ -1493,7 +1493,7 @@ fn all_ripe(n: usize) -> u64 {
 
 fn valid(c: &LobbyConfig) -> bool {
     (1..=MAX_HUMANS).contains(&c.humans)
-        && c.bots <= rules::max_bots(c.scene)
+        && c.bots <= rules::max_bots(c.map())
         && c.hide_secs >= 1
         && c.seek_secs >= 1
         && valid_balance(c.balance)
