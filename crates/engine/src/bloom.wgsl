@@ -64,22 +64,22 @@ fn fs_down(in: Full) -> @location(0) vec4<f32> {
     return vec4<f32>(c, 1.0);
 }
 
-// A group of four taps averaged, weighted down by its brightness, so a
-// single blazing pixel can't flicker a whole blotch of bloom on and off.
-fn karis(p: vec3<f32>, q: vec3<f32>, r: vec3<f32>, s: vec3<f32>) -> vec4<f32> {
-    let avg = (p + q + r + s) * 0.25;
+// A block of the scene weighted down by its brightness, so a single
+// blazing pixel can't flicker a whole blotch of bloom on and off.
+fn karis(avg: vec3<f32>) -> vec4<f32> {
     let w = 1.0 / (1.0 + dot(avg, vec3<f32>(0.2126, 0.7152, 0.0722)));
     return vec4<f32>(avg * w, w);
 }
 
+// The first halving reads the full-size scene, the costliest pass, so it
+// takes four bilinear taps, each averaging a 2x2 block, where the rest take
+// thirteen. Each block is weighted by `karis`.
 @fragment
 fn fs_down_first(in: Full) -> @location(0) vec4<f32> {
-    let t = taps(in.uv);
-    let sum = karis(t.j, t.k, t.l, t.m) * 0.5
-        + karis(t.a, t.b, t.d, t.e) * 0.125
-        + karis(t.b, t.c, t.e, t.f) * 0.125
-        + karis(t.d, t.e, t.g, t.h) * 0.125
-        + karis(t.e, t.f, t.h, t.i) * 0.125;
+    let sum = karis(at(in.uv, -1.0, -1.0))
+        + karis(at(in.uv, 1.0, -1.0))
+        + karis(at(in.uv, -1.0, 1.0))
+        + karis(at(in.uv, 1.0, 1.0));
     return vec4<f32>(sum.rgb / sum.w, 1.0);
 }
 
