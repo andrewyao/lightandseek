@@ -21,8 +21,11 @@ const SCENE_WGSL: &str = concat!(include_str!("tone.wgsl"), include_str!("shader
 const FAN_SEGMENTS: u32 = 24;
 /// WebGL2 guarantees 2D textures this wide and no wider.
 const SHADOW_RES: u32 = 2048;
-/// Half the side of the square the shadow map covers, in world units.
-const SHADOW_HALF: f32 = 40.0;
+/// The sun's shadow maps, nested: each covers a square of ground this many
+/// metres to a side of its centre, finest first. A point takes the finest
+/// map that holds it, so shadows are sharp near the camera and still
+/// reach the fog's end on the largest maps.
+const CASCADES: [f32; 3] = [12.0, 36.0, 100.0];
 /// How far toward the sun the shadow volume reaches past its centre, and
 /// away from it: tall enough for the city's towers.
 const SHADOW_DEPTH: f32 = 150.0;
@@ -31,7 +34,9 @@ const SHADOW_DEPTH: f32 = 150.0;
 #[derive(Copy, Clone, Pod, Zeroable)]
 struct Globals {
     view_proj: [[f32; 4]; 4],
-    sun_view_proj: [[f32; 4]; 4],
+    sun_view_proj: [[[f32; 4]; 4]; CASCADES.len()],
+    /// Each cascade's half width, then the maps' resolution.
+    cascades: [f32; 4],
     inv_view_proj: [[f32; 4]; 4],
     eye: [f32; 4],
     sun: [f32; 4],
@@ -105,7 +110,12 @@ pub struct Renderer {
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
     shadow_group: wgpu::BindGroup,
-    shadow_map: wgpu::TextureView,
+    /// Each cascade's layer of the shadow maps.
+    shadow_layers: Vec<wgpu::TextureView>,
+    /// Each cascade's matrix, `cascade_stride` apart, for its caster pass.
+    cascades: wgpu::Buffer,
+    cascade_group: wgpu::BindGroup,
+    cascade_stride: u64,
     shadow: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
@@ -123,8 +133,6 @@ pub struct Renderer {
     /// The skeletons with each character's texture.
     skeleton_groups: Vec<wgpu::BindGroup>,
     skeleton_stride: u64,
-    /// Stands in for the shadow map while the shadow map is being drawn.
-    no_shadow_group: wgpu::BindGroup,
     fan: wgpu::Buffer,
     instances: wgpu::Buffer,
     wedges: wgpu::Buffer,
@@ -183,7 +191,7 @@ impl Renderer {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -196,23 +204,35 @@ impl Renderer {
                 },
             ],
         });
-        let shadow_map = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("shadow map"),
-                size: wgpu::Extent3d {
-                    width: SHADOW_RES,
-                    height: SHADOW_RES,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
+        let shadow_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shadow maps"),
+            size: wgpu::Extent3d {
+                width: SHADOW_RES,
+                height: SHADOW_RES,
+                depth_or_array_layers: CASCADES.len() as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_map = shadow_texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        // One view per cascade, to draw it.
+        let shadow_layers = (0..CASCADES.len() as u32)
+            .map(|layer| {
+                shadow_texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
             })
-            .create_view(&Default::default());
+            .collect();
         // Linear filtering compares the four nearest texels and blends the
         // results: soft edges for free.
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -241,9 +261,38 @@ impl Renderer {
             bind_group_layouts: &[Some(&globals_layout), Some(&shadow_layout)],
             immediate_size: 0,
         });
+        // The cascade a caster pass draws: its matrix, at an offset.
+        let cascade_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cascade"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(64),
+                },
+                count: None,
+            }],
+        });
+        let align = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(1);
+        let cascade_stride = 64u64.div_ceil(align) * align;
+        let cascades = uniform_buffer(device, cascade_stride * CASCADES.len() as u64);
+        let cascade_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cascade"),
+            layout: &cascade_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &cascades,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(64),
+                }),
+            }],
+        });
         let caster_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shadow"),
-            bind_group_layouts: &[Some(&globals_layout)],
+            bind_group_layouts: &[Some(&globals_layout), Some(&cascade_layout)],
             immediate_size: 0,
         });
         let skeleton_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -277,15 +326,6 @@ impl Renderer {
                 },
             ],
         });
-        let empty_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("empty"),
-            entries: &[],
-        });
-        let no_shadow_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("empty"),
-            layout: &empty_layout,
-            entries: &[],
-        });
         let figure_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("figure"),
             bind_group_layouts: &[
@@ -299,7 +339,7 @@ impl Renderer {
             label: Some("figure shadow"),
             bind_group_layouts: &[
                 Some(&globals_layout),
-                Some(&empty_layout),
+                Some(&cascade_layout),
                 Some(&skeleton_layout),
             ],
             immediate_size: 0,
@@ -527,7 +567,10 @@ impl Renderer {
             globals,
             globals_group,
             shadow_group,
-            shadow_map,
+            shadow_layers,
+            cascades,
+            cascade_group,
+            cascade_stride,
             shadow,
             ground,
             sky,
@@ -542,7 +585,6 @@ impl Renderer {
             skeleton_layout,
             skeleton_groups,
             skeleton_stride,
-            no_shadow_group,
             fan,
             instances: vertex_buffer(device, "instances", 256),
             wedges: vertex_buffer(device, "wedges", 256),
@@ -572,9 +614,18 @@ impl Renderer {
     ) {
         let env = &scene.env;
         let sky = env.sky.map(to_linear);
+        let suns = CASCADES.map(|half| sun_view_proj(view, env.sun, half));
+        for (i, m) in suns.iter().enumerate() {
+            queue.write_buffer(
+                &self.cascades,
+                i as u64 * self.cascade_stride,
+                bytemuck::cast_slice(&m.to_cols_array()),
+            );
+        }
         let globals = Globals {
             view_proj: view.view_proj().to_cols_array_2d(),
-            sun_view_proj: sun_view_proj(view, env.sun).to_cols_array_2d(),
+            sun_view_proj: suns.map(|m| m.to_cols_array_2d()),
+            cascades: [CASCADES[0], CASCADES[1], CASCADES[2], SHADOW_RES as f32],
             inv_view_proj: view.view_proj().inverse().to_cols_array_2d(),
             eye: view.eye.extend(1.0).into(),
             sun: env.sun.normalize_or(glam::Vec3::Y).extend(0.0).into(),
@@ -653,26 +704,28 @@ impl Renderer {
         {
             self.depth = Some((depth_view(device, out.size), out.size));
         }
-        let mut casters = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("shadow"),
-            color_attachments: &[],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.shadow_map,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
+        for (i, layer) in self.shadow_layers.iter().enumerate() {
+            let mut casters = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: layer,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
                 }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
-        casters.set_bind_group(0, &self.globals_group, &[]);
-        casters.set_pipeline(&self.shadow);
-        self.draw_instances(&mut casters, &runs);
-        casters.set_pipeline(&self.figure_shadow);
-        casters.set_bind_group(1, &self.no_shadow_group, &[]);
-        self.draw_figures(&mut casters);
-        drop(casters);
+                ..Default::default()
+            });
+            let offset = (i as u64 * self.cascade_stride) as u32;
+            casters.set_bind_group(0, &self.globals_group, &[]);
+            casters.set_bind_group(1, &self.cascade_group, &[offset]);
+            casters.set_pipeline(&self.shadow);
+            self.draw_instances(&mut casters, &runs);
+            casters.set_pipeline(&self.figure_shadow);
+            self.draw_figures(&mut casters);
+        }
 
         let (depth, _) = self.depth.as_ref().expect("made above");
         // The sky covers the clear; this only matters if it does not.
@@ -938,27 +991,36 @@ fn albedo_view(
     texture.create_view(&Default::default())
 }
 
-/// Where the shadow map is centred: the ground the camera looks at, but no
-/// further from the eye than the map's half width, so the near field is
-/// always covered.
-fn shadow_focus(view: &View) -> Vec3 {
+/// How far ahead of the eye a shadow map's centre leans, in its half
+/// widths, when the camera looks level: the ground behind the eye is out of
+/// view, so the map spends its area ahead.
+const LEAN: f32 = 0.66;
+
+/// Where a shadow map `half` metres to a side is centred: on the ground
+/// the camera looks at, or further ahead, by up to `LEAN` of `half`, the
+/// more level the camera looks; but never further from the eye than
+/// `half`, so the ground under the eye is always covered.
+fn shadow_focus(view: &View, half: f32) -> Vec3 {
     let eye = view.eye;
     let ahead = view.view.inverse().transform_vector3(Vec3::NEG_Z);
     let flat = Vec3::new(eye.x, 0.0, eye.z);
-    let reach = if ahead.y < -1e-3 {
-        (eye.y / -ahead.y).max(0.0)
+    let level = Vec3::new(ahead.x, 0.0, ahead.z);
+    // How far across the ground the view ray runs before landing on it.
+    let landing = if ahead.y < -1e-3 {
+        level.length() * (eye.y / -ahead.y).max(0.0)
     } else {
         f32::INFINITY
     };
-    let along = Vec3::new(ahead.x, 0.0, ahead.z) * reach.min(1e6);
-    flat + along.clamp_length_max(SHADOW_HALF)
+    let reach = landing.max(half * LEAN * level.length()).min(half);
+    flat + level.normalize_or_zero() * reach
 }
 
-/// World to the shadow map's clip space: an orthographic box looking along
-/// the sunlight, centred on `shadow_focus`. Its orientation never changes
-/// for a given sun, and its centre snaps to whole texels, so a moving
-/// camera slides the map without making shadow edges crawl.
-fn sun_view_proj(view: &View, sun: Vec3) -> Mat4 {
+/// World to a shadow map's clip space: an orthographic box `half` metres to
+/// a side, looking along the sunlight, centred on `shadow_focus`. Its
+/// orientation never changes for a given sun, and its centre snaps to whole
+/// texels, so a moving camera slides the map without making shadow edges
+/// crawl.
+fn sun_view_proj(view: &View, sun: Vec3, half: f32) -> Mat4 {
     let toward = sun.normalize_or(Vec3::Y);
     let up = if toward.y.abs() > 0.99 {
         Vec3::Z
@@ -966,14 +1028,14 @@ fn sun_view_proj(view: &View, sun: Vec3) -> Mat4 {
         Vec3::Y
     };
     let light = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, -toward, up);
-    let c = light.transform_point3(shadow_focus(view));
-    let texel = 2.0 * SHADOW_HALF / SHADOW_RES as f32;
+    let c = light.transform_point3(shadow_focus(view, half));
+    let texel = 2.0 * half / SHADOW_RES as f32;
     let (x, y) = ((c.x / texel).round() * texel, (c.y / texel).round() * texel);
     let proj = glam::camera::rh::proj::directx::orthographic(
-        x - SHADOW_HALF,
-        x + SHADOW_HALF,
-        y - SHADOW_HALF,
-        y + SHADOW_HALF,
+        x - half,
+        x + half,
+        y - half,
+        y + half,
         -c.z - SHADOW_DEPTH,
         -c.z + SHADOW_DEPTH,
     );
@@ -1043,41 +1105,77 @@ mod tests {
     use glam::{Vec3, Vec3Swizzles, Vec4Swizzles};
     use naga::back::glsl;
 
-    use super::{SCENE_WGSL, SHADOW_RES, sun_view_proj};
+    use super::{CASCADES, SCENE_WGSL, SHADOW_RES, sun_view_proj};
     use crate::post::{BLOOM_WGSL, POST_WGSL};
     use crate::camera::{FollowCamera, View};
 
     const SUN: Vec3 = Vec3::new(0.45, 1.0, 0.3);
 
-    fn clip(view: &View, p: Vec3) -> Vec3 {
-        let c = sun_view_proj(view, SUN) * p.extend(1.0);
+    fn clip(view: &View, half: f32, p: Vec3) -> Vec3 {
+        let c = sun_view_proj(view, SUN, half) * p.extend(1.0);
         c.xyz() / c.w
     }
 
+    fn holds(view: &View, half: f32, p: Vec3) -> bool {
+        let c = clip(view, half, p);
+        c.x.abs() < 1.0 && c.y.abs() < 1.0 && (0.0..=1.0).contains(&c.z)
+    }
+
+    /// A caster and the shadow it throws share a ray toward the sun, so
+    /// share a place on every map: a tower over the avatar shades it if its
+    /// top lies within a map's depth.
     #[test]
-    fn the_shadow_box_holds_the_followed_avatar_and_the_tops_of_towers() {
+    fn every_cascade_holds_the_followed_avatar_and_the_towers_over_it() {
         let target = Vec3::new(12.0, 0.0, -30.0);
         let view = FollowCamera::new(target, 0.7).view(1.6);
-        for p in [target, target + Vec3::Y * 60.0, target + Vec3::X * 20.0] {
-            let c = clip(&view, p);
-            assert!(c.x.abs() < 1.0 && c.y.abs() < 1.0, "{p} lands at {c}");
-            assert!((0.0..=1.0).contains(&c.z), "{p} depth {}", c.z);
+        for half in CASCADES {
+            assert!(holds(&view, half, target), "{half} m cascade");
+            let top = clip(&view, half, target + Vec3::Y * 60.0);
+            assert!((0.0..=1.0).contains(&top.z), "{half} m cascade: depth {}", top.z);
+        }
+        for half in &CASCADES[1..] {
+            let p = target + Vec3::X * 20.0;
+            assert!(holds(&view, *half, p), "{half} m cascade misses {p}");
         }
     }
 
     #[test]
-    fn a_sub_texel_camera_move_moves_the_shadow_map_by_whole_texels() {
+    fn the_outermost_cascade_reaches_the_fog_on_the_largest_maps() {
+        let target = Vec3::ZERO;
+        let view = FollowCamera::new(target, 0.0).view(1.6);
+        let eye = Vec3::new(view.eye.x, 0.0, view.eye.z);
+        let ahead = (target - eye).normalize();
+        let half = CASCADES[CASCADES.len() - 1];
+        // The farthest fog ends 150 m out.
+        for d in [10.0, 80.0, 150.0] {
+            let p = eye + ahead * d;
+            assert!(holds(&view, half, p), "{d} m ahead");
+        }
+    }
+
+    #[test]
+    fn a_sub_texel_camera_move_moves_each_shadow_map_by_whole_texels() {
         let texel_ndc = 2.0 / SHADOW_RES as f32;
         let a = FollowCamera::new(Vec3::new(3.0, 0.0, 4.0), 0.3).view(1.6);
         let world = Vec3::new(5.0, 0.0, 9.0);
-        for step in [0.001, 0.013, 0.37, 2.9] {
-            let b = FollowCamera::new(Vec3::new(3.0 + step, 0.0, 4.0), 0.3).view(1.6);
-            let shift = (clip(&b, world) - clip(&a, world)).xy() / texel_ndc;
-            assert!(
-                (shift - shift.round()).abs().max_element() < 1e-2,
-                "step {step} shifted by {shift} texels"
-            );
+        for half in CASCADES {
+            for step in [0.001, 0.013, 0.37, 2.9] {
+                let b = FollowCamera::new(Vec3::new(3.0 + step, 0.0, 4.0), 0.3).view(1.6);
+                let shift = (clip(&b, half, world) - clip(&a, half, world)).xy() / texel_ndc;
+                assert!(
+                    (shift - shift.round()).abs().max_element() < 1e-2,
+                    "{half} m cascade: step {step} shifted by {shift} texels"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn the_shader_holds_as_many_cascades_as_the_engine_draws() {
+        let want = format!("array<mat4x4<f32>, {}>", CASCADES.len());
+        assert!(SCENE_WGSL.contains(&want), "shader lacks `{want}`");
+        let want = format!("i < {}; i++", CASCADES.len());
+        assert!(SCENE_WGSL.contains(&want), "shader lacks `{want}`");
     }
 
     #[test]

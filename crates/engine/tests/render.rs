@@ -413,3 +413,51 @@ fn bloom_spreads_a_glow_onto_what_is_around_it_and_not_far() {
     let close = x.iter().zip(&y).all(|(&u, &v)| u.abs_diff(v) <= 6);
     assert!(close, "far ground keeps its colour: {x:?} vs {y:?}");
 }
+
+#[test]
+fn a_shadow_lands_a_hundred_metres_out_on_a_large_map() {
+    let mut off = Offscreen::new(SIZE).unwrap();
+    off.set_bloom(false);
+    // High up, looking at ground 100 m out.
+    let view = View::look(
+        Vec3::new(0.0, 30.0, 0.0),
+        Vec3::new(0.0, 0.0, 100.0),
+        off.aspect(),
+    );
+    // A high sun from the side: a low one would stretch the maps' reach
+    // along its light. Late fog leaves the ground out there in view.
+    let env = Environment {
+        sun: Vec3::new(1.0, 3.0, 0.0),
+        fog: [60.0, 150.0],
+        ..Environment::default()
+    };
+    // Its shadow falls 10 m toward -x, across the ground straight ahead.
+    let tower = Instance::new(
+        Shape::Box,
+        Vec3::new(8.0, 15.0, 100.0),
+        Vec3::new(4.0, 30.0, 8.0),
+        0.0,
+        RED,
+    );
+    let draw = |off: &mut Offscreen, instances: &[Instance]| {
+        off.render(
+            &view,
+            &SceneDraw {
+                instances,
+                figures: &[],
+                wedges: &[],
+                env,
+                seconds: 0.0,
+            },
+        )
+    };
+    let empty = draw(&mut off, &[]);
+    let drawn = draw(&mut off, &[tower]);
+    let ground = Vec3::new(0.0, 0.0, 100.0);
+    let [lit, shaded] = [pixel(&empty, &view, ground), pixel(&drawn, &view, ground)];
+    let sum = |c: [u8; 3]| c.iter().map(|&v| u32::from(v)).sum::<u32>();
+    assert!(
+        sum(shaded) + 30 < sum(lit),
+        "its shadow on the ground: {shaded:?} vs {lit:?}"
+    );
+}

@@ -4,8 +4,10 @@
 
 struct Globals {
     view_proj: mat4x4<f32>,
-    // World to the shadow map's clip space.
-    sun_view_proj: mat4x4<f32>,
+    // World to each shadow cascade's clip space, finest first.
+    sun_view_proj: array<mat4x4<f32>, 3>,
+    // Each cascade's half width in metres, then the maps' resolution.
+    cascades: vec4<f32>,
     // Clip space back to the world, for the sky's view rays.
     inv_view_proj: mat4x4<f32>,
     eye: vec4<f32>,
@@ -21,8 +23,10 @@ struct Globals {
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
-@group(1) @binding(0) var shadow_map: texture_depth_2d;
+@group(1) @binding(0) var shadow_map: texture_depth_2d_array;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
+// In a caster pass, in place of the maps: the cascade being drawn.
+@group(1) @binding(2) var<uniform> caster: mat4x4<f32>;
 
 // One figure: its suit's linear colour, then each bone's transform from
 // the bind pose to the world, as the rows of an affine matrix. 65 is
@@ -43,9 +47,6 @@ const SUN_POWER: f32 = 1.8;
 const SKY_POWER: f32 = 1.0;
 const GROUND_HALF: f32 = 400.0;
 const WEDGE_LIFT: f32 = 0.02;
-// One shadow texel: SHADOW_HALF and SHADOW_RES in render.rs make the map
-// 80 u across in 2048 texels.
-const SHADOW_TEXEL: f32 = 80.0 / 2048.0;
 
 // `local` is the surface point in the instance's own frame, scaled to world
 // units, so patterns stick to a moving shape and keep their physical size.
@@ -109,7 +110,7 @@ fn vs_shadow(
     if u32(color.a + 0.5) == GLOW {
         return vec4<f32>(0.0, 0.0, -2.0, 1.0);
     }
-    return g.sun_view_proj * m * vec4<f32>(pos, 1.0);
+    return caster * m * vec4<f32>(pos, 1.0);
 }
 
 // The four bones a vertex follows, mixed by their weights.
@@ -153,7 +154,7 @@ fn vs_figure_shadow(
     @location(4) weights: vec4<f32>,
 ) -> @builtin(position) vec4<f32> {
     let world = vec4<f32>(pos, 1.0) * bone(joints, weights);
-    return g.sun_view_proj * vec4<f32>(world, 1.0);
+    return caster * vec4<f32>(world, 1.0);
 }
 
 // A square under the eye, big enough that fog hides its edge.
@@ -178,22 +179,31 @@ fn vs_ground(@builtin(vertex_index) i: u32) -> Lit {
     return out;
 }
 
-// How much sun reaches `world`: 1 in full light, 0 in shadow. Points
-// outside the map are lit. Pushing the point out along its normal keeps a
-// surface from shadowing itself.
+// How much sun reaches `world`: 1 in full light, 0 in shadow, read from
+// the finest cascade that holds it. Points outside every cascade are lit.
+// Pushing the point out along its normal, by a cascade's own texel size,
+// keeps a surface from shadowing itself.
 fn sunlight(world: vec3<f32>, n: vec3<f32>) -> f32 {
-    let p = g.sun_view_proj * vec4<f32>(world + n * (1.5 * SHADOW_TEXEL), 1.0);
-    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-    // Each tap blends 2x2 texels; spreading four of them a texel apart
-    // softens edges over about four texels.
-    let d = 1.0 / 2048.0;
-    var lit = 0.0;
-    for (var i = 0; i < 4; i++) {
-        let o = vec2<f32>(f32(i & 1) - 0.5, f32(i >> 1u) - 0.5) * 2.0 * d;
-        lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + o, p.z);
+    let res = g.cascades.w;
+    // Each tap blends 2x2 texels; the outermost reach a texel and a half
+    // from the centre, so a point needs that margin to its map's edge.
+    let edge = 2.0 / res;
+    for (var i = 0; i < 3; i++) {
+        let texel = 2.0 * g.cascades[i] / res;
+        let p = g.sun_view_proj[i] * vec4<f32>(world + n * (1.5 * texel), 1.0);
+        let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+        let inside = all(uv >= vec2<f32>(edge)) && all(uv <= vec2<f32>(1.0 - edge)) && p.z <= 1.0;
+        if inside {
+            // Four taps a texel apart soften edges over about four texels.
+            var lit = 0.0;
+            for (var t = 0; t < 4; t++) {
+                let o = vec2<f32>(f32(t & 1) - 0.5, f32(t >> 1u) - 0.5) * 2.0 / res;
+                lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + o, i, p.z);
+            }
+            return lit * 0.25;
+        }
     }
-    let inside = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0)) && p.z <= 1.0;
-    return select(1.0, lit * 0.25, inside);
+    return 1.0;
 }
 
 // Material ids, matching `Material` in draw.rs.
