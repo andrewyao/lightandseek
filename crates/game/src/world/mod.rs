@@ -464,6 +464,7 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             b.camps,
             b.pedestals,
         );
+        let rung = pedestals.len();
         let mut world = World {
             kind,
             bounds,
@@ -483,10 +484,7 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
         let grid = NavGrid::new(&world);
         let connected = grid.connectivity();
         world.spawns = grid.spawns(&mut rng, spawns_for(kind), &camps);
-        world.pedestals = pedestals
-            .into_iter()
-            .filter(|&p| grid.in_largest(p))
-            .collect();
+        world.pedestals = whole_ring(pedestals, |p| grid.in_largest(p));
         match kind {
             SceneKind::Cornucopia => cornucopia::stock(&mut world, &grid, &mut rng),
             _ => supplies(&mut world, &grid, &mut rng),
@@ -494,6 +492,7 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
         let central = world.food.iter().take(CENTRAL_FOOD).count();
         if connected >= MIN_CONNECTED
             && world.spawns.len() == spawns_for(kind)
+            && world.pedestals.len() == rung
             && !world.springs.is_empty()
             && central == CENTRAL_FOOD
         {
@@ -505,6 +504,17 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
     }
     let (_, world) = best.expect("MAX_ATTEMPTS > 0");
     (world, MAX_ATTEMPTS)
+}
+
+/// The pedestals if `reachable` holds for every one, else none, so the
+/// countdown falls back to the spawns. A ring short of a pedestal would leave
+/// a player seated off one, and stepping off one is fatal.
+fn whole_ring(ring: Vec<Vec2>, reachable: impl Fn(Vec2) -> bool) -> Vec<Vec2> {
+    if ring.iter().all(|&p| reachable(p)) {
+        ring
+    } else {
+        Vec::new()
+    }
 }
 
 /// The highest place feet can reach inside the play area, plus `HEADROOM`.
@@ -853,6 +863,13 @@ mod tests {
     }
     use super::*;
     use crate::physics::{RADIUS, blocks};
+
+    #[test]
+    fn a_pedestal_ring_short_of_one_is_dropped_whole() {
+        let ring = vec![Vec2::new(1.0, 0.0), Vec2::new(-1.0, 0.0)];
+        assert_eq!(whole_ring(ring.clone(), |_| true), ring);
+        assert_eq!(whole_ring(ring, |p| p.x > 0.0), Vec::new());
+    }
 
     #[test]
     fn dense_cover_grows_with_the_play_area() {
