@@ -26,7 +26,11 @@ use crate::weapon::Weapon;
 use nav::NavGrid;
 
 /// Half the side of the square play area.
-pub const HALF_EXTENT: f32 = 20.0;
+pub const HALF_EXTENT: f32 = 60.0;
+/// Half the side of `World::open`'s field.
+const OPEN_HALF: f32 = 20.0;
+/// The side of the square whose cover `Builder::dense` counts are for.
+const DENSITY_SIDE: f32 = 40.0;
 /// Every world has this many spawn points, enough for a full room.
 pub const SPAWNS: usize = 16;
 /// The share of walkable cells that must be one connected region.
@@ -290,11 +294,11 @@ pub struct World {
 }
 
 impl World {
-    /// An empty field of the given size, for tests and tools.
+    /// An empty 40 m field, for tests and tools.
     pub fn open(kind: SceneKind) -> World {
         World {
             kind,
-            bounds: square(),
+            bounds: Aabb2::centered(Vec2::ZERO, Vec2::new(OPEN_HALF, OPEN_HALF)),
             solids: Vec::new(),
             props: Vec::new(),
             spawns: Vec::new(),
@@ -754,6 +758,15 @@ impl<'a> Builder<'a> {
         lo + self.rng.below(hi - lo + 1)
     }
 
+    /// Between `lo` and `hi` for each `DENSITY_SIDE` square of the play
+    /// area, so scattered cover keeps its density on any size of world.
+    fn dense(&mut self, lo: usize, hi: usize) -> usize {
+        let span = self.bounds.max - self.bounds.min;
+        let squares = span.x * span.y / (DENSITY_SIDE * DENSITY_SIDE);
+        let scaled = |n: usize| (n as f32 * squares).round() as usize;
+        self.count(scaled(lo), scaled(hi))
+    }
+
     fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
         xs[self.rng.below(xs.len())]
     }
@@ -794,6 +807,55 @@ mod tests {
     }
     use super::*;
     use crate::physics::{RADIUS, blocks};
+
+    #[test]
+    fn dense_cover_grows_with_the_play_area() {
+        let mut rng = Rng::new(1);
+        let mut b = Builder::new(&mut rng);
+        b.bounds = Aabb2::centered(Vec2::ZERO, Vec2::new(20.0, 20.0));
+        assert_eq!(b.dense(4, 4), 4);
+        b.bounds = Aabb2::centered(Vec2::ZERO, Vec2::new(60.0, 60.0));
+        assert_eq!(b.dense(4, 4), 36, "nine times the ground");
+        for _ in 0..50 {
+            let n = b.dense(2, 3);
+            assert!((18..=27).contains(&n), "{n}");
+        }
+        b.bounds = Aabb2::centered(Vec2::ZERO, Vec2::new(60.0, 20.0));
+        assert_eq!(b.dense(4, 4), 12, "three times the ground");
+    }
+
+    #[test]
+    fn the_square_maps_are_120_m_across_with_cover_in_every_40_m_square() {
+        let square = [
+            SceneKind::Park,
+            SceneKind::City,
+            SceneKind::Kitchen,
+            SceneKind::Carnival,
+            SceneKind::Forest,
+            SceneKind::Arena,
+        ];
+        for kind in square {
+            for seed in 0..3 {
+                let w = World::generate(kind, seed);
+                assert_eq!(w.bounds, Aabb2::centered(Vec2::ZERO, Vec2::new(60.0, 60.0)));
+                for i in 0..3 {
+                    for j in 0..3 {
+                        let min = w.bounds.min + Vec2::new(i as f32, j as f32) * 40.0;
+                        let tile = Aabb2 {
+                            min,
+                            max: min + Vec2::new(40.0, 40.0),
+                        };
+                        let cover = w
+                            .solids
+                            .iter()
+                            .filter(|s| tile.contains(s.shape.bounds().center()))
+                            .count();
+                        assert!(cover >= 12, "{kind:?} {seed}: {cover} in {tile:?}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_long_world_navigates_spawns_and_zones_across_its_whole_length() {

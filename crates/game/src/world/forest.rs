@@ -32,10 +32,10 @@ pub(super) fn build(b: &mut Builder) {
     b.perimeter(4.0, CLIFF);
     let area = b.bounds;
     peaks(b, area);
-    for _ in 0..b.count(2, 3) {
+    for _ in 0..b.dense(2, 3) {
         terrace(b, area);
     }
-    for _ in 0..b.count(5, 8) {
+    for _ in 0..b.dense(5, 8) {
         let r = b.rng.range(0.7, 1.5);
         if let Some(c) = b.place(area, Vec2::new(r, r), 1.3) {
             let h = b.rng.range(0.7, 1.6);
@@ -43,7 +43,7 @@ pub(super) fn build(b: &mut Builder) {
             b.pillar(c, r, h, finish);
         }
     }
-    for _ in 0..b.count(4, 6) {
+    for _ in 0..b.dense(4, 6) {
         let long = b.rng.range(3.0, 5.0);
         let half = b.oriented(long, 0.6);
         if let Some(c) = b.place(area, half, 1.2) {
@@ -51,7 +51,7 @@ pub(super) fn build(b: &mut Builder) {
         }
     }
     let oaks = b.solids.len();
-    for _ in 0..b.count(8, 11) {
+    for _ in 0..b.dense(8, 11) {
         let canopy = b.rng.range(1.3, 1.9);
         if let Some(c) = b.place(area, Vec2::new(0.3, 0.3), 1.4) {
             b.pillar(c, 0.3, 1.9, TRUNK);
@@ -60,7 +60,8 @@ pub(super) fn build(b: &mut Builder) {
             b.platform(Shape::Cylinder, crown, 1.9, 3.5, leaves);
         }
     }
-    b.pads_by(4, oaks..b.solids.len());
+    let pads = b.dense(4, 4);
+    b.pads_by(pads, oaks..b.solids.len());
     // Leave room overhead around each pad: a pine beside one would catch
     // whoever it throws.
     let clear: Vec<Aabb2> = b
@@ -72,7 +73,7 @@ pub(super) fn build(b: &mut Builder) {
     // Pines are tall and narrow: the client draws a crown taller than wide
     // as tiers of cones. No pad reaches their pointed tops, and each is
     // placed by its whole crown so none overhangs a pad.
-    for _ in 0..b.count(26, 34) {
+    for _ in 0..b.dense(26, 34) {
         let w = b.rng.range(1.0, 1.3);
         if let Some(c) = b.place(area, Vec2::new(w, w), 0.4) {
             let top = b.rng.range(5.0, 7.0);
@@ -87,7 +88,7 @@ pub(super) fn build(b: &mut Builder) {
             );
         }
     }
-    for _ in 0..b.count(12, 16) {
+    for _ in 0..b.dense(12, 16) {
         let r = b.rng.range(0.5, 0.8);
         if let Some(c) = b.place(area, Vec2::new(r, r), 0.9) {
             let h = b.rng.range(0.8, 1.1);
@@ -138,13 +139,18 @@ fn terrace(b: &mut Builder, area: Aabb2) {
 /// drums the client shapes into peaks.
 fn peaks(b: &mut Builder, area: Aabb2) {
     let middle = area.center();
-    let n = b.count(9, 12);
+    let half = (area.max - area.min) * 0.5;
+    // Tuned round a 40 m valley. Round a wider one they stand as far out
+    // from its edge, more of them to ring it, and taller to look as tall.
+    let reach = half.x.max(half.y);
+    let scale = (reach + 65.0) / 85.0;
+    let n = (b.count(9, 12) as f32 * scale).round() as usize;
     let turn = b.rng.range(0.0, std::f32::consts::TAU);
     for k in 0..n {
         let a = turn + k as f32 / n as f32 * std::f32::consts::TAU + b.rng.range(-0.2, 0.2);
-        let far = b.rng.range(70.0, 100.0);
+        let far = reach + b.rng.range(50.0, 80.0);
         let wide = b.rng.range(45.0, 75.0);
-        let tall = b.rng.range(22.0, 40.0);
+        let tall = scale * b.rng.range(22.0, 40.0);
         let at = middle + Vec2::new(a.sin(), a.cos()) * far;
         b.deco(
             Shape::Cylinder,

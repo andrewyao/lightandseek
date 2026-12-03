@@ -1,6 +1,6 @@
-//! A carnival on a lawn: a great wheel whose gondolas launch pads reach,
-//! climbing walls stepped a jump apart, big tops, open pavilions to hide
-//! under, a carousel, game booths, and food carts.
+//! A carnival on a lawn crossed by paths: great wheels whose gondolas
+//! launch pads reach, climbing walls stepped a jump apart, big tops, open
+//! pavilions to hide under, carousels, game booths, and food carts.
 
 use super::{Aabb2, Builder, Material, Paint, Shape, Vec2, Vec3, paint};
 use crate::physics::JUMP_APEX;
@@ -48,38 +48,62 @@ const CLIMB_STEP: f32 = JUMP_APEX * 0.85;
 pub(super) fn build(b: &mut Builder) {
     b.perimeter(2.0, FENCE);
     let area = b.bounds;
-    for (center, size) in [
-        (Vec3::new(0.0, 0.005, 0.0), Vec3::new(36.0, 0.01, 2.4)),
-        (Vec3::new(0.0, 0.006, 0.0), Vec3::new(2.4, 0.01, 36.0)),
-    ] {
-        b.deco(Shape::Box, center, size, PATH);
+    // A cross of paths through every `MIDWAY` square, running end to end.
+    let span = area.max - area.min;
+    let (xs, ys) = (midways(area.min.x, span.x), midways(area.min.y, span.y));
+    let mut paths = Vec::new();
+    for &x in &xs {
+        b.deco(
+            Shape::Box,
+            Vec3::new(x, 0.006, area.center().y),
+            Vec3::new(2.4, 0.01, span.y - 4.0),
+            PATH,
+        );
+        paths.push(Aabb2::centered(
+            Vec2::new(x, area.center().y),
+            Vec2::new(1.2, span.y / 2.0),
+        ));
     }
-    // Keep the crossing paths clear of the big pieces.
-    let paths = [
-        Aabb2::centered(Vec2::ZERO, Vec2::new(20.0, 1.2)),
-        Aabb2::centered(Vec2::ZERO, Vec2::new(1.2, 20.0)),
-    ];
+    for &y in &ys {
+        b.deco(
+            Shape::Box,
+            Vec3::new(area.center().x, 0.005, y),
+            Vec3::new(span.x - 4.0, 0.01, 2.4),
+            PATH,
+        );
+        paths.push(Aabb2::centered(
+            Vec2::new(area.center().x, y),
+            Vec2::new(span.x / 2.0, 1.2),
+        ));
+    }
+    // Keep the paths clear of the big pieces.
     let before = b.keep_out.len();
+    let n = paths.len();
     b.keep_out.extend(paths);
-    let gondolas = wheel(b, area);
-    b.pads_by(3, gondolas);
-    for _ in 0..2 {
+    // A great wheel for every row of the midway.
+    for _ in 0..ys.len() {
+        let gondolas = wheel(b, area);
+        b.pads_by(3, gondolas);
+    }
+    for _ in 0..b.dense(2, 2) {
         climbing_wall(b, area);
     }
     // Pads keep their own keep-out regions; only the paths open up.
-    b.keep_out.drain(before..before + paths.len());
-    for _ in 0..b.count(1, 2) {
+    b.keep_out.drain(before..before + n);
+    for _ in 0..b.dense(1, 2) {
         let r = b.rng.range(3.0, 3.8);
         if let Some(c) = b.place(area, Vec2::new(r, r), 1.6) {
             let finish = b.pick(&TENTS);
             b.pillar(c, r, 2.8, finish);
         }
     }
-    for _ in 0..b.count(2, 3) {
+    for _ in 0..b.dense(2, 3) {
         pavilion(b, area);
     }
-    carousel(b, area);
-    for _ in 0..b.count(5, 7) {
+    for _ in 0..b.dense(1, 1) {
+        carousel(b, area);
+    }
+    for _ in 0..b.dense(5, 7) {
         let half = b.oriented(2.4, 1.4);
         if let Some(c) = b.place(area, half, 1.2) {
             b.block(Aabb2::centered(c, half), 1.1, BOOTH);
@@ -92,18 +116,29 @@ pub(super) fn build(b: &mut Builder) {
             );
         }
     }
-    for _ in 0..b.count(3, 4) {
+    for _ in 0..b.dense(3, 4) {
         let half = b.oriented(1.4, 0.8);
         if let Some(c) = b.place(area, half, 1.0) {
             b.block(Aabb2::centered(c, half), 1.0, CART);
         }
     }
-    for _ in 0..b.count(6, 9) {
+    for _ in 0..b.dense(6, 9) {
         let half = b.oriented(1.2, 0.6);
         if let Some(c) = b.place(area, half, 0.8) {
             b.block(Aabb2::centered(c, half), 0.6, BALE);
         }
     }
+}
+
+/// The side of the square each cross of paths runs through.
+const MIDWAY: f32 = 40.0;
+
+/// Where paths run across a span `wide` from `lo`: through the middle of
+/// each `MIDWAY` stretch of it, at least one.
+fn midways(lo: f32, wide: f32) -> Vec<f32> {
+    let n = (wide / MIDWAY).round().max(1.0) as usize;
+    let pitch = wide / n as f32;
+    (0..n).map(|i| lo + (i as f32 + 0.5) * pitch).collect()
 }
 
 /// A great wheel standing in a vertical plane: two legs up to its hub and
@@ -253,29 +288,41 @@ mod tests {
     use crate::world::World;
 
     #[test]
-    fn every_carnival_has_a_wheel_whose_gondolas_pads_reach() {
+    fn every_carnival_has_a_wheel_per_row_whose_gondolas_pads_reach() {
         for seed in 0..40 {
             let w = World::generate(SceneKind::Carnival, seed);
-            let wheel = w
+            let rows = midways(w.bounds.min.y, w.bounds.max.y - w.bounds.min.y).len();
+            let wheels: Vec<_> = w
                 .props
                 .iter()
-                .find(|p| p.material == Material::Metal && p.size.y > 4.0);
-            assert!(wheel.is_some(), "seed {seed}: a wheel");
+                .filter(|p| p.material == Material::Metal && p.size.y > 2.0 * WHEEL_RADIUS)
+                .collect();
+            assert_eq!(wheels.len(), rows, "seed {seed}: a wheel a row");
             let gondolas: Vec<_> = w
                 .solids
                 .iter()
                 .filter(|s| s.base > 1.0 && s.height - s.base < 0.2)
                 .collect();
-            assert_eq!(gondolas.len(), GONDOLA_COUNT, "seed {seed}");
+            assert_eq!(gondolas.len(), rows * GONDOLA_COUNT, "seed {seed}");
             let top = gondolas.iter().map(|s| s.height).fold(0.0, f32::max);
             assert!(top > HUB + WHEEL_RADIUS * 0.8, "seed {seed}: {top}");
-            assert!(
-                w.pads.iter().any(|d| gondolas
-                    .iter()
-                    .any(|s| s.shape.distance(d.center) < d.radius + 1.0)),
-                "seed {seed}: a pad by a gondola"
-            );
+            for wheel in wheels {
+                let hub = Vec2::new(wheel.center.x, wheel.center.z);
+                assert!(
+                    w.pads.iter().any(|d| gondolas.iter().any(|s| {
+                        s.shape.distance(hub) < WHEEL_RADIUS + 1.0
+                            && s.shape.distance(d.center) < d.radius + 1.0
+                    })),
+                    "seed {seed}: a pad by a gondola of the wheel at {hub:?}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn paths_cross_through_every_forty_metres() {
+        assert_eq!(midways(-20.0, 40.0), vec![0.0]);
+        assert_eq!(midways(-60.0, 120.0), vec![-40.0, 0.0, 40.0]);
     }
 
     #[test]

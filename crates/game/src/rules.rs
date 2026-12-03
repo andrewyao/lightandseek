@@ -241,6 +241,23 @@ pub const FOOD_HEIGHT: f32 = 0.5;
 /// its final volume is 0.8² × 0.625 = 40% of the whole play space.
 pub const ZONE_FINAL_HALF: f32 = 0.8;
 pub const ZONE_FINAL_CEILING: f32 = 0.625;
+/// On the 120 m square maps the zone closes further, to 0.5² × 0.625 =
+/// 16% of the play space, so a seeker or two can still find hiders there
+/// in a round.
+pub const ZONE_FINAL_HALF_SQUARE: f32 = 0.5;
+
+/// The share of its starting half width the usual zone ends at on `kind`.
+pub fn zone_final_half(kind: SceneKind) -> f32 {
+    match kind {
+        SceneKind::Park
+        | SceneKind::City
+        | SceneKind::Kitchen
+        | SceneKind::Carnival
+        | SceneKind::Forest
+        | SceneKind::Arena => ZONE_FINAL_HALF_SQUARE,
+        SceneKind::River | SceneKind::Royale | SceneKind::Warfront => ZONE_FINAL_HALF,
+    }
+}
 
 impl Dish {
     /// The share of the food meter one serving fills, and the seconds of
@@ -382,7 +399,7 @@ pub struct Closing {
 }
 
 impl Closing {
-    /// The usual close: the whole world down to `ZONE_FINAL_HALF` of it,
+    /// The usual close: the whole world down to `zone_final_half` of it,
     /// about its middle.
     pub fn standard(world: &World) -> Closing {
         let whole = (world.bounds.max - world.bounds.min) * 0.5;
@@ -395,7 +412,7 @@ impl Closing {
             },
             to: Zone {
                 center,
-                half: whole * ZONE_FINAL_HALF,
+                half: whole * zone_final_half(world.kind),
                 ceiling: world.ceiling * ZONE_FINAL_CEILING,
             },
         }
@@ -701,19 +718,19 @@ mod tests {
     use crate::world::HALF_EXTENT;
 
     #[test]
-    fn the_zone_shrinks_slowly_then_fast_to_forty_percent() {
+    fn the_zone_shrinks_slowly_then_fast_to_a_sixth_on_a_square_map() {
+        let river = World::generate(SceneKind::River, 1);
+        let share = zone(&river, 1.0).volume() / zone(&river, 0.0).volume();
+        assert!((share - 0.4).abs() < 1e-3, "river's final share {share}");
         let world = World::generate(SceneKind::Kitchen, 1);
         let whole = zone(&world, 0.0);
         assert_eq!(whole.half, Vec2::new(HALF_EXTENT, HALF_EXTENT));
         assert_eq!(whole.ceiling, world.ceiling);
         let end = zone(&world, 1.0);
         let share = end.volume() / whole.volume();
-        assert!((share - 0.4).abs() < 1e-3, "final share {share}");
+        assert!((share - 0.15625).abs() < 1e-3, "final share {share}");
         let lost = |a: f32, b: f32| zone(&world, a).volume() - zone(&world, b).volume();
-        assert!(
-            lost(0.0, 0.5) * 2.0 < lost(0.5, 1.0),
-            "faster toward the end"
-        );
+        assert!(lost(0.0, 0.5) < lost(0.5, 1.0), "faster toward the end");
         let mut last = whole.volume();
         for i in 1..=20 {
             let v = zone(&world, i as f32 / 20.0).volume();

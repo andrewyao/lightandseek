@@ -874,7 +874,9 @@ fn a_hider_with_no_water_dies_of_thirst_but_not_while_in_a_spring() {
 fn water_runs_out_after_its_full_span() {
     let (mut net, hider) = survival(2);
     let spring = round(&mut net).world.springs[0].center;
-    let dry = cell_where(&mut net, |p| p.distance(spring) > 6.0 && p.x.abs() < 10.0);
+    let dry = cell_where(&mut net, |p| {
+        p.distance(spring) > 6.0 && p.x.abs() < 10.0 && p.y.abs() < 10.0
+    });
     put(&mut net, hider, dry);
     hider_mut(&mut net, hider).vitals = Vitals::FULL;
     net.ticks(secs(WATER_SECS) - secs(1));
@@ -2505,11 +2507,11 @@ fn big_river(seed: u64) -> Net {
 fn thirty_two_bots_play_a_river_round_against_several_crocodiles_and_warriors() {
     let mut refused = Net::new(1);
     refused.join(1, None);
-    let park = LobbyConfig {
-        scene: Some(SceneKind::Park),
+    let small = LobbyConfig {
+        scene: Some(SceneKind::Warfront),
         ..config(1, rules::MAX_BIG_BOTS)
     };
-    refused.send(1, &ClientMsg::Configure(park));
+    refused.send(1, &ClientMsg::Configure(small));
     assert!(
         !refusals(&refused.take(1)).is_empty(),
         "a small world seats fewer"

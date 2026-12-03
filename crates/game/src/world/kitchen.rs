@@ -1,20 +1,21 @@
-//! One kitchen seen by something the size of a beetle: 10 u to the metre,
-//! so the play area is a 4 m square kitchen and an avatar stands about
-//! 10 cm tall.
+//! A kitchen seen by something the size of a beetle: 10 u to the metre,
+//! so a 120 u play area is a 12 m square kitchen and an avatar stands
+//! about 10 cm tall.
 //!
-//! An L of counters runs along two walls with a sink under a tall window,
-//! a range under a hood, and wall cabinets above. A fridge fills the
-//! corner, an island stands in the middle, and a table with four chairs
-//! sits across the room. The floor is littered with things to hide behind
-//! and hop onto. Counters, the island, and the table are a second level:
-//! launch pads on the floor throw you onto them, and pads on the counter
-//! throw you onto the fridge and the wall cabinets. Under every counter is
-//! a toe-kick slot just tall enough to crawl into.
+//! Counters run round all four walls, broken by ranges under hoods, with
+//! sinks under tall windows and wall cabinets above the rest. Fridges
+//! fill two opposite corners. Islands, tables with chairs, and bins stand
+//! about the floor, as many as its size holds, and the floor is littered
+//! with things to hide behind and hop onto. Counters, islands, and tables
+//! are a second level: launch pads on the floor throw you onto them, and
+//! pads on the counters throw you onto the fridges and the wall cabinets.
+//! Under every counter is a toe-kick slot just tall enough to crawl into.
 //!
-//! The plan is laid out in one orientation, then mirrored or turned by a
-//! random symmetry of the square.
+//! Each wall's run is laid out along the north wall and turned into
+//! place, and the whole plan is then mirrored or turned by a random
+//! symmetry of the square.
 
-use super::{Aabb2, Builder, Footprint, HALF_EXTENT, Material, Paint, Shape, Vec2, Vec3, paint};
+use super::{Aabb2, Builder, Footprint, Material, Paint, Shape, Vec2, Vec3, paint};
 
 const WALL: Paint = paint([232, 224, 206], Material::Plaster);
 const CABINET: Paint = paint([92, 128, 118], Material::Wood);
@@ -69,108 +70,175 @@ const SEAT: f32 = 4.5;
 /// How high above the floor the floor pads throw you, and the table's.
 const FLOOR_PAD: f32 = COUNTER + 3.0;
 const TABLE_PAD: f32 = TABLE + 2.5;
+/// A fridge's and a range's width along the wall.
+const FRIDGE_WIDE: f32 = 7.0;
+const RANGE_WIDE: f32 = 7.0;
 
 pub(super) fn build(b: &mut Builder) {
-    let h = HALF_EXTENT;
     b.perimeter(WALL_HEIGHT, WALL);
+    let h = b.bounds.max.x;
     let sym = Sym::random(b);
-    let k = &mut Kit { b, sym };
+    let k = &mut Kit { b, sym, turn: 0 };
 
-    floor(k);
-    baseboards(k);
+    floor(k, h);
+    baseboards(k, h);
+    // Each wall's run is the north one turned a quarter more, so the four
+    // pinwheel round the room and each corner belongs to one run. Fridges
+    // stand in two opposite corners.
+    for turn in 0..4 {
+        k.turn = turn;
+        wall_run(k, h, turn % 2 == 0);
+    }
+    k.turn = 0;
 
-    // The north run, wall to fridge, with a sink and a range in it.
-    let fridge = rect(h - 7.0, -h, h, -h + 7.0);
-    let north = rect(-h, -h, fridge.min.x, -h + DEPTH);
-    let sink = k.range(-14.0, -11.0);
-    let range = k.range(-1.0, 3.0);
-    let (range_lo, range_hi) = (range - 3.5, range + 3.5);
-    k.counter(
-        rect(north.min.x, north.min.y, range_lo, north.max.y),
-        Side::South,
+    let room = rect(
+        -h + DEPTH + 3.0,
+        -h + DEPTH + 3.0,
+        h - DEPTH - 3.0,
+        h - DEPTH - 3.0,
     );
-    k.counter(
-        rect(range_hi, north.min.y, north.max.x, north.max.y),
-        Side::South,
-    );
-    k.stove(rect(range_lo, north.min.y, range_hi, north.max.y));
-    k.sink(Vec2::new(sink, north.min.y + DEPTH / 2.0));
-    k.window(sink);
-    k.fridge(fridge);
+    for _ in 0..k.b.dense(1, 1) {
+        let Some(c) = k.scatter(room, Vec2::new(6.4, 3.4), 3.0) else {
+            continue;
+        };
+        let island = Aabb2::centered(c, Vec2::new(6.0, 3.0));
+        k.island(island);
+        k.pad(
+            Vec2::new(island.center().x - 3.0, island.max.y + 1.6),
+            0.0,
+            FLOOR_PAD,
+        );
+    }
+    for _ in 0..k.b.dense(1, 1) {
+        // The table, its chairs, and the pad beside it.
+        let Some(c) = k.scatter(room, Vec2::new(9.0, 7.0), 1.5) else {
+            continue;
+        };
+        let table = Aabb2::centered(c, Vec2::new(6.0, 4.0));
+        k.table(table);
+        k.pad(
+            Vec2::new(table.max.x + 1.6, table.min.y + 1.0),
+            0.0,
+            TABLE_PAD,
+        );
+    }
+    for _ in 0..k.b.dense(1, 1) {
+        if let Some(c) = k.scatter(room, Vec2::new(1.6, 1.6), 1.5) {
+            k.bin(c);
+        }
+    }
+    for _ in 0..k.b.dense(1, 1) {
+        clutter(k, room);
+    }
+}
 
-    // The west run, from the corner to past the middle.
-    let west_end = k.range(4.0, 8.0);
-    let west = rect(-h, north.max.y, -h + DEPTH, west_end);
-    k.counter(west, Side::East);
+/// Along the north wall from its west corner to `DEPTH` short of its east
+/// one, where the next run begins: counters broken by ranges, a fridge at
+/// the start if `fridge`, sinks under windows, wall cabinets over the rest,
+/// and pads onto the counters and up from them.
+fn wall_run(k: &mut Kit, h: f32, fridge: bool) {
+    let (y0, y1) = (-h, -h + DEPTH);
+    let end = h - DEPTH;
+    let mut x = -h;
+    if fridge {
+        let r = rect(x, y0, x + FRIDGE_WIDE, y1);
+        k.fridge(r);
+        // On the counter beside the fridge, high enough for the fridge and
+        // the wall cabinets alike.
+        k.pad(
+            Vec2::new(r.max.x + 1.4, y1 - 1.4),
+            COUNTER,
+            UPPER_TOP - COUNTER + 3.0,
+        );
+        x = r.max.x;
+    }
+    let mut by_fridge = fridge;
+    loop {
+        let long = k.range(10.0, 18.0);
+        let last = x + long + RANGE_WIDE + 8.0 > end;
+        let stop = if last { end } else { x + long };
+        counter_run(k, x, stop, y0, by_fridge);
+        by_fridge = false;
+        if last {
+            break;
+        }
+        k.stove(rect(stop, y0, stop + RANGE_WIDE, y1));
+        x = stop + RANGE_WIDE;
+    }
+}
 
-    // Wall cabinets over the west run, and over the north run between the
-    // range and the fridge.
-    k.uppers(rect(
-        -h,
-        north.max.y + 1.0,
-        -h + UPPER_DEPTH,
-        west_end - 1.0,
-    ));
-    let right_uppers = rect(range_hi + 1.0, -h, fridge.min.x, -h + UPPER_DEPTH);
-    k.uppers(right_uppers);
+/// A counter from `x0` to `x1` along the north wall at `y0`: a sink under a
+/// window or things on its top, wall cabinets over it unless a window is
+/// there, and pads onto it and up from it. A counter `by_fridge` starts at
+/// the fridge, whose pad serves its wall cabinets, so it has no sink and
+/// no pad of its own up.
+fn counter_run(k: &mut Kit, x0: f32, x1: f32, y0: f32, by_fridge: bool) {
+    let r = rect(x0, y0, x1, y0 + DEPTH);
+    k.counter(r);
+    let mid = (x0 + x1) / 2.0;
+    let front = r.max.y;
+    // Clear of the run along the west wall, which in a square stands at
+    // x = y0.
+    let west = y0 + DEPTH + 2.5;
+    k.pad(Vec2::new(mid.max(west), front + 1.6), 0.0, FLOOR_PAD);
+    let top = y0 + DEPTH / 2.0;
+    if !by_fridge && x1 - x0 >= 12.0 && k.b.rng.chance(0.5) {
+        k.sink(Vec2::new(mid, top));
+        k.window(mid, y0);
+        return;
+    }
+    let lo = x0 + 1.0;
+    k.uppers(rect(lo, y0, x1 - 1.0, y0 + UPPER_DEPTH));
+    if !by_fridge && k.b.rng.chance(0.5) {
+        k.pad(
+            Vec2::new((lo + x1 - 1.0) / 2.0, front - 1.2),
+            COUNTER,
+            UPPER_TOP - COUNTER + 3.0,
+        );
+    }
+    // Things along the back of the top, clear of the pads.
+    let mut x = lo + 1.0;
+    while x < x1 - 2.0 {
+        let gap = if k.b.rng.chance(0.3) {
+            let jar = k.pick(&CERAMIC);
+            let tall = k.range(1.2, 2.2);
+            k.raised_disc(Vec2::new(x, y0 + 1.0), 0.6, tall, jar);
+            1.6
+        } else if k.b.rng.chance(0.3) {
+            k.raised(rect(x - 0.6, y0 + 0.6, x + 0.6, y0 + 1.8), 2.6, WOOD);
+            1.8
+        } else if k.b.rng.chance(0.3) {
+            k.raised(rect(x - 1.5, y0 + 0.4, x + 1.5, y0 + 2.4), 2.2, STEEL);
+            k.slab(
+                rect(x - 1.0, y0 + 1.1, x + 1.0, y0 + 1.7),
+                COUNTER + 2.2,
+                COUNTER + 2.25,
+                DARK,
+            );
+            3.6
+        } else if k.b.rng.chance(0.3) && x + 4.0 < x1 - 2.0 {
+            fruit_bowl(k, Vec2::new(x + 1.5, y0 + 1.8));
+            4.5
+        } else {
+            1.4
+        };
+        x += gap;
+    }
+}
 
-    // Pads onto the counters, and from the counter onto the fridge and the
-    // wall cabinets.
-    k.pad(Vec2::new(sink + 4.0, north.max.y + 1.6), 0.0, FLOOR_PAD);
-    k.pad(
-        Vec2::new(west.max.x + 1.6, (west.min.y + west.max.y) / 2.0),
-        0.0,
-        FLOOR_PAD,
-    );
-    // Beside both the fridge and the wall cabinets: high enough for either.
-    k.pad(
-        Vec2::new(fridge.min.x - 1.4, north.max.y - 1.4),
-        COUNTER,
-        UPPER_TOP - COUNTER + 3.0,
-    );
-    k.pad(
-        Vec2::new(
-            (right_uppers.min.x + right_uppers.max.x) / 2.0,
-            north.max.y - 1.2,
-        ),
-        COUNTER,
-        UPPER_TOP - COUNTER + 3.0,
-    );
-
-    north_top(k, north, range_lo, range_hi, sink, fridge.min.x);
-    west_top(k, west);
-
-    let island = Aabb2::centered(
-        Vec2::new(k.range(0.0, 4.0), k.range(-4.0, -2.0)),
-        Vec2::new(6.0, 3.0),
-    );
-    k.island(island);
-    k.pad(
-        Vec2::new(island.center().x - 3.0, island.max.y + 1.6),
-        0.0,
-        FLOOR_PAD,
-    );
-
-    let table = Aabb2::centered(
-        Vec2::new(k.range(5.0, 8.0), k.range(10.0, 12.0)),
-        Vec2::new(6.0, 4.0),
-    );
-    k.table(table);
-    k.pad(
-        Vec2::new(table.max.x + 1.6, table.min.y + 1.0),
-        0.0,
-        TABLE_PAD,
-    );
-
-    k.bin(Vec2::new(h - 2.0, h - 2.0));
-    clutter(k);
+/// A bowl of fruit on the counter top at `c`.
+fn fruit_bowl(k: &mut Kit, c: Vec2) {
+    k.raised_disc(c, 1.5, 0.6, CERAMIC[1]);
+    for (dx, dy) in [(-0.5, -0.3), (0.5, 0.0), (0.0, 0.6)] {
+        let f = k.pick(&FRUIT);
+        k.disc(c + Vec2::new(dx, dy), 0.45, COUNTER + 0.6, COUNTER + 1.3, f);
+    }
 }
 
 /// Big checkered tiles.
-fn floor(k: &mut Kit) {
-    let h = HALF_EXTENT;
+fn floor(k: &mut Kit, h: f32) {
     k.slab(rect(-h, -h, h, h), 0.0, 0.02, TILE[0]);
-    let cell = 4.0;
+    let cell = 6.0;
     let n = (2.0 * h / cell).ceil() as i32;
     for i in 0..n {
         for j in 0..n {
@@ -183,8 +251,7 @@ fn floor(k: &mut Kit) {
     }
 }
 
-fn baseboards(k: &mut Kit) {
-    let h = HALF_EXTENT;
+fn baseboards(k: &mut Kit, h: f32) {
     let board = paint([250, 248, 240], Material::Wood);
     for r in [
         rect(-h, -h, h, -h + 0.08),
@@ -196,81 +263,10 @@ fn baseboards(k: &mut Kit) {
     }
 }
 
-/// A toaster and a knife block between the sink and the range, a kettle
-/// past the range, and jars along the wall to the fridge.
-fn north_top(k: &mut Kit, run: Aabb2, range_lo: f32, range_hi: f32, sink: f32, end: f32) {
-    let y = run.min.y + DEPTH / 2.0;
-    let toaster = (sink + 4.5 + range_lo - 1.0) / 2.0;
-    if toaster - 1.5 > sink + 3.5 && toaster + 1.5 < range_lo - 3.0 {
-        k.raised(
-            rect(toaster - 1.5, y - 1.0, toaster + 1.5, y + 1.0),
-            2.2,
-            STEEL,
-        );
-        k.slab(
-            rect(toaster - 1.0, y - 0.3, toaster + 1.0, y + 0.3),
-            COUNTER + 2.2,
-            COUNTER + 2.25,
-            DARK,
-        );
-    }
-    k.raised(
-        rect(
-            range_lo - 2.6,
-            run.min.y + 0.6,
-            range_lo - 1.4,
-            run.min.y + 1.8,
-        ),
-        2.6,
-        WOOD,
-    );
-    k.raised_disc(Vec2::new(range_hi + 2.6, y), 1.1, 2.4, CERAMIC[2]);
-    k.slab(
-        rect(range_hi + 3.5, y - 0.15, range_hi + 4.4, y + 0.15),
-        COUNTER + 1.6,
-        COUNTER + 1.9,
-        DARK,
-    );
-    let mut x = range_hi + 5.5;
-    while x < end - 1.0 {
-        let jar = k.pick(&CERAMIC);
-        let tall = k.range(1.2, 2.2);
-        k.raised_disc(Vec2::new(x, run.min.y + 1.0), 0.6, tall, jar);
-        x += k.range(1.6, 2.4);
-    }
-}
-
-/// A cutting board, flat enough to walk onto, and a bowl of fruit.
-fn west_top(k: &mut Kit, run: Aabb2) {
-    let x = (run.min.x + run.max.x) / 2.0;
-    let y = k.range(run.min.y + 3.0, run.max.y - 7.0);
-    k.slab(
-        rect(x - 1.5, y - 2.0, x + 1.5, y + 2.0),
-        COUNTER,
-        COUNTER + 0.15,
-        LIGHT_WOOD,
-    );
-    let bowl = Vec2::new(x, y + 4.5);
-    k.raised_disc(bowl, 1.5, 0.6, CERAMIC[1]);
-    for (dx, dy) in [(-0.5, -0.3), (0.5, 0.0), (0.0, 0.6)] {
-        let f = k.pick(&FRUIT);
-        k.disc(
-            bowl + Vec2::new(dx, dy),
-            0.45,
-            COUNTER + 0.6,
-            COUNTER + 1.3,
-            f,
-        );
-    }
-}
-
-/// Things on the floor: a fallen cereal box, a mug, a pet bowl, a sponge,
-/// a spoon, a pile of cookbooks reached by a stair of sugar cubes, and
-/// crumbs. Each lands somewhere clear, if it can.
-fn clutter(k: &mut Kit) {
-    let h = HALF_EXTENT;
-    let room = rect(-h + DEPTH + 1.0, -h + DEPTH + 1.0, h - 1.0, h - 1.0);
-
+/// Things on the floor of `room`: a fallen cereal box, a mug, a pet bowl,
+/// a sponge, a spoon, a pile of cookbooks reached by a stair of sugar
+/// cubes, and crumbs. Each lands somewhere clear, if it can.
+fn clutter(k: &mut Kit, room: Aabb2) {
     if let Some(c) = k.scatter(room, Vec2::new(3.0, 1.0), 1.2) {
         k.block(Aabb2::centered(c, Vec2::new(3.0, 1.0)), 2.0, CARDBOARD);
         k.slab(
@@ -314,7 +310,7 @@ fn clutter(k: &mut Kit) {
             k.slab(books.grow(-0.15 * i as f32), y0, y1, finish);
             y0 = y1;
         }
-        k.b.solid(Footprint::Aabb(k.sym.rect(books)), y0);
+        k.b.solid(Footprint::Aabb(k.rect(books)), y0);
     }
     for _ in 0..12 {
         if let Some(c) = k.scatter(room, Vec2::new(0.2, 0.2), 0.5) {
@@ -353,11 +349,6 @@ impl Sym {
             if self.flip_y { -p.y } else { p.y },
         )
     }
-
-    fn rect(self, r: Aabb2) -> Aabb2 {
-        let (a, b) = (self.pt(r.min), self.pt(r.max));
-        rect(a.x, a.y, b.x, b.y)
-    }
 }
 
 fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Aabb2 {
@@ -367,20 +358,25 @@ fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Aabb2 {
     }
 }
 
-/// Which way a cabinet faces the room, in plan coordinates.
-#[derive(Copy, Clone, Debug)]
-enum Side {
-    South,
-    East,
-}
-
-/// Places furniture in plan coordinates through the layout's symmetry.
+/// Places furniture in plan coordinates, turned `turn` quarters
+/// anticlockwise and then through the layout's symmetry.
 struct Kit<'a, 'b> {
     b: &'a mut Builder<'b>,
     sym: Sym,
+    turn: u8,
 }
 
 impl Kit<'_, '_> {
+    fn pt(&self, p: Vec2) -> Vec2 {
+        let turned = (0..self.turn).fold(p, |p, _| Vec2::new(-p.y, p.x));
+        self.sym.pt(turned)
+    }
+
+    fn rect(&self, r: Aabb2) -> Aabb2 {
+        let (a, b) = (self.pt(r.min), self.pt(r.max));
+        rect(a.x, a.y, b.x, b.y)
+    }
+
     fn range(&mut self, lo: f32, hi: f32) -> f32 {
         self.b.rng.range(lo, hi)
     }
@@ -390,16 +386,16 @@ impl Kit<'_, '_> {
     }
 
     fn block(&mut self, r: Aabb2, height: f32, paint: Paint) {
-        self.b.block(self.sym.rect(r), height, paint);
+        self.b.block(self.rect(r), height, paint);
     }
 
     fn pillar(&mut self, c: Vec2, radius: f32, height: f32, paint: Paint) {
-        self.b.pillar(self.sym.pt(c), radius, height, paint);
+        self.b.pillar(self.pt(c), radius, height, paint);
     }
 
     /// A box that blocks from `y0` to `y1`.
     fn platform(&mut self, r: Aabb2, y0: f32, y1: f32, paint: Paint) {
-        self.b.platform(Shape::Box, self.sym.rect(r), y0, y1, paint);
+        self.b.platform(Shape::Box, self.rect(r), y0, y1, paint);
     }
 
     /// A box standing on the counter top, `tall` high.
@@ -409,18 +405,18 @@ impl Kit<'_, '_> {
 
     /// A cylinder standing on the counter top, `tall` high.
     fn raised_disc(&mut self, c: Vec2, radius: f32, tall: f32, paint: Paint) {
-        let r = Aabb2::centered(self.sym.pt(c), Vec2::new(radius, radius));
+        let r = Aabb2::centered(self.pt(c), Vec2::new(radius, radius));
         self.b
             .platform(Shape::Cylinder, r, COUNTER, COUNTER + tall, paint);
     }
 
     fn pad(&mut self, c: Vec2, y: f32, apex: f32) {
-        self.b.pad(self.sym.pt(c), y, apex);
+        self.b.pad(self.pt(c), y, apex);
     }
 
     /// A drawn box over `r` from `y0` to `y1`.
     fn slab(&mut self, r: Aabb2, y0: f32, y1: f32, paint: Paint) {
-        let r = self.sym.rect(r);
+        let r = self.rect(r);
         let c = r.center();
         self.b.deco(
             Shape::Box,
@@ -432,7 +428,7 @@ impl Kit<'_, '_> {
 
     /// A drawn cylinder from `y0` to `y1`.
     fn disc(&mut self, c: Vec2, radius: f32, y0: f32, y1: f32, paint: Paint) {
-        let c = self.sym.pt(c);
+        let c = self.pt(c);
         self.b.deco(
             Shape::Cylinder,
             Vec3::new(c.x, (y0 + y1) / 2.0, c.y),
@@ -449,38 +445,29 @@ impl Kit<'_, '_> {
                 self.range(room.min.x + half.x, room.max.x - half.x),
                 self.range(room.min.y + half.y, room.max.y - half.y),
             );
-            if self.b.fits(self.sym.rect(Aabb2::centered(c, half)), gap) {
+            if self.b.fits(self.rect(Aabb2::centered(c, half)), gap) {
                 return Some(c);
             }
         }
         None
     }
 
-    /// A base cabinet over a plinth set back from the front on `side`,
-    /// under a stone top. Doors and handles on the face.
-    fn counter(&mut self, r: Aabb2, side: Side) {
-        let plinth = match side {
-            Side::South => rect(r.min.x, r.min.y, r.max.x, r.max.y - KICK_DEPTH),
-            Side::East => rect(r.min.x, r.min.y, r.max.x - KICK_DEPTH, r.max.y),
-        };
+    /// A base cabinet over a plinth set back from its south front, under a
+    /// stone top. Doors and handles on the face.
+    fn counter(&mut self, r: Aabb2) {
+        let plinth = rect(r.min.x, r.min.y, r.max.x, r.max.y - KICK_DEPTH);
         self.block(plinth, KICK, DARK);
         self.platform(r, KICK, COUNTER - TOP, CABINET);
         self.platform(r, COUNTER - TOP, COUNTER, STONE);
-        self.fronts(r, side, KICK, COUNTER - TOP);
+        self.fronts(r, KICK, COUNTER - TOP);
     }
 
-    /// Door seams and handles every few units along a cabinet face.
-    fn fronts(&mut self, r: Aabb2, side: Side, y0: f32, y1: f32) {
-        let (lo, hi) = match side {
-            Side::South => (r.min.x, r.max.x),
-            Side::East => (r.min.y, r.max.y),
-        };
+    /// Door seams and handles every few units along a cabinet's south face.
+    fn fronts(&mut self, r: Aabb2, y0: f32, y1: f32) {
+        let (lo, hi) = (r.min.x, r.max.x);
         let doors = ((hi - lo) / 4.5).round().max(1.0) as i32;
         let w = (hi - lo) / doors as f32;
-        let face = |s0: f32, s1: f32, out: f32| match side {
-            Side::South => rect(s0, r.max.y, s1, r.max.y + out),
-            Side::East => rect(r.max.x, s0, r.max.x + out, s1),
-        };
+        let face = |s0: f32, s1: f32, out: f32| rect(s0, r.max.y, s1, r.max.y + out);
         for i in 0..doors {
             let a = lo + i as f32 * w;
             self.slab(face(a, a + 0.08, 0.04), y0, y1, DARK);
@@ -530,7 +517,7 @@ impl Kit<'_, '_> {
         self.slab(basin, COUNTER, COUNTER + 0.04, STEEL);
         self.slab(basin.grow(-0.3), COUNTER + 0.04, COUNTER + 0.06, DARK);
         let tap = c + Vec2::new(0.0, -2.2);
-        let r = Aabb2::centered(self.sym.pt(tap), Vec2::new(0.3, 0.3));
+        let r = Aabb2::centered(self.pt(tap), Vec2::new(0.3, 0.3));
         self.b
             .platform(Shape::Cylinder, r, COUNTER, COUNTER + 4.0, STEEL);
         self.slab(
@@ -541,9 +528,8 @@ impl Kit<'_, '_> {
         );
     }
 
-    /// A tall window over the sink, on the north wall.
-    fn window(&mut self, x: f32) {
-        let y = -HALF_EXTENT;
+    /// A tall window at `x` on the north wall at `y`.
+    fn window(&mut self, x: f32, y: f32) {
         self.slab(rect(x - 5.0, y, x + 5.0, y + 0.05), 13.0, 32.0, SKY);
         for (x0, x1) in [(x - 5.4, x - 5.0), (x - 0.2, x + 0.2), (x + 5.0, x + 5.4)] {
             self.slab(rect(x0, y, x1, y + 0.3), 12.6, 32.4, WALL);
@@ -587,7 +573,7 @@ impl Kit<'_, '_> {
         self.block(r.grow(-KICK_DEPTH), KICK, DARK);
         self.platform(r, KICK, COUNTER - TOP, CABINET);
         self.platform(r.grow(0.4), COUNTER - TOP, COUNTER, STONE);
-        self.fronts(r, Side::South, KICK, COUNTER - TOP);
+        self.fronts(r, KICK, COUNTER - TOP);
     }
 
     /// A table on four legs, with a chair on every side.
@@ -695,21 +681,25 @@ mod tests {
     fn there_is_room_to_crawl_under_the_counters() {
         for w in kitchens() {
             let mut slot = None;
-            'search: for i in -200..200 {
-                for j in -200..200 {
-                    let p = Vec2::new(i as f32 * 0.1, j as f32 * 0.1);
-                    let overhead = w
-                        .solids
-                        .iter()
-                        .any(|s| s.base == KICK && s.shape.distance(p) == 0.0);
-                    let clear = w
-                        .solids
-                        .iter()
-                        .filter(|s| blocks(s, 0.0))
-                        .all(|s| s.shape.distance(p) >= RADIUS + 0.01);
-                    if overhead && clear {
-                        slot = Some(p);
-                        break 'search;
+            'search: for over in w.solids.iter().filter(|s| s.base == KICK) {
+                let b = over.shape.bounds();
+                let near: Vec<_> = w
+                    .solids
+                    .iter()
+                    .filter(|s| blocks(s, 0.0) && s.shape.bounds().overlaps(&b.grow(1.0)))
+                    .collect();
+                let steps = |lo: f32, hi: f32| {
+                    (0..=((hi - lo) / 0.1) as i32).map(move |i| lo + i as f32 * 0.1)
+                };
+                for x in steps(b.min.x, b.max.x) {
+                    for y in steps(b.min.y, b.max.y) {
+                        let p = Vec2::new(x, y);
+                        let overhead = over.shape.distance(p) == 0.0;
+                        let clear = near.iter().all(|s| s.shape.distance(p) >= RADIUS + 0.01);
+                        if overhead && clear {
+                            slot = Some(p);
+                            break 'search;
+                        }
                     }
                 }
             }

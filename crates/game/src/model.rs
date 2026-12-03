@@ -253,8 +253,8 @@ pub enum SceneKind {
     Carnival,
     /// Dense woods under mountains.
     Forest,
-    /// A wide jungle river: banks, stilt huts, a ruined temple. Four
-    /// times the others' ground.
+    /// A wide jungle river: banks, stilt huts, a ruined temple. Twice as
+    /// long as it is wide.
     River,
     /// A walled deathmatch arena: walkways over alcoves, bastions, and an
     /// atrium round a spire.
@@ -280,9 +280,10 @@ impl SceneKind {
         SceneKind::Warfront,
     ];
 
-    /// A big world: more spawns, more bots, and more seekers.
+    /// A big world: more spawns, more bots, and more seekers. All but the
+    /// warfront, the smallest.
     pub fn big(self) -> bool {
-        matches!(self, SceneKind::River | SceneKind::Royale)
+        !matches!(self, SceneKind::Warfront)
     }
 }
 

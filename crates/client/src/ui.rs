@@ -889,7 +889,7 @@ mod tests {
         assert_eq!(stepped(river(MAX_BIG_BOTS), Count::Bots, true), None);
         assert_eq!(
             fitted(LobbyConfig {
-                scene: Some(SceneKind::Park),
+                scene: Some(SceneKind::Warfront),
                 ..river(MAX_BIG_BOTS)
             })
             .bots,
@@ -921,7 +921,7 @@ mod tests {
             "leaving the royale for a random scene seats fewer"
         );
         assert_eq!(
-            fitted(royale(Some(SceneKind::Park), MAX_BIG_BOTS)).bots,
+            fitted(royale(Some(SceneKind::Warfront), MAX_BIG_BOTS)).bots,
             MAX_BOTS
         );
         assert_eq!(stepped(c(2, 0), Count::Bots, false), None);
