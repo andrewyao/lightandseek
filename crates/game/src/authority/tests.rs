@@ -7,7 +7,7 @@ use crate::model::{Beast, Costume, Difficulty};
 use crate::physics::{self, Stride};
 use crate::rules::{
     DOWN_SECS, FLASK_REFILL_SECS, HUNGRY_PACE, RACK_REFILL_SECS, STARVING_PACE, TURN_SECS,
-    shot_hits,
+    max_bots, shot_hits,
 };
 use crate::weapon::Arms;
 use crate::weapon::Weapon;
@@ -2629,6 +2629,27 @@ fn a_crocodile_in_the_water_is_hidden_from_rivals_until_they_come_close() {
 /// and hiders at `hider`. The host's seat goes to a bot too. How many
 /// hiders were caught, and how many there were.
 fn bot_round(seed: u64, scene: SceneKind, seeker: Difficulty, hider: Difficulty) -> (usize, usize) {
+    let r = timed_bot_round(seed, scene, (seeker, hider), 4, 60);
+    (r.caught, r.hiders)
+}
+
+/// How a bot round went: hiders caught, hiders in all, and the seconds the
+/// seek lasted.
+struct BotRound {
+    caught: usize,
+    hiders: usize,
+    seek_secs: f32,
+}
+
+/// A classic round on `scene` of `bots` bots plus the host's seat, also a
+/// bot, seeking for at most `seek_secs` after 15 s to hide.
+fn timed_bot_round(
+    seed: u64,
+    scene: SceneKind,
+    (seeker, hider): (Difficulty, Difficulty),
+    bots: u8,
+    seek_secs: u16,
+) -> BotRound {
     let mut net = Net::new(99);
     net.join(1, None);
     net.configure(
@@ -2637,8 +2658,8 @@ fn bot_round(seed: u64, scene: SceneKind, seeker: Difficulty, hider: Difficulty)
             scene: Some(scene),
             seed: Some(seed),
             hide_secs: 15,
-            seek_secs: 60,
-            ..config(1, 4)
+            seek_secs,
+            ..config(1, bots)
         },
     );
     net.send(1, &ClientMsg::Start);
@@ -2649,13 +2670,56 @@ fn bot_round(seed: u64, scene: SceneKind, seeker: Difficulty, hider: Difficulty)
         let level = if role == Role::Seeker { seeker } else { hider };
         a.driver = Driver::Bot(Box::new(Brain::new(role, Mode::Classic, level)));
     }
-    net.tick_until(20 * 90, |p| matches!(p, Phase::Results { .. }));
+    net.tick_until(20 * 20, |p| matches!(p, Phase::Seeking { .. }));
+    let mut ticks = 0u32;
+    while !matches!(net.room.phase(), Phase::Results { .. }) {
+        assert!(ticks <= 20 * u32::from(seek_secs) + 20, "the seek ends");
+        net.tick();
+        ticks += 1;
+    }
     let caught = net
         .take(1)
         .iter()
         .filter(|m| matches!(m, ServerMsg::Caught { .. }))
         .count();
-    (caught, hiders)
+    BotRound {
+        caught,
+        hiders,
+        seek_secs: ticks as f32 / 20.0,
+    }
+}
+
+/// Prints, for each scene, the share of hiders Medium bot seekers catch
+/// from Medium bot hiders and how long the seek lasts, over ten seeds: a
+/// five-bot round of 60 s, the lobby's default of 180 s, and as full a
+/// room as the scene seats.
+/// Run with `cargo test --release -p game scene_benchmark -- --ignored --nocapture`.
+#[test]
+#[ignore = "slow: a table for tuning the scenes"]
+fn scene_benchmark() {
+    let level = (Difficulty::Medium, Difficulty::Medium);
+    let setups: [(u8, u16); 3] = [(4, 60), (4, 180), (15, 180)];
+    print!("{:<10}", "scene");
+    for (bots, secs) in setups {
+        print!("{:>22}", format!("<={} players {secs}s", bots + 1));
+    }
+    println!();
+    for scene in SceneKind::ALL {
+        print!("{:<10}", format!("{scene:?}"));
+        for (bots, secs) in setups {
+            let runs: Vec<BotRound> = (0..10)
+                .map(|seed| {
+                    timed_bot_round(seed, scene, level, bots.min(max_bots(Some(scene))), secs)
+                })
+                .collect();
+            let caught: usize = runs.iter().map(|r| r.caught).sum();
+            let hiders: usize = runs.iter().map(|r| r.hiders).sum();
+            let mean = runs.iter().map(|r| r.seek_secs).sum::<f32>() / runs.len() as f32;
+            let share = caught as f32 / hiders.max(1) as f32;
+            print!("{:>22}", format!("{share:.2} caught {mean:>5.1}s"));
+        }
+        println!();
+    }
 }
 
 /// The share of hiders caught over every scene and `seeds`.
@@ -2695,7 +2759,13 @@ fn cleverer_bots_catch_more_and_hide_better() {
     use Difficulty::{Easy, Hard, Medium};
     let rate = |seeker, hider| catch_rate(0..2, seeker, hider);
     let (easy, medium, hard) = (rate(Easy, Medium), rate(Medium, Medium), rate(Hard, Medium));
-    assert!(easy < medium && medium < hard, "seekers: {easy} {medium} {hard}");
+    assert!(
+        easy < medium && medium < hard,
+        "seekers: {easy} {medium} {hard}"
+    );
     let sly = rate(Medium, Hard);
-    assert!(sly < medium, "hard hiders get caught at {sly}, medium at {medium}");
+    assert!(
+        sly < medium,
+        "hard hiders get caught at {sly}, medium at {medium}"
+    );
 }

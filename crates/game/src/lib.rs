@@ -33,8 +33,9 @@ mod world;
 pub use authority::{Room, Step, To};
 pub use geom::{Aabb2, Footprint, Vec2, Vec3};
 pub use model::{
-    AvatarState, Beast, Body, Cause, ConnId, Control, Costume, Difficulty, Input, Link, LobbyConfig, Member,
-    Mode, Phase, PlayerId, Projectile, Refusal, Role, SceneKind, Seat, Status, Tick,
+    AvatarState, Beast, Body, Cause, ConnId, Control, Costume, Difficulty, Input, Link,
+    LobbyConfig, Member, Mode, Phase, PlayerId, Projectile, Refusal, Role, SceneKind, Seat, Status,
+    Tick,
 };
 pub use replica::{AvatarView, Event, Replica, ViewState};
 pub use rules::{Vitals, Zone};

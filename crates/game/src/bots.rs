@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use crate::geom::{Vec2, facing, right, yaw_toward};
 use crate::model::Body;
-use crate::model::{AvatarState, Costume, Difficulty, Input, Mode, Phase, PlayerId, Role, Status, Tick};
+use crate::model::{
+    AvatarState, Costume, Difficulty, Input, Mode, Phase, PlayerId, Role, Status, Tick,
+};
 use crate::physics::{GRAVITY, JUMP_APEX, RADIUS, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
@@ -837,15 +839,8 @@ fn aim(s: &Senses, yaw: f32, seen: &BTreeMap<PlayerId, Sighting>, lead: f32) -> 
         None,
         s.tuning,
     )?;
-    let hits = |yaw: f32, at: Body| {
-        shot_hits(
-            Body { yaw, ..me.body },
-            arms.weapon,
-            at,
-            s.world,
-            s.tuning,
-        )
-    };
+    let hits =
+        |yaw: f32, at: Body| shot_hits(Body { yaw, ..me.body }, arms.weapon, at, s.world, s.tuning);
     let flight = arms.weapon.spec().speed;
     let mark = |a: &AvatarState| -> (f32, Body) {
         let body = match seen.get(&a.id) {
@@ -1261,8 +1256,7 @@ fn flee(s: &Senses, seeker: Body, sly: bool, rng: &mut Rng) -> Option<Vec<Vec2>>
         }
         let score = if sly {
             let hidden = !in_sight(seeker, on_ground(at), s.world);
-            at.distance(seeker.pos) * 0.5 - at.distance(me) * 0.5
-                + if hidden { 25.0 } else { 0.0 }
+            at.distance(seeker.pos) * 0.5 - at.distance(me) * 0.5 + if hidden { 25.0 } else { 0.0 }
         } else {
             at.distance(seeker.pos)
         };
@@ -1337,7 +1331,13 @@ mod tests {
         let mut rng = Rng::new(1);
         (0..30).find(|&t| {
             brain.think(&senses(seeker, &avatars, &world, &nav, t), &mut rng);
-            matches!(brain.mind, Mind::Seeker { chasing: Some(_), .. })
+            matches!(
+                brain.mind,
+                Mind::Seeker {
+                    chasing: Some(_),
+                    ..
+                }
+            )
         })
     }
 
@@ -1471,7 +1471,13 @@ mod tests {
                 let input = brain
                     .think(&senses(seeker, &avatars, &world, &nav, t), &mut rng)
                     .clamped();
-                if matches!(brain.mind, Mind::Seeker { chasing: Some(_), .. }) {
+                if matches!(
+                    brain.mind,
+                    Mind::Seeker {
+                        chasing: Some(_),
+                        ..
+                    }
+                ) {
                     return true;
                 }
                 let before = seeker.body.pos;
@@ -1484,7 +1490,10 @@ mod tests {
                 heading = heading + (seeker.body.pos - before);
             }
             // Searching or not, it kept to its path.
-            assert!(heading.x.abs() < 0.05 * heading.y, "{level:?} went {heading:?}");
+            assert!(
+                heading.x.abs() < 0.05 * heading.y,
+                "{level:?} went {heading:?}"
+            );
             false
         };
         assert!(!spots(Difficulty::Medium), "medium looks only ahead");
@@ -1509,7 +1518,11 @@ mod tests {
         let covered = |thorough| {
             (0..20)
                 .filter(|&seed| {
-                    let level = if thorough { Difficulty::Hard } else { Difficulty::Medium };
+                    let level = if thorough {
+                        Difficulty::Hard
+                    } else {
+                        Difficulty::Medium
+                    };
                     let path = explore(&s, &BTreeMap::new(), Skill::of(level), &mut Rng::new(seed));
                     let end = path.and_then(|p| p.last().copied()).expect("a path");
                     nav.cell(end).is_some_and(|c| nav.cover(c, 2) > 0)
@@ -1556,7 +1569,9 @@ mod tests {
         let world = World::open(SceneKind::Park);
         let nav = NavGrid::new(&world);
         let hider = avatar(1, Role::Hider, Vec2::ZERO);
-        let avatars: Vec<AvatarState> = std::iter::once(hider).chain(others.iter().copied()).collect();
+        let avatars: Vec<AvatarState> = std::iter::once(hider)
+            .chain(others.iter().copied())
+            .collect();
         let mut brain = Brain::new(Role::Hider, Mode::Freeze, level);
         brain.mind = Mind::Hider(Hide::Covered);
         let s = Senses {
@@ -1575,7 +1590,10 @@ mod tests {
         let hider = avatar(1, Role::Hider, Vec2::ZERO);
         let seeker = facing_toward(avatar(2, Role::Seeker, Vec2::new(0.0, -12.0)), hider);
         let fled = |level| matches!(hider_takes(level, &[seeker]), Hide::Fleeing { .. });
-        assert!(!fled(Difficulty::Medium), "medium waits for it to come close");
+        assert!(
+            !fled(Difficulty::Medium),
+            "medium waits for it to come close"
+        );
         assert!(fled(Difficulty::Hard), "hard slips off");
         let mut away = seeker;
         away.body.yaw += std::f32::consts::PI;
@@ -1592,9 +1610,8 @@ mod tests {
         // Beside the frozen hider, looking off to the side.
         let mut guard = avatar(2, Role::Seeker, Vec2::new(2.0, 10.0));
         guard.body.yaw = std::f32::consts::FRAC_PI_2;
-        let rescues = |level, others: &[AvatarState]| {
-            matches!(hider_takes(level, others), Hide::Rescue(_))
-        };
+        let rescues =
+            |level, others: &[AvatarState]| matches!(hider_takes(level, others), Hide::Rescue(_));
         assert!(rescues(Difficulty::Medium, &[mate, guard]));
         assert!(!rescues(Difficulty::Hard, &[mate, guard]));
         assert!(rescues(Difficulty::Hard, &[mate]), "unguarded");
@@ -1644,7 +1661,10 @@ mod tests {
         };
         let (medium, hard) = (shots(Difficulty::Medium), shots(Difficulty::Hard));
         assert!(!medium.is_empty() && !hard.is_empty(), "both shoot");
-        assert!(medium.iter().all(|led| led.abs() < 1e-4), "medium aims at it: {medium:?}");
+        assert!(
+            medium.iter().all(|led| led.abs() < 1e-4),
+            "medium aims at it: {medium:?}"
+        );
         // 0.7 of the way the rival runs while an arrow flies 10 m.
         let ahead = 0.7 * crate::rules::HIDER_SPEED * 10.0 / Weapon::Bow.spec().speed;
         let want = ahead.atan2(10.0);
@@ -1680,7 +1700,10 @@ mod tests {
             heard.get(&(Role::Seeker, PlayerId(2))),
             Some(&(hider.body.pos, Tick(7)))
         );
-        assert!(told(Difficulty::Hard, Mode::Freeze).is_empty(), "hard keeps it");
+        assert!(
+            told(Difficulty::Hard, Mode::Freeze).is_empty(),
+            "hard keeps it"
+        );
     }
 
     #[test]
@@ -1707,7 +1730,10 @@ mod tests {
         };
         let near_tip = |end: Option<Vec2>| end.is_some_and(|e| e.distance(hider.body.pos) < 1.0);
         assert!(near_tip(heads_for(Difficulty::Extreme, 25)), "goes to look");
-        assert!(!near_tip(heads_for(Difficulty::Hard, 25)), "hard never heard");
+        assert!(
+            !near_tip(heads_for(Difficulty::Hard, 25)),
+            "hard never heard"
+        );
         let stale = 20 + 8 * TICK_HZ;
         assert!(!near_tip(heads_for(Difficulty::Extreme, stale)), "old news");
     }
@@ -1722,7 +1748,11 @@ mod tests {
         assert!(seen[&rival.id].vel.x > 0.0, "a step is a run");
         rival.body.pos = Vec2::new(15.0, 9.0);
         spot(&mut seen, &rival, Tick(12));
-        assert_eq!(seen[&rival.id].vel, Vec2::ZERO, "a jump across the map is not");
+        assert_eq!(
+            seen[&rival.id].vel,
+            Vec2::ZERO,
+            "a jump across the map is not"
+        );
     }
 
     #[test]

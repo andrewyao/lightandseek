@@ -5,8 +5,8 @@ use game::rules::{
     BALANCE_STEP, DOWN_SECS, HUNGRY, MAX_BALANCE, MAX_HUMANS, TICK_HZ, max_bots, within_reach,
 };
 use game::{
-    Arms, AvatarView, Beast, Cause, Control, Costume, Difficulty, Dish, Link, LobbyConfig, Member, Mode, Phase,
-    PlayerId, Potion, Refusal, Role, Status, ViewState, Weapon,
+    Arms, AvatarView, Beast, Cause, Control, Costume, Difficulty, Dish, Link, LobbyConfig, Member,
+    Mode, Phase, PlayerId, Potion, Refusal, Role, Status, ViewState, Weapon,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
