@@ -893,7 +893,7 @@ impl Scene {
     /// Rings every pedestal of `world` while `mode` holds its players on
     /// them through the hide, so anyone can see how far is too far.
     pub fn with_pedestals(mut self, world: &World, mode: Mode, phase: Phase) -> Scene {
-        if mode.terms().pedestals && matches!(phase, Phase::Hiding { .. }) {
+        if mode.held(phase) {
             for p in world.starts().iter().take(MAX_PEDESTALS) {
                 self.wedges.push(Wedge {
                     center: Vec3::new(p.x, 0.1, p.y),

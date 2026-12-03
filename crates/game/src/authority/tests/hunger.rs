@@ -279,6 +279,39 @@ fn an_ally_cannot_be_shot_until_only_one_district_is_left_and_then_the_last_stan
 }
 
 #[test]
+fn an_arrow_in_the_air_when_the_pact_ends_strikes_a_former_ally() {
+    let mut net = begun(4);
+    let by_id = districts(&net);
+    let ids: Vec<PlayerId> = by_id.keys().copied().collect();
+    let archer = ids[0];
+    let (allies, rivals): (Vec<PlayerId>, Vec<PlayerId>) =
+        ids[1..].iter().partition(|id| by_id[id] == by_id[&archer]);
+    let ally = allies[0];
+
+    let spot = lane(&mut net);
+    let ahead = spot + Vec2::new(0.0, ARROW_RANGE);
+    let far = far_from(&mut net, &[spot, ahead]);
+    place(&mut net, archer, spot);
+    place(&mut net, ally, ahead);
+    place(&mut net, rivals[0], far);
+    place(&mut net, rivals[1], far + Vec2::new(0.6, 0.0));
+    hider_mut(&mut net, archer).arms = Some(Arms::full(Weapon::Bow));
+
+    aim(&mut net, archer, 1, 0.0, true);
+    for r in &rivals {
+        hider_mut(&mut net, *r).state.status = Status::Died(Cause::Thirst);
+    }
+    aim(&mut net, archer, 2, 0.0, false);
+    assert_eq!(notices(&net.take(1)), [Notice::PactOver]);
+    net.ticks(flight_ticks());
+    assert_eq!(
+        wounds(&mut net, ally),
+        1,
+        "the pact is over for shots in flight too"
+    );
+}
+
+#[test]
 fn a_lone_tribute_and_the_last_of_another_district_fight_on_without_a_pact_to_end() {
     let mut net = begun(3);
     let by_id = districts(&net);

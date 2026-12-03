@@ -244,6 +244,12 @@ pub struct Terms {
 }
 
 impl Mode {
+    /// Whether players are held on their pedestals in `phase`: the hide of
+    /// a mode whose terms hold them.
+    pub fn held(self, phase: Phase) -> bool {
+        self.terms().pedestals && matches!(phase, Phase::Hiding { .. })
+    }
+
     pub fn terms(self) -> Terms {
         let plain = Terms {
             rack_secs: RACK_REFILL_SECS,

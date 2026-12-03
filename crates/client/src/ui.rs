@@ -233,7 +233,7 @@ fn danger(threat: Threat, vitals: Vitals) -> Danger {
 }
 
 pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
-    let held = view.config.mode.terms().pedestals && matches!(view.phase, Phase::Hiding { .. });
+    let held = view.config.mode.held(view.phase);
     let role = match view.me {
         Some(AvatarView {
             status: Status::Down { .. },

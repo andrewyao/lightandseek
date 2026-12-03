@@ -636,8 +636,7 @@ impl Brain {
             } => {
                 let pos = me.body.pos;
                 let terms = s.mode.terms();
-                let seeking = matches!(s.phase, Phase::Seeking { .. });
-                if terms.pedestals && !seeking {
+                if s.mode.held(s.phase) {
                     return still(me.body.yaw);
                 }
                 if let Some(r) = region(s.world, pos) {

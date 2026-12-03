@@ -1328,7 +1328,7 @@ impl Round {
         let zone = self.zone(now);
         let hazard = self.hazard(now);
         let terms = self.mode.terms();
-        let held = terms.pedestals && matches!(self.clock, Clock::Hiding { .. });
+        let held = self.mode.held(self.clock.phase());
         let spared = |role: Role| role == Role::Seeker && !self.mode.combat();
         let Round {
             world,
