@@ -82,42 +82,28 @@ enum Layer {
     Marking,
 }
 
-/// The colour targets of a scene pipeline drawing `layer`. With `hdr`, the
-/// scene pass has two: lit surfaces go to the HDR target, markings to the
-/// overlay, and each pipeline leaves the other alone.
-fn scene_targets(
+/// The one colour target of a scene pipeline drawing `layer`. With `hdr`,
+/// lit surfaces go to the HDR target and markings to the overlay, each in a
+/// pass of its own: WebGL2 cannot mask or blend two targets of one pass
+/// apart (`INDEPENDENT_BLEND`).
+fn scene_target(
     hdr: bool,
     output: wgpu::TextureFormat,
     layer: Layer,
-) -> Vec<Option<wgpu::ColorTargetState>> {
-    let target = |format, blend, on: bool| {
-        Some(wgpu::ColorTargetState {
-            format,
-            blend,
-            write_mask: if on {
-                wgpu::ColorWrites::ALL
-            } else {
-                wgpu::ColorWrites::empty()
-            },
-        })
+) -> wgpu::ColorTargetState {
+    let (format, blend) = match (hdr, layer) {
+        (false, Layer::Lit) => (output, None),
+        (false, Layer::Marking) => (output, Some(wgpu::BlendState::ALPHA_BLENDING)),
+        (true, Layer::Lit) => (HDR_FORMAT, None),
+        (true, Layer::Marking) => (
+            OVERLAY_FORMAT,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        ),
     };
-    match (hdr, layer) {
-        (false, Layer::Lit) => vec![target(output, None, true)],
-        (false, Layer::Marking) => {
-            vec![target(output, Some(wgpu::BlendState::ALPHA_BLENDING), true)]
-        }
-        (true, Layer::Lit) => vec![
-            target(HDR_FORMAT, None, true),
-            target(OVERLAY_FORMAT, None, false),
-        ],
-        (true, Layer::Marking) => vec![
-            target(HDR_FORMAT, None, false),
-            target(
-                OVERLAY_FORMAT,
-                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                true,
-            ),
-        ],
+    wgpu::ColorTargetState {
+        format,
+        blend,
+        write_mask: wgpu::ColorWrites::ALL,
     }
 }
 
@@ -514,7 +500,7 @@ impl Renderer {
                     module: &shader,
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
-                    targets: &scene_targets(hdr, output, layer),
+                    targets: &[Some(scene_target(hdr, output, layer))],
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -626,7 +612,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("fs_sky"),
                 compilation_options: Default::default(),
-                targets: &scene_targets(hdr, output, Layer::Lit),
+                targets: &[Some(scene_target(hdr, output, Layer::Lit))],
             }),
             multiview_mask: None,
             cache: None,
@@ -865,12 +851,10 @@ impl Renderer {
                 ops,
             })
         };
-        let colors = match self.post.as_ref().and_then(|p| p.target.as_ref()) {
-            Some(t) => vec![
-                attach(&t.hdr, clear_to(sky, 1.0)),
-                attach(&t.overlay, clear_to([0.0; 3], 0.0)),
-            ],
-            None => vec![attach(out.view, clear_to(clear, 1.0))],
+        let post = self.post.as_ref().and_then(|p| p.target.as_ref());
+        let colors = match post {
+            Some(t) => [attach(&t.hdr, clear_to(sky, 1.0))],
+            None => [attach(out.view, clear_to(clear, 1.0))],
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene"),
@@ -879,7 +863,12 @@ impl Renderer {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(0.0),
-                    store: wgpu::StoreOp::Discard,
+                    // The overlay pass tests its markings against it.
+                    store: if post.is_some() {
+                        wgpu::StoreOp::Store
+                    } else {
+                        wgpu::StoreOp::Discard
+                    },
                 }),
                 stencil_ops: None,
             }),
@@ -897,6 +886,26 @@ impl Renderer {
         pass.set_pipeline(&self.figure);
         self.draw_figures(&mut pass);
 
+        // Markings go over the scene, or into an overlay of their own.
+        // That pass runs even with none, to clear the overlay.
+        if let Some(t) = post {
+            drop(pass);
+            pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("overlay"),
+                color_attachments: &[attach(&t.overlay, clear_to([0.0; 3], 0.0))],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &self.globals_group, &[]);
+            pass.set_bind_group(1, &self.shadow_group, &[]);
+        }
         if !wedges.is_empty() {
             pass.set_pipeline(&self.wedge);
             pass.set_vertex_buffer(0, self.fan.slice(..));

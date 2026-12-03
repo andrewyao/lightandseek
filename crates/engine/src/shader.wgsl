@@ -645,9 +645,9 @@ fn fs_wedge(in: Fan) -> @location(0) vec4<f32> {
 }
 
 // Into the overlay the post pass lays over the tone-mapped scene,
-// premultiplied.
+// premultiplied, in a pass after the scene's.
 @fragment
-fn fs_wedge_overlay(in: Fan) -> @location(1) vec4<f32> {
+fn fs_wedge_overlay(in: Fan) -> @location(0) vec4<f32> {
     let m = marking(in);
     return vec4<f32>(m.rgb * m.a, m.a);
 }
