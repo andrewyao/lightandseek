@@ -104,7 +104,7 @@ async fn a_seeker_that_reaches_and_faces_a_hider_catches_it() {
     let server = common::start().await;
     let mut a = Client::connect(server.addr(), "a").await;
     let mut b = Client::connect(server.addr(), "b").await;
-    host_starts(&mut a, config(2, 0, 4, 30)).await;
+    host_starts(&mut a, config(2, 0, 20, 30)).await;
 
     play(&mut [&mut a, &mut b], 5, |cs| {
         cs.iter().all(|c| c.view().me.is_some())
@@ -119,8 +119,9 @@ async fn a_seeker_that_reaches_and_faces_a_hider_catches_it() {
     let (sid, hid) = (s.rep.you(), h.rep.you());
 
     // The hider parks a metre behind the frozen seeker, outside its catch
-    // wedge, so only the seeker's own turn can catch it.
-    play(&mut [&mut *s, &mut *h], 40, |cs| {
+    // wedge, so only the seeker's own turn can catch it. Spawns on a big map
+    // lie far apart, so the hiding phase is long enough to walk there.
+    play(&mut [&mut *s, &mut *h], 60, |cs| {
         let (s, h) = (&cs[0], &cs[1]);
         let hiding = matches!(h.view().phase, Phase::Hiding { .. });
         let hmove = {
