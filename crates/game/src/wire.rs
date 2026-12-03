@@ -10,15 +10,16 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::hazard::Hazard;
 use crate::model::{
-    AvatarState, Cause, Input, LobbyConfig, Member, Phase, PlayerId, Projectile, Refusal, Role,
-    Tick,
+    AvatarState, Cause, Input, LobbyConfig, Member, Notice, Phase, PlayerId, Projectile, Refusal,
+    Role, Tick,
 };
 use crate::rules::{Vitals, Zone};
 use crate::weapon::Arms;
 use crate::world::World;
 
-pub(crate) const VERSION: u8 = 15;
+pub(crate) const VERSION: u8 = 16;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +98,8 @@ pub(crate) enum ServerMsg {
         /// Shots in flight, and those that landed this tick, in firing
         /// order. A machine gunner keeps about six in the air.
         flights: Vec<Projectile>,
+        /// The arena's hazard as it lies this tick, in `Mode::Hunger`.
+        hazard: Option<Hazard>,
     },
     Caught {
         hider: PlayerId,
@@ -138,6 +141,8 @@ pub(crate) enum ServerMsg {
         by: PlayerId,
         left: u8,
     },
+    /// The arena has begun a hazard, or ended the districts' pact.
+    Notice(Notice),
 }
 
 pub(crate) fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
@@ -162,12 +167,16 @@ pub(crate) fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, Wi
 }
 
 /// A message from the room, with any world in it held to
-/// `World::within_limits`: the client loops over a world's sizes, so an
-/// oversized one is as malformed as a truncated one.
+/// `World::within_limits`, and any hazard to `Hazard::within_limits`: the
+/// client loops over a world's sizes and draws a hazard's, so an oversized
+/// one is as malformed as a truncated one.
 pub(crate) fn decode_server(bytes: &[u8]) -> Result<ServerMsg, WireError> {
     let msg: ServerMsg = decode(bytes)?;
     match &msg {
         ServerMsg::RoundStart { world, .. } if !world.within_limits() => Err(WireError::Malformed),
+        ServerMsg::Snapshot {
+            hazard: Some(h), ..
+        } if !h.within_limits() => Err(WireError::Malformed),
         _ => Ok(msg),
     }
 }
@@ -293,6 +302,7 @@ mod tests {
                 role: Role::Hider,
                 status: crate::model::Status::Active,
                 armed: Some(Weapon::Pistol),
+                district: Some(crate::model::District(3)),
             }],
             zone: Zone {
                 center: Vec2::new(1.0, -2.0),
@@ -326,6 +336,7 @@ mod tests {
                 yaw: 0.0,
                 landed: false,
             }],
+            hazard: None,
         };
         let snapshot = |y: f32, vy: f32| snapshot_with(y, vy, 0.5);
         let Ok(ServerMsg::Snapshot {
@@ -436,8 +447,8 @@ mod tests {
         assert_eq!(decode::<World>(&bytes), Ok(world));
         // The prop's material is the last byte before the empty spawn, pad,
         // spring, food, and flask lists, the 4-byte ceiling, and the empty
-        // rack and water lists.
-        let at = bytes.len() - 12;
+        // rack, water, and pedestal lists.
+        let at = bytes.len() - 13;
         assert_eq!(bytes[at], Material::Water as u8);
         bytes[at] = 200;
         assert_eq!(decode::<World>(&bytes).err(), Some(WireError::Malformed));
@@ -465,8 +476,149 @@ mod tests {
             role: Role::Seeker,
             status: down,
             armed: None,
+            district: None,
         });
         assert_eq!(decode::<AvatarState>(&bytes).map(|a| a.status), Ok(down));
+    }
+
+    fn with_hazard(hazard: Option<Hazard>) -> ServerMsg {
+        ServerMsg::Snapshot {
+            tick: Tick(1),
+            phase: crate::model::Phase::Seeking { until: Tick(90) },
+            ack: Tick(0),
+            avatars: vec![AvatarState {
+                id: PlayerId(1),
+                body: crate::model::Body::default(),
+                role: Role::Hider,
+                status: Status::Died(Cause::Fire),
+                armed: None,
+                district: Some(crate::model::District(2)),
+            }],
+            zone: Zone::EVERYWHERE,
+            food: 0,
+            vitals: None,
+            flasks: 0,
+            racks: 0,
+            arms: None,
+            flights: Vec::new(),
+            hazard,
+        }
+    }
+
+    #[test]
+    fn a_district_every_hazard_and_every_notice_round_trip() {
+        use crate::geom::Aabb2;
+        use crate::model::{District, Edge};
+        for hazard in [
+            Hazard::Fire {
+                band: Aabb2::centered(Vec2::new(0.0, -60.0), Vec2::new(80.0, 2.5)),
+            },
+            Hazard::Fog {
+                center: Vec2::new(12.0, -30.0),
+                radius: 21.5,
+            },
+            Hazard::Flood { rise: 9.6 },
+        ] {
+            let bytes = encode(&with_hazard(Some(hazard)));
+            let Ok(ServerMsg::Snapshot {
+                hazard: back,
+                avatars,
+                ..
+            }) = decode_server(&bytes)
+            else {
+                panic!("{hazard:?} did not decode");
+            };
+            assert_eq!(back, Some(hazard));
+            assert_eq!(avatars[0].district, Some(District(2)));
+            assert_eq!(avatars[0].status, Status::Died(Cause::Fire));
+        }
+        let notices = Edge::ALL
+            .map(|from| Notice::Fire { from })
+            .into_iter()
+            .chain([Notice::Fog, Notice::Flood, Notice::PactOver]);
+        for notice in notices {
+            let Ok(ServerMsg::Notice(back)) = decode_server(&encode(&ServerMsg::Notice(notice)))
+            else {
+                panic!("{notice:?} did not decode");
+            };
+            assert_eq!(back, notice);
+        }
+        for cause in [
+            Cause::Hunger,
+            Cause::Pedestal,
+            Cause::Fire,
+            Cause::Fog,
+            Cause::Flood,
+        ] {
+            let msg = ServerMsg::Died {
+                hider: PlayerId(4),
+                cause,
+            };
+            let Ok(ServerMsg::Died { cause: back, .. }) = decode_server(&encode(&msg)) else {
+                panic!("{cause:?} did not decode");
+            };
+            assert_eq!(back, cause);
+        }
+    }
+
+    #[test]
+    fn a_hazard_that_is_not_finite_or_beyond_reach_or_unknown_is_malformed() {
+        let malformed = |msg: &ServerMsg| decode_server(&encode(msg)).err();
+        for bad in [
+            Hazard::Fog {
+                center: Vec2::ZERO,
+                radius: f32::NAN,
+            },
+            Hazard::Fog {
+                center: Vec2::new(f32::INFINITY, 0.0),
+                radius: 1.0,
+            },
+            Hazard::Fog {
+                center: Vec2::ZERO,
+                radius: 1e9,
+            },
+            Hazard::Fog {
+                center: Vec2::ZERO,
+                radius: -3.0,
+            },
+            Hazard::Flood { rise: f32::NAN },
+            Hazard::Flood { rise: 1e9 },
+            Hazard::Fire {
+                band: crate::geom::Aabb2 {
+                    min: Vec2::new(-1e9, 0.0),
+                    max: Vec2::new(1e9, 5.0),
+                },
+            },
+        ] {
+            assert_eq!(
+                malformed(&with_hazard(Some(bad))),
+                Some(WireError::Malformed),
+                "{bad:?}"
+            );
+        }
+        assert!(decode_server(&encode(&with_hazard(None))).is_ok());
+
+        let mut bytes = encode(&Hazard::Flood { rise: 1.0 });
+        assert_eq!(bytes[1], 2, "the flood is the third hazard");
+        bytes[1] = 3;
+        assert_eq!(decode::<Hazard>(&bytes).err(), Some(WireError::Malformed));
+        let mut bytes = encode(&Notice::PactOver);
+        bytes[1] += 1;
+        assert_eq!(decode::<Notice>(&bytes).err(), Some(WireError::Malformed));
+        let mut bytes = encode(&Notice::Fire {
+            from: crate::model::Edge::East,
+        });
+        bytes[2] += 1;
+        assert_eq!(decode::<Notice>(&bytes).err(), Some(WireError::Malformed));
+        let mut bytes = encode(&Cause::Flood);
+        bytes[1] += 1;
+        assert_eq!(decode::<Cause>(&bytes).err(), Some(WireError::Malformed));
+        let mut bytes = encode(&crate::model::Mode::Hunger);
+        bytes[1] += 1;
+        assert_eq!(
+            decode::<crate::model::Mode>(&bytes).err(),
+            Some(WireError::Malformed)
+        );
     }
 
     #[test]

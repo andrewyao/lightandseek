@@ -204,6 +204,7 @@ mod tests {
             control: Control::Human,
             armed: None,
             costume: game::Costume::Person,
+            district: None,
         }
     }
 

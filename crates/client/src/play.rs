@@ -27,6 +27,8 @@ use crate::collab::{Got, Session, Socket};
 pub type Shared = Rc<RefCell<Play>>;
 
 const TOAST_MS: f64 = 3000.0;
+/// What the arena announces stays up longer: it says what to do.
+const NOTICE_MS: f64 = 6000.0;
 const MAX_DPR: f64 = 2.0;
 
 pub fn now_ms() -> f64 {
@@ -217,6 +219,10 @@ impl Play {
                     until_ms: now + TOAST_MS,
                 });
             }
+            Some(Event::Notice(notice)) => self.toasts.push(Toast {
+                text: ui::notice(notice),
+                until_ms: now + NOTICE_MS,
+            }),
             Some(Event::Refused(why)) => self.ui.refused.set(Some(ui::refusal(why))),
             Some(Event::Roster) => self.ui.refused.set(None),
             Some(Event::RoundEnd { .. } | Event::Replaced) | None => {}
@@ -324,6 +330,8 @@ impl Play {
         let (camera, scene) = draw::shot(world, &avatars, &cam, zoom, own, aspect, &self.gaits);
         let mut scene = scene
             .with_supplies(view.zone, &view.food, &view.flasks, &view.racks)
+            .with_hazard(view.hazard, world)
+            .with_pedestals(world, view.config.mode, view.phase)
             .with_reach(view.tuning.catch_dist)
             .with_mode(view.config.mode)
             .with_flights(&view.flights);

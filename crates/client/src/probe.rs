@@ -34,9 +34,13 @@ pub struct Probe {
     pub water: Option<f32>,
     /// How far through eating the food underfoot, 0 to 1.
     pub chew: Option<f32>,
-    /// You stand in the danger zone, and the seconds you have left there.
+    /// You stand in the danger zone or the arena's hazard, the seconds you
+    /// have left there, and what would kill you.
     pub danger: bool,
     pub danger_left: Option<f32>,
+    pub threat: Option<String>,
+    /// The arena's hazard as it lies now, such as `Fog { center, radius }`.
+    pub hazard: Option<String>,
     /// The safe zone's centre (x, z), half widths (x, z), and ceiling.
     pub zone: Option<[f32; 5]>,
     /// Ripe food as `[x, y]`, with the dish's name alongside.
@@ -80,6 +84,8 @@ pub struct Avatar {
     pub status: String,
     /// The weapon in hand, as everyone sees it.
     pub armed: Option<String>,
+    /// Its district, numbered from 0, while a pact holds.
+    pub district: Option<u8>,
 }
 
 #[derive(Debug, Serialize)]
@@ -125,6 +131,8 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
         water: None,
         chew: None,
         danger: false,
+        threat: None,
+        hazard: None,
         danger_left: None,
         zone: None,
         ripe_food: Vec::new(),
@@ -180,6 +188,7 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
                 role: name(a.role),
                 status: name(a.status),
                 armed: a.armed.map(name),
+                district: a.district.map(|d| d.0),
             })
             .collect();
     p.world = v.world.map(|w| World {
@@ -199,8 +208,13 @@ pub fn probe(view: Option<&ViewState<'_>>, camera: Camera, yaw: f32, gpu: &str) 
     });
     p.food = v.vitals.map(|v| v.food);
     p.water = v.vitals.map(|v| v.water);
-    p.danger = v.danger;
-    p.danger_left = v.vitals.filter(|_| v.danger).map(|v| v.danger_left());
+    p.danger = v.threat.is_some();
+    p.danger_left = v
+        .vitals
+        .zip(v.threat)
+        .map(|(vitals, t)| vitals.danger_left(t.harm));
+    p.threat = v.threat.map(|t| name(t.cause));
+    p.hazard = v.hazard.map(name);
     p.zone = v
         .zone
         .map(|z| [z.center.x, z.center.y, z.half.x, z.half.y, z.ceiling]);

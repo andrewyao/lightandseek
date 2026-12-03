@@ -7,6 +7,7 @@
 mod arena;
 mod carnival;
 mod city;
+mod cornucopia;
 mod forest;
 mod kitchen;
 pub(crate) mod nav;
@@ -204,6 +205,7 @@ impl Dish {
             SceneKind::Arena => &[Dish::EnergyBar, Dish::Pretzel, Dish::Sandwich],
             SceneKind::Royale => &[Dish::Apple, Dish::Bread, Dish::Cheese, Dish::Berries],
             SceneKind::Warfront => &[Dish::Ration, Dish::Bread, Dish::Nuts],
+            SceneKind::Cornucopia => &[Dish::Berries, Dish::Nuts, Dish::Mushroom],
         }
     }
 }
@@ -291,6 +293,10 @@ pub struct World {
     /// Open water at ground level, such as a river: walkers wade through
     /// it slowly and may drink from it. At most `MAX_WATER`.
     pub water: Vec<Footprint>,
+    /// Where a round that holds its players through a countdown stands
+    /// them, at most `MAX_SPAWNS`. Empty in a world built without any,
+    /// where the spawns serve.
+    pub pedestals: Vec<Vec2>,
 }
 
 impl World {
@@ -309,6 +315,17 @@ impl World {
             ceiling: 10.0,
             racks: Vec::new(),
             water: Vec::new(),
+            pedestals: Vec::new(),
+        }
+    }
+
+    /// Where a countdown holds its players: the pedestals, or the spawns
+    /// in a world with none.
+    pub fn starts(&self) -> &[Vec2] {
+        if self.pedestals.is_empty() {
+            &self.spawns
+        } else {
+            &self.pedestals
         }
     }
 
@@ -356,6 +373,8 @@ impl World {
             && self.solids.len() <= MAX_SOLIDS
             && self.props.len() <= MAX_PROPS
             && self.spawns.len() <= MAX_SPAWNS
+            && self.pedestals.len() <= MAX_SPAWNS
+            && self.pedestals.iter().all(|&p| near2(p))
             && self.pads.len() <= MAX_PADS
             && self.springs.len() <= MAX_SPRINGS
             && self.food.len() <= MAX_FOOD
@@ -388,6 +407,14 @@ impl World {
     /// Whether feet at `p`, `y` up, stand in open water.
     pub fn in_water(&self, p: Vec2, y: f32) -> bool {
         y <= crate::physics::STEP_UP && self.water.iter().any(|w| w.distance(p) <= 0.0)
+    }
+
+    /// Whether feet at `p`, `y` up, stand in water to drink: open water,
+    /// or a spring.
+    pub fn wet(&self, p: Vec2, y: f32) -> bool {
+        self.in_water(p, y)
+            || y <= crate::physics::STEP_UP
+                && self.springs.iter().any(|w| w.center.distance(p) < w.radius)
     }
 
     /// Whether a level ray at height `y` from `a` reaches `b`. Solids no
@@ -426,9 +453,17 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             SceneKind::Arena => arena::build(&mut b),
             SceneKind::Royale => royale::build(&mut b),
             SceneKind::Warfront => warfront::build(&mut b),
+            SceneKind::Cornucopia => cornucopia::build(&mut b),
         }
-        let (bounds, solids, props, pads, water, camps) =
-            (b.bounds, b.solids, b.props, b.pads, b.water, b.camps);
+        let (bounds, solids, props, pads, water, camps, pedestals) = (
+            b.bounds,
+            b.solids,
+            b.props,
+            b.pads,
+            b.water,
+            b.camps,
+            b.pedestals,
+        );
         let mut world = World {
             kind,
             bounds,
@@ -442,12 +477,20 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             ceiling: 0.0,
             racks: Vec::new(),
             water,
+            pedestals: Vec::new(),
         };
         world.ceiling = ceiling(&world);
         let grid = NavGrid::new(&world);
         let connected = grid.connectivity();
         world.spawns = grid.spawns(&mut rng, spawns_for(kind), &camps);
-        supplies(&mut world, &grid, &mut rng);
+        world.pedestals = pedestals
+            .into_iter()
+            .filter(|&p| grid.in_largest(p))
+            .collect();
+        match kind {
+            SceneKind::Cornucopia => cornucopia::stock(&mut world, &grid, &mut rng),
+            _ => supplies(&mut world, &grid, &mut rng),
+        }
         let central = world.food.iter().take(CENTRAL_FOOD).count();
         if connected >= MIN_CONNECTED
             && world.spawns.len() == spawns_for(kind)
@@ -585,6 +628,8 @@ struct Builder<'a> {
     /// Where the spawns lie, shared out evenly, when a scene has sides.
     /// Empty for anywhere.
     camps: Vec<Aabb2>,
+    /// Where a countdown stands its players, when a scene sets them out.
+    pedestals: Vec<Vec2>,
 }
 
 impl<'a> Builder<'a> {
@@ -599,6 +644,7 @@ impl<'a> Builder<'a> {
             structure: 0,
             water: Vec::new(),
             camps: Vec::new(),
+            pedestals: Vec::new(),
         }
     }
 
@@ -983,7 +1029,8 @@ mod tests {
 
     #[test]
     fn every_world_has_water_and_food_safe_from_the_final_zone() {
-        for kind in SceneKind::ALL {
+        let stocks_itself = |kind: &SceneKind| *kind == SceneKind::Cornucopia;
+        for kind in SceneKind::ALL.into_iter().filter(|k| !stocks_itself(k)) {
             for seed in 0..seeds(kind, 100) {
                 let w = World::generate(kind, seed);
                 let safe = crate::rules::zone(&w, 1.0);

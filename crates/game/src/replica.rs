@@ -15,13 +15,15 @@
 use std::collections::VecDeque;
 
 use crate::geom::{Vec2, Vec3};
+use crate::hazard::Hazard;
 use crate::model::{
-    AvatarState, Body, Cause, Control, Costume, Input, LobbyConfig, Member, Phase, PlayerId,
-    Projectile, Refusal, Role, Status, Tick,
+    AvatarState, Body, Cause, Control, Costume, District, Input, LobbyConfig, Member, Notice,
+    Phase, PlayerId, Projectile, Refusal, Role, Status, Tick,
 };
 use crate::physics;
 use crate::rules::{
-    MAX_FLASKS, MAX_FOOD, MAX_RACKS, TICK_HZ, Tuning, Vitals, Zone, costume, mobility,
+    self, Allegiance, MAX_FLASKS, MAX_FOOD, MAX_RACKS, TICK_HZ, Threat, Tuning, Vitals, Zone,
+    costume, mobility,
 };
 use crate::weapon::{Arms, Weapon};
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
@@ -77,6 +79,8 @@ pub enum Event {
         by: PlayerId,
         left: u8,
     },
+    /// The arena has begun a hazard, or ended the districts' pact.
+    Notice(Notice),
 }
 
 /// One avatar as the engine should draw it.
@@ -91,6 +95,18 @@ pub struct AvatarView {
     pub armed: Option<Weapon>,
     /// What it wears.
     pub costume: Costume,
+    /// Its district while a pact holds.
+    pub district: Option<District>,
+}
+
+impl AvatarView {
+    pub fn allegiance(&self) -> Allegiance {
+        Allegiance {
+            id: self.id,
+            role: self.role,
+            district: self.district,
+        }
+    }
 }
 
 /// Everything the engine and HUD read for one frame.
@@ -128,9 +144,11 @@ pub struct ViewState<'a> {
     pub down_left: Option<f32>,
     /// Your meters, while you are in play.
     pub vitals: Option<Vitals>,
-    /// Your predicted avatar is a hider standing in the danger zone during
-    /// the seek.
-    pub danger: bool,
+    /// What is killing your predicted avatar where it stands, and how
+    /// fast: the danger zone or the arena's hazard, during the seek.
+    pub threat: Option<Threat>,
+    /// The arena's hazard as it lies now.
+    pub hazard: Option<Hazard>,
     /// The numbers the lobby's balance sets, as prediction runs them.
     pub tuning: Tuning,
 }
@@ -181,6 +199,7 @@ pub struct Replica {
     racks: u8,
     arms: Option<Arms>,
     vitals: Option<Vitals>,
+    hazard: Option<Hazard>,
 }
 
 impl Replica {
@@ -235,6 +254,7 @@ impl Replica {
             racks: 0,
             arms: None,
             vitals: None,
+            hazard: None,
         })
     }
 
@@ -281,8 +301,10 @@ impl Replica {
                 racks,
                 arms,
                 flights,
+                hazard,
             } => {
                 self.observe_clock(tick, now_ms);
+                self.hazard = hazard;
                 self.phase = phase;
                 self.zone = zone;
                 self.food = food;
@@ -313,6 +335,7 @@ impl Replica {
             ServerMsg::Shot { by } => Some(Event::Shot { by }),
             ServerMsg::Downed { player, by } => Some(Event::Downed { player, by }),
             ServerMsg::Wounded { player, by, left } => Some(Event::Wounded { player, by, left }),
+            ServerMsg::Notice(notice) => Some(Event::Notice(notice)),
         })
     }
 
@@ -427,6 +450,7 @@ impl Replica {
             control: Control::Human,
             armed: s.armed,
             costume: dress(s.id, s.role),
+            district: s.district,
         });
         let at = self.server_ticks(now_ms) - INTERP_MS / TICK_MS;
         let others = match self.snapshots.back() {
@@ -443,6 +467,7 @@ impl Replica {
                     control: control(a.id),
                     armed: a.armed,
                     costume: dress(a.id, a.role),
+                    district: a.district,
                 })
                 .collect(),
         };
@@ -497,11 +522,15 @@ impl Replica {
                 .map(|(_, b)| *b)
                 .collect()
         });
-        let danger = matches!(self.phase, Phase::Seeking { .. })
-            && self.vitals.is_some()
-            && me.is_some_and(|m| {
-                (m.role == Role::Hider || self.config.mode.combat()) && !self.zone.contains(m.body)
-            });
+        let mortal = |m: &AvatarView| {
+            matches!(self.phase, Phase::Seeking { .. })
+                && self.vitals.is_some()
+                && (m.role == Role::Hider || self.config.mode.combat())
+        };
+        let threat = me
+            .filter(mortal)
+            .zip(self.round.as_ref())
+            .and_then(|(m, r)| rules::threat(&r.world, self.zone, self.hazard, m.body));
         ViewState {
             you: self.you,
             host: self.host,
@@ -522,7 +551,8 @@ impl Replica {
             flights: self.flights(at),
             down_left,
             vitals: self.vitals,
-            danger,
+            threat,
+            hazard: self.round.as_ref().and(self.hazard),
             tuning: Tuning::new(self.config.balance),
         }
     }
@@ -639,6 +669,7 @@ mod tests {
             racks: 0,
             arms: None,
             flights,
+            hazard: None,
         })
     }
 

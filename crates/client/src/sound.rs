@@ -278,7 +278,11 @@ pub fn event(view: &ViewState<'_>, at: Option<Vec2>, e: &Event) -> Option<Cue> {
         }
         Event::Thawed { hider, by } if hider == you || by == you => Some(Cue::Thaw { near: 1.0 }),
         Event::Thawed { hider, .. } => near_to(view, at, hider).map(|near| Cue::Thaw { near }),
-        Event::Died { .. } | Event::Roster | Event::Refused(_) | Event::Replaced => None,
+        Event::Died { .. }
+        | Event::Roster
+        | Event::Refused(_)
+        | Event::Replaced
+        | Event::Notice(_) => None,
     }
 }
 
@@ -401,6 +405,7 @@ pub(crate) mod tests {
             control: Control::Human,
             armed: None,
             costume: Costume::Person,
+            district: None,
         }
     }
 
@@ -429,7 +434,8 @@ pub(crate) mod tests {
             flights: Vec::new(),
             down_left: None,
             vitals: Some(Vitals::FULL),
-            danger: false,
+            threat: None,
+            hazard: None,
             tuning: game::rules::Tuning::default(),
         }
     }

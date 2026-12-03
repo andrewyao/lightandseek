@@ -8,10 +8,10 @@ use engine::figure::{self, Character, Figure, Joint, Pose};
 use engine::{
     Environment, FollowCamera, Instance, Material, SceneDraw, Shape, View, Wedge, facing,
 };
-use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE, Tuning};
+use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE, PEDESTAL_RADIUS, Tuning};
 use game::{
-    AvatarView, Beast, Body, Costume, Flask, Food, Mode, PlayerId, Projectile, Rack, Role,
-    SceneKind, Status, Vec2, ViewState, Weapon, World, Zone,
+    AvatarView, Beast, Body, Costume, Flask, Food, Hazard, Mode, Phase, PlayerId, Projectile, Rack,
+    Role, SceneKind, Status, Vec2, ViewState, Weapon, World, Zone,
 };
 use glam::{Mat3, Mat4, Quat, Vec3};
 
@@ -60,6 +60,22 @@ const THROWN: f32 = 1.6;
 /// A player a shot has down is drawn at this share of its colour.
 const DOWN_SHADE: f32 = 0.4;
 const PAD: [f32; 3] = [0.25, 0.95, 1.0];
+const EMBER: [f32; 3] = [1.0, 0.32, 0.05];
+const FLAME: [f32; 3] = [1.0, 0.72, 0.12];
+/// A flame stands every this far along a wall of fire, at most
+/// `MAX_FLAMES` to a rank: the wall's length comes from the network.
+const FLAME_STEP: f32 = 2.2;
+const MAX_FLAMES: usize = 96;
+const FLAME_LOW: f32 = 1.2;
+const FLAME_HIGH: f32 = 3.0;
+const FOG: [f32; 4] = [0.5, 0.74, 0.3, 0.2];
+/// A fog bank is drawn as this many sheets, ground to `FOG_HEIGHT`.
+const FOG_SHEETS: usize = 6;
+const FOG_HEIGHT: f32 = 4.0;
+const FLOOD: [f32; 3] = [0.2, 0.42, 0.6];
+/// The ring a countdown draws on each pedestal.
+const HELD: [f32; 4] = [1.0, 0.85, 0.3, 0.4];
+const MAX_PEDESTALS: usize = 256;
 const DANGER: [f32; 3] = [1.0, 0.12, 0.1];
 /// The zone's edge is drawn as glowing strips this wide.
 const EDGE_WIDTH: f32 = 0.15;
@@ -687,6 +703,13 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground_material: Material::Grass,
             fog: [40.0, 125.0],
         },
+        SceneKind::Cornucopia => Environment {
+            sky: [0.56, 0.74, 0.94],
+            ground: [0.3, 0.44, 0.2],
+            sun: Vec3::new(0.25, 1.0, -0.35),
+            ground_material: Material::Grass,
+            fog: [42.0, 130.0],
+        },
     }
 }
 
@@ -764,6 +787,121 @@ impl Scene {
                     Instance::new(Shape::Box, center, size, 0.0, DANGER)
                         .with_material(Material::Glow),
                 );
+            }
+        }
+        self
+    }
+
+    /// Adds the arena's `hazard` as it lies now: a wall of fire as a
+    /// glowing strip under two ranks of leaping flames, a fog bank as
+    /// stacked sheets of haze, a flood as every water and spring of
+    /// `world` swollen past its banks.
+    pub fn with_hazard(mut self, hazard: Option<Hazard>, world: &World) -> Scene {
+        match hazard {
+            None => {}
+            Some(Hazard::Fire { band }) => {
+                let (c, size) = (band.center(), band.max - band.min);
+                self.instances.push(
+                    Instance::new(
+                        Shape::Box,
+                        Vec3::new(c.x, 0.05, c.y),
+                        Vec3::new(size.x, 0.1, size.y),
+                        0.0,
+                        EMBER,
+                    )
+                    .with_material(Material::Glow),
+                );
+                let along_x = size.x >= size.y;
+                let (long, deep) = if along_x {
+                    (size.x, size.y)
+                } else {
+                    (size.y, size.x)
+                };
+                let n = ((long / FLAME_STEP) as usize).min(MAX_FLAMES);
+                let step = long / n.max(1) as f32;
+                for rank in [0.25, 0.75] {
+                    for i in 0..n {
+                        let seed = i as f32 * 1.7 + rank * 9.0;
+                        let leap = 0.5 + 0.5 * (self.seconds * 7.0 + seed).sin();
+                        let high = FLAME_LOW + (FLAME_HIGH - FLAME_LOW) * leap;
+                        let a = (i as f32 + 0.5 + 0.3 * seed.sin()) * step;
+                        let d = deep * rank;
+                        let at = if along_x {
+                            Vec2::new(band.min.x + a, band.min.y + d)
+                        } else {
+                            Vec2::new(band.min.x + d, band.min.y + a)
+                        };
+                        let wide = deep.min(1.1);
+                        self.instances.push(
+                            Instance::new(
+                                Shape::Box,
+                                Vec3::new(at.x, high / 2.0, at.y),
+                                Vec3::new(wide, high, wide),
+                                seed,
+                                if i % 2 == 0 { FLAME } else { EMBER },
+                            )
+                            .with_material(Material::Glow),
+                        );
+                    }
+                }
+            }
+            Some(Hazard::Fog { center, radius }) => {
+                for k in 0..FOG_SHEETS {
+                    let t = k as f32 / (FOG_SHEETS - 1) as f32;
+                    self.wedges.push(Wedge {
+                        center: Vec3::new(center.x, 0.25 + t * (FOG_HEIGHT - 0.4), center.y),
+                        yaw: 0.0,
+                        half_angle: std::f32::consts::PI,
+                        radius: radius * (1.0 - 0.06 * t),
+                        color: FOG,
+                    });
+                }
+            }
+            Some(Hazard::Flood { rise }) => {
+                let water = world.water.iter().take(game::MAX_WATER).copied();
+                let springs = world.springs.iter().map(|s| game::Footprint::Circle {
+                    center: s.center,
+                    radius: s.radius,
+                });
+                for w in water.chain(springs) {
+                    let (shape, c, size) = match w {
+                        game::Footprint::Circle { center, radius } => {
+                            let d = 2.0 * (radius + rise);
+                            (Shape::Cylinder, center, Vec2::new(d, d))
+                        }
+                        game::Footprint::Aabb(a) => {
+                            let a = a.grow(rise);
+                            (Shape::Box, a.center(), a.max - a.min)
+                        }
+                    };
+                    self.instances.push(
+                        Instance::new(
+                            shape,
+                            Vec3::new(c.x, 0.06, c.y),
+                            Vec3::new(size.x, 0.05, size.y),
+                            0.0,
+                            FLOOD,
+                        )
+                        .with_material(Material::Water),
+                    );
+                }
+            }
+        }
+        self
+    }
+
+    /// Rings every pedestal of `world` while `mode` holds its players on
+    /// them through the hide, so anyone can see how far is too far.
+    pub fn with_pedestals(mut self, world: &World, mode: Mode, phase: Phase) -> Scene {
+        if mode.terms().pedestals && matches!(phase, Phase::Hiding { .. }) {
+            for p in world.starts().iter().take(MAX_PEDESTALS) {
+                self.wedges.push(Wedge {
+                    center: Vec3::new(p.x, 0.1, p.y),
+                    yaw: 0.0,
+                    half_angle: std::f32::consts::PI,
+                    radius: PEDESTAL_RADIUS,
+                    color: HELD,
+                });
             }
         }
         self
@@ -1077,6 +1215,7 @@ mod tests {
             control: Control::Human,
             armed: None,
             costume: Costume::Person,
+            district: None,
         }
     }
 

@@ -5,8 +5,9 @@ use game::rules::{
     BALANCE_STEP, DOWN_SECS, HUNGRY, MAX_BALANCE, MAX_HUMANS, TICK_HZ, max_bots, within_reach,
 };
 use game::{
-    Arms, AvatarView, Beast, Cause, Control, Costume, Difficulty, Dish, Link, LobbyConfig, Member,
-    Mode, Phase, PlayerId, Potion, Refusal, Role, Status, ViewState, Weapon,
+    Arms, AvatarView, Beast, Cause, Control, Costume, Difficulty, Dish, Edge, Link, LobbyConfig,
+    Member, Mode, Notice, Phase, PlayerId, Potion, Refusal, Role, Status, Threat, ViewState,
+    Vitals, Weapon,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -96,8 +97,8 @@ pub struct Hud {
     pub watching: Option<String>,
     /// Your food and water in whole percent, while you are in play.
     pub meters: Option<Meters>,
-    /// Whole seconds before the danger zone kills you, while you stand in it.
-    pub danger: Option<u32>,
+    /// What is killing you where you stand, and how long you have.
+    pub danger: Option<Danger>,
     /// Ripe food underfoot, while you are in play.
     pub snack: Option<Snack>,
     /// The potion at work on you, while you are in play.
@@ -167,10 +168,72 @@ pub fn death(name: &str, cause: Cause) -> String {
     match cause {
         Cause::Thirst => format!("{name} died of thirst"),
         Cause::Zone => format!("{name} was lost to the danger zone"),
+        Cause::Hunger => format!("{name} starved"),
+        Cause::Pedestal => format!("{name} stepped off the pedestal too soon"),
+        Cause::Fire => format!("{name} burned in the wall of fire"),
+        Cause::Fog => format!("{name} choked in the fog"),
+        Cause::Flood => format!("{name} drowned in the flood"),
+    }
+}
+
+/// What the dead read while they watch the rest of the round.
+fn fate(cause: Cause) -> &'static str {
+    match cause {
+        Cause::Thirst => "Died of thirst, spectating",
+        Cause::Zone => "Lost to the zone, spectating",
+        Cause::Hunger => "Starved, spectating",
+        Cause::Pedestal => "Left the pedestal too soon, spectating",
+        Cause::Fire => "Burned, spectating",
+        Cause::Fog => "Poisoned by the fog, spectating",
+        Cause::Flood => "Drowned, spectating",
+    }
+}
+
+/// The toast for something the arena announces.
+pub fn notice(notice: Notice) -> String {
+    match notice {
+        Notice::Fire { from } => format!(
+            "A wall of fire is sweeping in from the {}. Run, or stand in water",
+            match from {
+                Edge::South => "south",
+                Edge::North => "north",
+                Edge::West => "west",
+                Edge::East => "east",
+            }
+        ),
+        Notice::Fog => "Poison fog is spreading. Get clear of it".into(),
+        Notice::Flood => "The waters are rising. Get away from them, or climb".into(),
+        Notice::PactOver => "One district is left: its pact is over. Last one standing wins".into(),
+    }
+}
+
+/// What stands between you and death where you are, on the HUD.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Danger {
+    /// Whole seconds before it kills you.
+    pub seconds: u32,
+    pub title: &'static str,
+    pub note: &'static str,
+}
+
+fn danger(threat: Threat, vitals: Vitals) -> Danger {
+    let (title, note) = match threat.cause {
+        Cause::Fire => ("Fire", "Run from the flames, or stand in water."),
+        Cause::Fog => ("Poison fog", "Get out of the fog."),
+        Cause::Flood => ("Flood", "Get away from the water, or climb."),
+        Cause::Zone | Cause::Thirst | Cause::Hunger | Cause::Pedestal => {
+            ("Danger zone", "Get back inside the red lines.")
+        }
+    };
+    Danger {
+        seconds: vitals.danger_left(threat.harm).ceil() as u32,
+        title,
+        note,
     }
 }
 
 pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
+    let held = view.config.mode.terms().pedestals && matches!(view.phase, Phase::Hiding { .. });
     let role = match view.me {
         Some(AvatarView {
             status: Status::Down { .. },
@@ -186,13 +249,31 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
             ..
         }) => "Turning into a seeker".into(),
         Some(AvatarView {
-            status: Status::Died(Cause::Thirst),
+            status: Status::Died(cause),
             ..
-        }) => "Died of thirst, spectating".into(),
+        }) => fate(cause).into(),
+        Some(_) if held => "Stay on your pedestal until the countdown ends".into(),
         Some(AvatarView {
-            status: Status::Died(Cause::Zone),
+            district: Some(district),
+            id,
             ..
-        }) => "Lost to the zone, spectating".into(),
+        }) => {
+            let ally = view
+                .others
+                .iter()
+                .find(|o| o.district == Some(district) && o.id != id && o.status.in_play());
+            match ally {
+                Some(a) => format!(
+                    "District {} · {} is your ally",
+                    u32::from(district.0) + 1,
+                    name_of(view.roster, a.id)
+                ),
+                None => format!(
+                    "District {} · your ally has fallen",
+                    u32::from(district.0) + 1
+                ),
+            }
+        }
         Some(_) if view.config.mode.free_for_all() => "Every rival is a target".into(),
         Some(m) if view.config.mode == Mode::Warfront => match m.role {
             Role::Seeker => "Red side".into(),
@@ -209,6 +290,7 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
     };
     let phase = match view.phase {
         Phase::Lobby => "Lobby",
+        Phase::Hiding { .. } if held => "Countdown",
         Phase::Hiding { .. } => "Hiding",
         Phase::Seeking { .. } => "Seeking",
         Phase::Results { .. } => "Results",
@@ -231,8 +313,9 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
             thirsty: v.water < THIRSTY,
         }),
         danger: view
-            .danger
-            .then(|| view.vitals.map_or(0.0, |v| v.danger_left()).ceil() as u32),
+            .threat
+            .zip(view.vitals)
+            .map(|(threat, vitals)| danger(threat, vitals)),
         potion: view.vitals.and_then(|v| v.effect).map(|e| {
             let (name, note) = match e.potion {
                 Potion::Swift => ("Swift", "You run faster."),
@@ -296,6 +379,7 @@ pub fn mode_name(mode: Mode) -> &'static str {
         Mode::Arena => "Arena",
         Mode::Royale => "Royale",
         Mode::Warfront => "Warfront",
+        Mode::Hunger => "Hunger Games",
     }
 }
 
@@ -331,6 +415,10 @@ pub fn mode_note(mode: Mode) -> &'static str {
             "Everyone for themselves, one life, a closing zone: last one standing wins."
         }
         Mode::Warfront => "Two sides, one life each: wipe out the other side.",
+        Mode::Hunger => {
+            "Start on a pedestal round the pile, with one ally. Forage or starve, and \
+             outlast the arena: last one standing wins."
+        }
     }
 }
 
@@ -340,7 +428,7 @@ pub fn caught(name: &str, mode: Mode) -> String {
         Mode::Classic => format!("{name} was caught"),
         Mode::Freeze => format!("{name} was frozen"),
         Mode::Zombie => format!("{name} is turning into a seeker"),
-        Mode::Arena | Mode::Royale | Mode::Warfront => format!("{name} is out"),
+        Mode::Arena | Mode::Royale | Mode::Warfront | Mode::Hunger => format!("{name} is out"),
     }
 }
 
@@ -547,6 +635,7 @@ mod tests {
             control: Control::Human,
             armed: None,
             costume: game::Costume::Person,
+            district: None,
         }
     }
 
@@ -576,7 +665,8 @@ mod tests {
             flights: Vec::new(),
             down_left: None,
             vitals: None,
-            danger: false,
+            threat: None,
+            hazard: None,
             tuning: game::rules::Tuning::default(),
         }
     }
@@ -849,9 +939,19 @@ mod tests {
         );
         assert_eq!(h.danger, None, "safe");
 
-        v.danger = true;
+        v.threat = Some(Threat {
+            cause: Cause::Zone,
+            harm: 1,
+        });
         v.vitals = v.vitals.map(|x| game::Vitals { danger: 70, ..x });
-        assert_eq!(hud(&v, Camera::Follow).danger, Some(7), "6.5 s rounds up");
+        let d = hud(&v, Camera::Follow).danger.expect("in the zone");
+        assert_eq!((d.seconds, d.title), (7, "Danger zone"), "6.5 s rounds up");
+        v.threat = Some(Threat {
+            cause: Cause::Fire,
+            harm: 8,
+        });
+        let d = hud(&v, Camera::Follow).danger.expect("in the fire");
+        assert_eq!((d.seconds, d.title), (1, "Fire"), "a fire kills sooner");
 
         let mut v = view(&roster, SEEKING, Some(me), Vec::new());
         v.me = Some(AvatarView {

@@ -36,7 +36,7 @@ impl Mood {
                             && o.body.pos.distance(me.body.pos) < RIVAL_NEAR
                     })
                 });
-                if view.seconds_left <= TENSE_SECS || view.danger || rival_near {
+                if view.seconds_left <= TENSE_SECS || view.threat.is_some() || rival_near {
                     Mood::Tense
                 } else {
                     Mood::Seeking
@@ -409,7 +409,10 @@ mod tests {
         late.seconds_left = 10.0;
         assert_eq!(mood(&late), Mood::Tense);
         let mut outside = view(SEEK, Some(me), far);
-        outside.danger = true;
+        outside.threat = Some(game::Threat {
+            cause: game::Cause::Zone,
+            harm: 1,
+        });
         assert_eq!(mood(&outside), Mood::Tense);
         let close = view(SEEK, Some(me), vec![avatar(2, Role::Seeker, 4.0)]);
         assert_eq!(mood(&close), Mood::Tense);

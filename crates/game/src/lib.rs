@@ -8,6 +8,7 @@
 //! - `physics`    one fixed step, shared by server, bots, and prediction.
 //! - `rules`      speeds, the catch test, shots in flight, phase lengths, limits.
 //! - `weapon`     the weapon kinds and their one table of numbers.
+//! - `hazard`     the arena's timed fire, fog, and flood, and their schedule.
 //! - `bots`       seeker and hider brains that emit `Input`s.
 //! - `authority`  the server half. `Room`: lobby, membership, rounds, ticks.
 //! - `replica`    the client half. Prediction, reconciliation, interpolation.
@@ -21,6 +22,7 @@
 mod authority;
 mod bots;
 pub mod geom;
+mod hazard;
 mod model;
 pub mod physics;
 mod replica;
@@ -32,13 +34,14 @@ mod world;
 
 pub use authority::{Room, Step, To};
 pub use geom::{Aabb2, Footprint, Vec2, Vec3};
+pub use hazard::Hazard;
 pub use model::{
-    AvatarState, Beast, Body, Cause, ConnId, Control, Costume, Difficulty, Input, Link,
-    LobbyConfig, Member, Mode, Phase, PlayerId, Projectile, Refusal, Role, SceneKind, Seat, Status,
-    Tick,
+    AvatarState, Beast, Body, Cause, ConnId, Control, Costume, Difficulty, District, Edge, Input,
+    Link, LobbyConfig, Member, Mode, Notice, Phase, PlayerId, Projectile, Refusal, Role, SceneKind,
+    Seat, Sides, Status, Tick,
 };
 pub use replica::{AvatarView, Event, Replica, ViewState};
-pub use rules::{Vitals, Zone};
+pub use rules::{Allegiance, Terms, Threat, Vitals, Zone};
 pub use weapon::{Arms, Spec, Weapon};
 pub use wire::{Frame, WireError};
 pub use world::{

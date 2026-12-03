@@ -34,6 +34,7 @@ fn main() {
                     control: Control::Human,
                     armed: None,
                     costume: game::rules::costume(kind, game::Mode::Classic, role, id),
+                    district: None,
                 }
             })
             .collect();

@@ -385,6 +385,7 @@ fn scene_name(scene: Option<SceneKind>) -> &'static str {
         Some(SceneKind::Arena) => "Arena",
         Some(SceneKind::Royale) => "Island",
         Some(SceneKind::Warfront) => "Battlefield",
+        Some(SceneKind::Cornucopia) => "Cornucopia",
     }
 }
 
@@ -397,7 +398,7 @@ fn scene_label(scene: Option<SceneKind>, mode: Mode) -> String {
     }
 }
 
-const SCENES: [Option<SceneKind>; 10] = [
+const SCENES: [Option<SceneKind>; 11] = [
     None,
     Some(SceneKind::Park),
     Some(SceneKind::City),
@@ -408,6 +409,7 @@ const SCENES: [Option<SceneKind>; 10] = [
     Some(SceneKind::Arena),
     Some(SceneKind::Royale),
     Some(SceneKind::Warfront),
+    Some(SceneKind::Cornucopia),
 ];
 
 #[component]
@@ -767,11 +769,11 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                             })}
                         {h
                             .danger
-                            .map(|secs| {
+                            .map(|d| {
                                 view! {
                                     <div class="danger" data-testid="danger">
-                                        <p>{format!("Danger zone · {secs}")}</p>
-                                        <p class="note">"Get back inside the red lines."</p>
+                                        <p>{format!("{} · {}", d.title, d.seconds)}</p>
+                                        <p class="note">{d.note}</p>
                                     </div>
                                 }
                             })}

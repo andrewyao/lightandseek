@@ -131,7 +131,6 @@ impl NavGrid {
             .then(|| y as usize * self.w + x as usize)
     }
 
-    #[cfg(test)]
     pub fn in_largest(&self, p: Vec2) -> bool {
         self.cell(p).is_some_and(|i| self.label[i] == self.largest)
     }

@@ -1,13 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+mod hunger;
+
 use super::*;
 use crate::geom::Footprint;
 use crate::model::Projectile;
 use crate::model::{Beast, Costume, Difficulty};
 use crate::physics::{self, Stride};
 use crate::rules::{
-    DOWN_SECS, FLASK_REFILL_SECS, HUNGRY_PACE, RACK_REFILL_SECS, STARVING_PACE, TURN_SECS,
-    max_bots, shot_hits,
+    DOWN_SECS, FLASK_REFILL_SECS, FOOD_REGROW_SECS, HUNGRY_PACE, RACK_REFILL_SECS, STARVING_PACE,
+    TURN_SECS, max_bots, shot_hits,
 };
 use crate::weapon::Arms;
 use crate::weapon::Weapon;
@@ -2610,6 +2612,7 @@ fn a_crocodile_in_the_water_is_hidden_from_rivals_until_they_come_close() {
         },
         status: Status::Active,
         armed: None,
+        district: None,
     };
     // Even ids are crocodiles.
     let croc = state(2, Role::Seeker, Vec2::ZERO);

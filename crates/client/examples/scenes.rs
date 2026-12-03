@@ -153,6 +153,7 @@ fn costumes(off: &mut Offscreen, yaw: f32, at: f32, distance: f32, fallen: f32) 
             control: Control::Human,
             armed,
             costume,
+            district: None,
         })
         .collect();
     let gaits: Gaits = avatars
@@ -202,6 +203,7 @@ fn archers(off: &mut Offscreen, yaw: f32) -> Vec<u8> {
             control: Control::Human,
             armed: Some(weapon),
             costume: game::Costume::Person,
+            district: None,
         })
         .collect();
     let full = Pose {
@@ -312,6 +314,43 @@ fn scenery(off: &mut Offscreen, kind: SceneKind) -> Vec<u8> {
             );
         }
         SceneKind::Kitchen => {}
+        SceneKind::Cornucopia => {
+            add(
+                S::Cylinder,
+                [1.5, 0.06, -1.0],
+                [1.8, 0.12, 1.8],
+                [196, 194, 186],
+                M::Concrete,
+            );
+            add(
+                S::Box,
+                [-3.5, 0.45, -2.0],
+                [0.9, 0.9, 0.9],
+                [150, 112, 70],
+                M::Wood,
+            );
+            add(
+                S::Cylinder,
+                [3.6, 0.6, -2.6],
+                [1.6, 1.2, 1.6],
+                [132, 128, 120],
+                M::Stone,
+            );
+            add(
+                S::Cylinder,
+                [-1.0, 1.4, -4.0],
+                [0.6, 2.8, 0.6],
+                [110, 78, 52],
+                M::Wood,
+            );
+            add(
+                S::Cylinder,
+                [-1.0, 3.6, -4.0],
+                [3.0, 2.4, 3.0],
+                [70, 118, 50],
+                M::Foliage,
+            );
+        }
         SceneKind::Carnival => {
             add(
                 S::Cylinder,
@@ -572,6 +611,7 @@ fn scenery(off: &mut Offscreen, kind: SceneKind) -> Vec<u8> {
         control: Control::Human,
         armed: Some(Weapon::Rifle),
         costume: game::Costume::Person,
+        district: None,
     };
     let scene = draw::scene(&world, &[hider], None, &Gaits::default());
     let mut cam = OrbitCamera::new(Vec3::new(-0.5, 0.8, 0.0));
@@ -629,6 +669,7 @@ fn dishes(off: &mut Offscreen, target: Vec3, distance: f32) -> Vec<u8> {
         control: Control::Human,
         armed: None,
         costume: game::Costume::Person,
+        district: None,
     };
     let racks: Vec<Rack> = Weapon::ALL
         .iter()
@@ -666,6 +707,7 @@ fn place(world: &World) -> Vec<AvatarView> {
             role,
             PlayerId(i as u32 + 1),
         ),
+        district: None,
     };
     let seeker = world.spawns[0];
     let near = world.spawns[1..4]

@@ -14,19 +14,19 @@ use std::collections::{BTreeMap, VecDeque};
 
 use crate::bots::{Brain, INTEL_TICKS, Intel, Senses};
 use crate::geom::Vec2;
+use crate::hazard::{self, Hazard, Plan, Trial};
 use crate::model::{
-    AvatarState, Body, Cause, ConnId, Control, Costume, Input, Link, LobbyConfig, Member, Mode,
-    Phase, PlayerId, Projectile, Refusal, Role, SceneKind, Seat, Status, Tick,
+    AvatarState, Body, Cause, ConnId, Control, Costume, District, Input, Link, LobbyConfig, Member,
+    Mode, Notice, Phase, PlayerId, Projectile, Refusal, Role, SceneKind, Seat, Sides, Status, Tick,
 };
-use crate::physics::{self, STEP_UP};
+use crate::physics;
 use crate::rng::Rng;
 use crate::rules::{
-    self as rules, Aim, COMBAT_HITS, COMBAT_RACK_REFILL_SECS, Closing, DANGER_SECS, DOWN_SECS,
-    DRINK_SECS, Effect, FLASK_REFILL_SECS, FOOD_REGROW_SECS, FOOD_SECS, GRACE_TICKS, Landing,
-    MAX_FLASKS, MAX_FOOD, MAX_HUMANS, MAX_NAME, MAX_RACKS, RACK_REFILL_SECS, RESPAWN_SECS,
-    RESULTS_TICKS, TURN_SECS, Tuning, Vitals, WATER_SECS, Zone, can_catch, can_thaw, closing_at,
-    costume, eye, hostile, mobility, picks_up, reaches, rivals, secs, valid_balance, wields,
-    within_reach,
+    self as rules, Aim, Allegiance, COMBAT_HITS, Closing, DANGER_SECS, DOWN_SECS, DRINK_SECS,
+    Effect, FLASK_REFILL_SECS, FOOD_SECS, GRACE_TICKS, Landing, MAX_FLASKS, MAX_FOOD, MAX_HUMANS,
+    MAX_NAME, MAX_RACKS, RESPAWN_SECS, RESULTS_TICKS, TURN_SECS, Tuning, Vitals, WATER_SECS, Zone,
+    can_catch, can_thaw, closing_at, costume, eye, hostile, mobility, on_pedestal, picks_up,
+    reaches, rivals, secs, valid_balance, wields, within_reach,
 };
 use crate::weapon::Arms;
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
@@ -104,14 +104,17 @@ struct Round {
     tags: BTreeMap<PlayerId, u32>,
     /// What bots have told their sides.
     intel: Intel,
+    /// The arena's hazards and when in the seek each begins, in order.
+    /// Empty outside `Mode::Hunger`.
+    trials: Vec<Trial>,
 }
 
 /// A shot the room is flying.
 #[derive(Copy, Clone, Debug)]
 struct Flight {
     shot: Projectile,
-    /// The shooter's role when it fired, which picks whom it strikes.
-    role: Role,
+    /// Where the shooter stood when it fired, which picks whom it strikes.
+    side: Allegiance,
     /// Metres flown so far, which widen its cone.
     flown: f32,
     /// Metres of range left.
@@ -173,7 +176,9 @@ impl Avatar {
     /// What a catch, by hand or by shot, does to this hider in `mode`.
     fn capture(&mut self, mode: Mode, now: Tick) {
         match mode {
-            Mode::Classic | Mode::Royale | Mode::Warfront => self.state.status = Status::Caught,
+            Mode::Classic | Mode::Royale | Mode::Warfront | Mode::Hunger => {
+                self.state.status = Status::Caught;
+            }
             Mode::Arena => {
                 self.state.status = Status::Down {
                     until: now.plus(secs(RESPAWN_SECS)),
@@ -592,13 +597,19 @@ impl Room {
         let mut ids: Vec<PlayerId> = humans.iter().chain(bots).copied().collect();
         ids.sort();
         let mode = self.config.mode;
-        let seats = seat(mode, &ids, &world, &mut self.rng);
-        let seeker = seats
+        let places = seat(mode, &ids, &world, &mut self.rng);
+        let seeker = places
             .iter()
-            .find(|s| s.1 == Role::Seeker)
-            .map_or(ids[0], |s| s.0);
+            .find(|p| p.role == Role::Seeker)
+            .map_or(ids[0], |p| p.id);
         let mut avatars = BTreeMap::new();
-        for &(id, role, pos) in &seats {
+        for &Place {
+            id,
+            role,
+            pos,
+            district,
+        } in &places
+        {
             let driver = if self.humans.contains_key(&id) {
                 Driver::Human(Inputs::default())
             } else {
@@ -613,6 +624,7 @@ impl Room {
                 role,
                 status: Status::Active,
                 armed: None,
+                district,
             };
             avatars.insert(
                 id,
@@ -636,7 +648,14 @@ impl Room {
         let sent = world.clone();
         let closing = match mode {
             Mode::Royale => Closing::royale(&world, &mut self.rng),
+            Mode::Hunger => Closing::hunger(&world),
             _ => Closing::standard(&world),
+        };
+        let seek = secs(self.config.seek_secs.into());
+        let trials = if mode.terms().trials {
+            hazard::schedule(&world, seek, &mut self.rng)
+        } else {
+            Vec::new()
         };
         self.stage = Stage::Round(Box::new(Round {
             world,
@@ -645,7 +664,7 @@ impl Room {
             mode: self.config.mode,
             seeker,
             avatars,
-            seek: secs(self.config.seek_secs.into()),
+            seek,
             tuning: Tuning::new(self.config.balance),
             food,
             flasks,
@@ -655,6 +674,7 @@ impl Room {
             closing,
             tags: BTreeMap::new(),
             intel: Intel::new(),
+            trials,
         }));
         let msg = ServerMsg::RoundStart {
             world: sent,
@@ -703,6 +723,7 @@ impl Room {
         if let Clock::Results { .. } = r.clock {
             return;
         }
+        r.dissolve(step);
         if r.mode.free_for_all() {
             let standing: Vec<PlayerId> = r
                 .avatars
@@ -756,6 +777,7 @@ impl Room {
             return;
         }
         r.recover(now);
+        r.herald(now, step);
         r.simulate(now, &mut self.rng);
         r.sustain(now, &mut self.rng, step);
         r.arm(&mut self.rng);
@@ -803,9 +825,15 @@ impl Room {
     /// hiders, and a veiled player is missing from the other side's.
     fn push_snapshots(&self, step: &mut Step) {
         let phase = self.phase();
-        let (zone, food, flasks, racks) = match &self.stage {
-            Stage::Lobby => (Zone::EVERYWHERE, 0, 0, 0),
-            Stage::Round(r) => (r.zone(self.now), r.food, r.flasks, r.racks),
+        let (zone, food, flasks, racks, hazard) = match &self.stage {
+            Stage::Lobby => (Zone::EVERYWHERE, 0, 0, 0, None),
+            Stage::Round(r) => (
+                r.zone(self.now),
+                r.food,
+                r.flasks,
+                r.racks,
+                r.hazard(self.now),
+            ),
         };
         for (id, conn) in self.connected() {
             let (avatars, ack, vitals, arms, flights) = match &self.stage {
@@ -848,6 +876,7 @@ impl Room {
                 racks,
                 arms,
                 flights,
+                hazard,
             };
             step.push(To::One(conn), &msg);
         }
@@ -917,10 +946,63 @@ impl Round {
             .map(|(id, _)| *id)
     }
 
+    /// Ends the districts' pact once everyone still in play shares one
+    /// district: no one has a district any more, and they fight on.
+    fn dissolve(&mut self, step: &mut Step) {
+        if self.mode.sides() != Sides::Districts {
+            return;
+        }
+        let standing: Vec<Option<District>> = self
+            .avatars
+            .values()
+            .filter(|a| a.state.status.in_play())
+            .map(|a| a.state.district)
+            .collect();
+        let one_district = match standing.split_first() {
+            Some((Some(first), rest)) => {
+                !rest.is_empty() && rest.iter().all(|d| d == &Some(*first))
+            }
+            _ => false,
+        };
+        if !one_district {
+            return;
+        }
+        for a in self.avatars.values_mut() {
+            a.state.district = None;
+        }
+        step.push(To::All, &ServerMsg::Notice(Notice::PactOver));
+    }
+
+    /// Ticks into the seek, while it runs.
+    fn elapsed(&self, now: Tick) -> Option<u32> {
+        match self.clock {
+            Clock::Seeking { until } => Some(self.seek.saturating_sub(now.until(until))),
+            _ => None,
+        }
+    }
+
+    /// The trial under way, and the ticks since it began.
+    fn trial(&self, now: Tick) -> Option<(Plan, u32)> {
+        hazard::under_way(&self.trials, &self.world, self.elapsed(now)?)
+    }
+
+    /// The arena's hazard as it lies now.
+    fn hazard(&self, now: Tick) -> Option<Hazard> {
+        let (plan, since) = self.trial(now)?;
+        plan.at(&self.world, since)
+    }
+
+    /// Tells everyone of the trial that begins this tick.
+    fn herald(&self, now: Tick, step: &mut Step) {
+        if let Some((plan, 0)) = self.trial(now) {
+            step.push(To::All, &ServerMsg::Notice(plan.notice()));
+        }
+    }
+
     /// Who wins when the clock runs out. Hiders outlast seekers in the
     /// classic modes. A war goes to the side with more players standing,
-    /// hiders on a tie. An arena goes to its top tagger, a royale to its
-    /// top tagger still standing.
+    /// hiders on a tie. An arena goes to its top tagger, a royale or a
+    /// hunger games to its top tagger still standing.
     fn at_time(&self) -> (Role, Option<PlayerId>) {
         let count = |role: Role| {
             self.avatars
@@ -931,7 +1013,7 @@ impl Round {
         match self.mode {
             Mode::Warfront if count(Role::Seeker) > count(Role::Hider) => (Role::Seeker, None),
             Mode::Arena => (Role::Hider, self.top_tagger()),
-            Mode::Royale => {
+            Mode::Royale | Mode::Hunger => {
                 let standing = |id: &PlayerId| {
                     self.avatars
                         .get(id)
@@ -1021,7 +1103,6 @@ impl Round {
     /// hands are empty or the rack's outranks what it holds, then each
     /// emptied rack may restock.
     fn arm(&mut self, rng: &mut Rng) {
-        let combat = self.mode.combat();
         let mode = self.mode;
         let Round {
             world,
@@ -1048,12 +1129,7 @@ impl Round {
                 }
             }
         }
-        let refill = 1.0
-            / secs(if combat {
-                COMBAT_RACK_REFILL_SECS
-            } else {
-                RACK_REFILL_SECS
-            }) as f32;
+        let refill = 1.0 / secs(mode.terms().rack_secs) as f32;
         for i in 0..world.racks.len().min(MAX_RACKS) {
             let bit = 1u8 << i;
             if *racks & bit == 0 && rng.chance(refill) {
@@ -1127,7 +1203,7 @@ impl Round {
                     yaw: body.yaw,
                     landed: false,
                 },
-                role: shooter.state.role,
+                side: shooter.state.allegiance(),
                 flown: 0.0,
                 left: spec.range(tuning),
             });
@@ -1145,19 +1221,18 @@ impl Round {
     fn fly(&mut self, i: usize, now: Tick, step: &mut Step) {
         let Some(&Flight {
             shot,
-            role,
+            side,
             flown,
             left,
         }) = self.flights.get(i)
         else {
             return;
         };
-        let mode = self.mode;
+        let (mode, role) = (self.mode, side.role);
         let target = |a: &&Avatar| {
             a.state.id != shot.by
                 && if mode.combat() {
-                    a.state.status == Status::Active
-                        && rivals(mode, (shot.by, role), (a.state.id, a.state.role))
+                    a.state.status == Status::Active && rivals(mode, side, a.state.allegiance())
                 } else {
                     match role {
                         Role::Seeker => a.state.role == Role::Hider && a.state.status.in_play(),
@@ -1243,12 +1318,17 @@ impl Round {
         closing_at(self.closing, self.clock.phase(), self.seek, now)
     }
 
-    /// Hunger, thirst, eating, drinking, potions, and the danger zone, for
-    /// every player in play in id order, then food regrowth. One that is
-    /// down neither eats nor picks up a flask. Only hiders die of thirst or
-    /// the zone, except in a combat mode, where everyone does.
+    /// Hunger, thirst, eating, drinking, potions, the danger zone, and the
+    /// arena's hazard, for every player in play in id order, then food
+    /// regrowth. One that is down neither eats nor picks up a flask. Only
+    /// hiders die of thirst or the zone, except in a combat mode, where
+    /// everyone does. Where the mode holds players on pedestals through
+    /// the hide, one that steps off dies.
     fn sustain(&mut self, now: Tick, rng: &mut Rng, step: &mut Step) {
         let zone = self.zone(now);
+        let hazard = self.hazard(now);
+        let terms = self.mode.terms();
+        let held = terms.pedestals && matches!(self.clock, Clock::Hiding { .. });
         let spared = |role: Role| role == Role::Seeker && !self.mode.combat();
         let Round {
             world,
@@ -1267,13 +1347,7 @@ impl Round {
             let body = s.body;
             v.food = (v.food - per_tick(FOOD_SECS)).max(0.0);
             v.water = (v.water - per_tick(WATER_SECS)).max(0.0);
-            let wet = world.in_water(body.pos, body.y)
-                || body.y <= STEP_UP
-                    && world
-                        .springs
-                        .iter()
-                        .any(|w| w.center.distance(body.pos) < w.radius);
-            if wet {
+            if world.wet(body.pos, body.y) {
                 v.water = (v.water + per_tick(DRINK_SECS)).min(1.0);
             }
             let underfoot = world
@@ -1317,17 +1391,22 @@ impl Round {
                     });
                 }
             }
-            v.danger = if spared(s.role) || zone.contains(body) {
-                0
+            let threat = if spared(s.role) {
+                None
             } else {
-                v.danger.saturating_add(1)
+                rules::threat(world, zone, hazard, body)
             };
+            v.danger = threat.map_or(0, |t| v.danger.saturating_add(t.harm));
             let cause = if spared(s.role) {
                 None
+            } else if held && free && !on_pedestal(world, body) {
+                Some(Cause::Pedestal)
             } else if v.water <= 0.0 {
                 Some(Cause::Thirst)
+            } else if terms.starves && v.food <= 0.0 {
+                Some(Cause::Hunger)
             } else if u32::from(v.danger) > secs(DANGER_SECS) {
-                Some(Cause::Zone)
+                threat.map(|t| t.cause)
             } else {
                 None
             };
@@ -1343,7 +1422,7 @@ impl Round {
                 *flasks |= bit;
             }
         }
-        let regrow = per_tick(FOOD_REGROW_SECS);
+        let regrow = per_tick(terms.regrow_secs);
         for i in 0..world.food.len().min(MAX_FOOD) {
             let bit = 1u64 << i;
             if *food & bit == 0 && rng.chance(regrow) {
@@ -1364,6 +1443,9 @@ impl Round {
         let zone = self.zone(now);
         let safe = self.closing.to;
         let mut told = Intel::new();
+        let peril = self
+            .trial(now)
+            .and_then(|(plan, since)| plan.ahead(&self.world, since));
         for a in self.avatars.values_mut() {
             let input = match &mut a.driver {
                 Driver::Human(inputs) => inputs.next(),
@@ -1383,6 +1465,7 @@ impl Round {
                         nav: &self.nav,
                         zone,
                         safe,
+                        peril,
                         vitals: Some(a.vitals),
                         food: self.food,
                         racks: self.racks,
@@ -1419,12 +1502,30 @@ impl Round {
     }
 }
 
+/// Where a player starts a round, and with whom.
+#[derive(Copy, Clone, Debug)]
+struct Place {
+    id: PlayerId,
+    role: Role,
+    pos: Vec2,
+    district: Option<District>,
+}
+
 /// Each player's role and spawn for a round of `mode`. The classic modes
 /// pick one seeker, at the spawn set apart for it. A war splits the room
 /// into two sides at opposite ends of the world's long axis. A
-/// free-for-all makes everyone a hider. A player beyond the world's
-/// spawns starts beside one.
-fn seat(mode: Mode, ids: &[PlayerId], world: &World, rng: &mut Rng) -> Vec<(PlayerId, Role, Vec2)> {
+/// free-for-all makes everyone a hider. A hunger games shuffles them into
+/// districts of two, side by side on starts shared out evenly round the
+/// world's starts, the odd one out alone. Two players are not paired: one
+/// district is no pact. A player beyond the world's spawns starts beside
+/// one.
+fn seat(mode: Mode, ids: &[PlayerId], world: &World, rng: &mut Rng) -> Vec<Place> {
+    let place = |(id, role, pos)| Place {
+        id,
+        role,
+        pos,
+        district: None,
+    };
     let spot = |i: usize| -> Vec2 {
         let n = world.spawns.len().max(1);
         let base = world
@@ -1439,8 +1540,37 @@ fn seat(mode: Mode, ids: &[PlayerId], world: &World, rng: &mut Rng) -> Vec<(Play
         Mode::Arena | Mode::Royale => ids
             .iter()
             .enumerate()
-            .map(|(i, &id)| (id, Role::Hider, spot(i)))
+            .map(|(i, &id)| place((id, Role::Hider, spot(i))))
             .collect(),
+        Mode::Hunger => {
+            let mut order = ids.to_vec();
+            for i in (1..order.len()).rev() {
+                order.swap(i, rng.below(i + 1));
+            }
+            let n = order.len();
+            let starts = world.starts();
+            let slot = |i: usize| {
+                if n <= starts.len() {
+                    i * starts.len() / n
+                } else {
+                    i
+                }
+            };
+            order
+                .into_iter()
+                .enumerate()
+                .map(|(i, id)| {
+                    let partnered = n > 2 && (i | 1) < n;
+                    let district = u8::try_from(i / 2).ok().filter(|_| partnered);
+                    Place {
+                        id,
+                        role: Role::Hider,
+                        pos: starts.get(slot(i)).copied().unwrap_or_else(|| spot(i)),
+                        district: district.map(District),
+                    }
+                })
+                .collect()
+        }
         Mode::Warfront => {
             let mut order = ids.to_vec();
             for i in (1..order.len()).rev() {
@@ -1463,7 +1593,7 @@ fn seat(mode: Mode, ids: &[PlayerId], world: &World, rng: &mut Rng) -> Vec<(Play
                         (Role::Hider, ends.saturating_sub(1 + i - half))
                     };
                     let pos = spawns.get(slot).copied().unwrap_or_else(|| spot(i));
-                    (id, role, pos)
+                    place((id, role, pos))
                 })
                 .collect()
         }
@@ -1484,7 +1614,7 @@ fn seat(mode: Mode, ids: &[PlayerId], world: &World, rng: &mut Rng) -> Vec<(Play
                     } else {
                         Role::Hider
                     };
-                    (id, role, spot(i))
+                    place((id, role, spot(i)))
                 })
                 .collect()
         }

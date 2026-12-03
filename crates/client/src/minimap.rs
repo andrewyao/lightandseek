@@ -26,7 +26,7 @@ pub fn range(kind: SceneKind) -> f32 {
         | SceneKind::Forest
         | SceneKind::Arena => 30.0,
         SceneKind::River | SceneKind::Warfront => 35.0,
-        SceneKind::Royale => 45.0,
+        SceneKind::Royale | SceneKind::Cornucopia => 45.0,
     }
 }
 
@@ -115,7 +115,7 @@ pub fn out(status: Status) -> bool {
 /// is never a threat outside the combat modes, and a seeker may not learn
 /// where the hiders are.
 pub fn threatens(mode: Mode, me: &AvatarView, o: &AvatarView) -> bool {
-    rivals(mode, (me.id, me.role), (o.id, o.role))
+    rivals(mode, me.allegiance(), o.allegiance())
         && (mode.combat() || o.role == Role::Seeker)
         && matches!(o.status, Status::Active | Status::Turning { .. })
 }
@@ -147,10 +147,7 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
             }
             let kind = if threatens(mode, &me, o) {
                 BlipKind::Threat
-            } else if out(o.status)
-                || mode.free_for_all()
-                || rivals(mode, (me.id, me.role), (o.id, o.role))
-            {
+            } else if out(o.status) || rivals(mode, me.allegiance(), o.allegiance()) {
                 return None;
             } else {
                 BlipKind::Ally
@@ -389,8 +386,8 @@ pub const VIEW_BOX: &str = "-36 -36 72 72";
 #[cfg(test)]
 mod tests {
     use game::{
-        AvatarView, Body, Control, Costume, LobbyConfig, Mode, PlayerId, SceneKind, Solid, Tick,
-        World, Zone,
+        AvatarView, Body, Control, Costume, District, LobbyConfig, Mode, PlayerId, SceneKind,
+        Solid, Tick, World, Zone,
     };
 
     use super::*;
@@ -410,6 +407,7 @@ mod tests {
             control: Control::Human,
             armed: None,
             costume: Costume::Person,
+            district: None,
         }
     }
 
@@ -442,7 +440,8 @@ mod tests {
             flights: Vec::new(),
             down_left: None,
             vitals: None,
-            danger: false,
+            threat: None,
+            hazard: None,
             tuning: game::rules::Tuning::default(),
         }
     }
@@ -600,6 +599,40 @@ mod tests {
             kinds(Mode::Arena),
             [BlipKind::Threat],
             "frozen is not a threat, and nobody is an ally"
+        );
+    }
+
+    #[test]
+    fn a_district_ally_is_an_ally_and_every_other_tribute_a_threat() {
+        let world = World::open(SceneKind::Park);
+        let tribute = |id, district: Option<u8>, pos| AvatarView {
+            district: district.map(District),
+            ..avatar(id, Role::Hider, Status::Active, pos)
+        };
+        let kinds = |mine| {
+            let others = vec![
+                tribute(2, Some(0), at(facing(YAW), 5.0)),
+                tribute(3, Some(1), at(right(YAW), 5.0)),
+                tribute(4, None, at(right(YAW), -5.0)),
+            ];
+            build(
+                &view(&world, Mode::Hunger, tribute(1, mine, ME), others),
+                YAW,
+            )
+            .unwrap()
+            .blips
+            .iter()
+            .map(|b| b.kind)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            kinds(Some(0)),
+            [BlipKind::Ally, BlipKind::Threat, BlipKind::Threat]
+        );
+        assert_eq!(
+            kinds(None),
+            [BlipKind::Threat; 3],
+            "a lone tribute has no ally"
         );
     }
 

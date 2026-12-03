@@ -116,7 +116,11 @@ pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>) {
         (
             game::Shape::Cylinder,
             M::Wood,
-            SceneKind::Park | SceneKind::Forest | SceneKind::River | SceneKind::Warfront,
+            SceneKind::Park
+            | SceneKind::Forest
+            | SceneKind::River
+            | SceneKind::Warfront
+            | SceneKind::Cornucopia,
         ) if size.x < 1.5 && base < 0.1 => trunk(c, size, d, out),
         (game::Shape::Box, M::Wood, SceneKind::River) if size.y < HULL_HIGH && base < 0.1 => {
             hull(c, size, color, out)
@@ -430,7 +434,8 @@ fn pool(
         | SceneKind::Forest
         | SceneKind::River
         | SceneKind::Royale
-        | SceneKind::Warfront => {
+        | SceneKind::Warfront
+        | SceneKind::Cornucopia => {
             out.push(shape(
                 Shape::Cylinder,
                 Vec3::new(c.x, 0.008, c.z),

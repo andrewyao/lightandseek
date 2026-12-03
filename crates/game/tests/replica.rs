@@ -280,7 +280,7 @@ fn a_hider_sees_its_meters_the_food_and_the_danger_zone_closing_in() {
             continue;
         }
         assert!(matches!(view.phase, Phase::Seeking { .. }));
-        assert!(!view.danger, "the zone starts whole");
+        assert!(view.threat.is_none(), "the zone starts whole");
         let world = view.world.expect("a round");
         assert_eq!(view.food.len(), world.food.len(), "all food starts ripe");
         let vitals = view.vitals.expect("a hider has meters");
@@ -306,7 +306,10 @@ fn a_hider_sees_its_meters_the_food_and_the_danger_zone_closing_in() {
                     break;
                 }
                 assert!(view.zone.unwrap().half.x < start.x, "shrunk");
-                assert!(view.danger, "seed {seed}: an edge hider is in danger");
+                assert!(
+                    view.threat.is_some(),
+                    "seed {seed}: an edge hider is in danger"
+                );
                 assert!(view.vitals.unwrap().danger > 0, "the server counts it");
                 return;
             }

@@ -3,8 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Vec2, Vec3, facing, finite};
+use crate::hazard::Hazard;
 use crate::model::{
-    AvatarState, Beast, Body, Costume, Mode, Phase, PlayerId, Role, SceneKind, Status, Tick,
+    AvatarState, Beast, Body, Cause, Costume, District, Mode, Phase, PlayerId, Role, SceneKind,
+    Sides, Status, Tick,
 };
 use crate::physics::{JUMP_APEX, Stride, WADE};
 use crate::rng::Rng;
@@ -215,6 +217,65 @@ pub const RESPAWN_SECS: u32 = 3;
 pub const ROYALE_FINAL_HALF: f32 = 0.25;
 /// How long a hider's shot keeps whoever it strikes down.
 pub const DOWN_SECS: u32 = 10;
+/// And in `Mode::Hunger`, where the pile is worth a fight.
+pub const HUNGER_RACK_REFILL_SECS: u32 = 45;
+/// The mean time an eaten food spot takes to regrow in `Mode::Hunger`.
+pub const HUNGER_REGROW_SECS: u32 = 75;
+/// A hunger games zone closes to this share of the world's half widths,
+/// about its middle.
+pub const HUNGER_FINAL_HALF: f32 = 0.25;
+/// A player held on a pedestal may stand this far from its middle.
+pub const PEDESTAL_RADIUS: f32 = 0.9;
+
+/// What a round of a mode is played under, beyond who fights whom.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Terms {
+    /// The mean seconds an emptied rack takes to restock.
+    pub rack_secs: u32,
+    /// The mean seconds an eaten food spot takes to regrow.
+    pub regrow_secs: u32,
+    /// An empty food meter kills, as an empty water meter does.
+    pub starves: bool,
+    /// Players are held on their spawns through the hide: stepping off
+    /// one is fatal.
+    pub pedestals: bool,
+    /// The arena turns hazards on its players through the seek.
+    pub trials: bool,
+}
+
+impl Mode {
+    pub fn terms(self) -> Terms {
+        let plain = Terms {
+            rack_secs: RACK_REFILL_SECS,
+            regrow_secs: FOOD_REGROW_SECS,
+            starves: false,
+            pedestals: false,
+            trials: false,
+        };
+        match self {
+            Mode::Classic | Mode::Freeze | Mode::Zombie => plain,
+            Mode::Arena | Mode::Royale | Mode::Warfront => Terms {
+                rack_secs: COMBAT_RACK_REFILL_SECS,
+                ..plain
+            },
+            Mode::Hunger => Terms {
+                rack_secs: HUNGER_RACK_REFILL_SECS,
+                regrow_secs: HUNGER_REGROW_SECS,
+                starves: true,
+                pedestals: true,
+                trials: true,
+            },
+        }
+    }
+}
+
+/// Whether feet at `body` stand on one of `world`'s pedestals.
+pub fn on_pedestal(world: &World, body: Body) -> bool {
+    world
+        .starts()
+        .iter()
+        .any(|p| p.distance(body.pos) <= PEDESTAL_RADIUS)
+}
 
 /// Seconds a full meter lasts.
 pub const WATER_SECS: u32 = 75;
@@ -255,7 +316,9 @@ pub fn zone_final_half(kind: SceneKind) -> f32 {
         | SceneKind::Carnival
         | SceneKind::Forest
         | SceneKind::Arena => ZONE_FINAL_HALF_SQUARE,
-        SceneKind::River | SceneKind::Royale | SceneKind::Warfront => ZONE_FINAL_HALF,
+        SceneKind::River | SceneKind::Royale | SceneKind::Warfront | SceneKind::Cornucopia => {
+            ZONE_FINAL_HALF
+        }
     }
 }
 
@@ -345,10 +408,36 @@ impl Vitals {
         self.effect.is_some_and(|e| e.potion == Potion::Veil)
     }
 
-    /// Seconds left before the danger zone kills.
-    pub fn danger_left(self) -> f32 {
-        (secs(DANGER_SECS) as f32 - f32::from(self.danger)).max(0.0) / TICK_HZ as f32
+    /// Seconds left before a threat adding `harm` to the danger each tick
+    /// kills.
+    pub fn danger_left(self, harm: u16) -> f32 {
+        (secs(DANGER_SECS) as f32 - f32::from(self.danger)).max(0.0)
+            / (f32::from(harm.max(1)) * TICK_HZ as f32)
     }
+}
+
+/// What is killing a player where it stands, and how fast.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Threat {
+    pub cause: Cause,
+    /// What each tick of it adds to `Vitals::danger`, which kills past
+    /// `DANGER_SECS` of ticks. The zone adds one.
+    pub harm: u16,
+}
+
+/// What threatens feet at `body`: the arena's `hazard` if it covers them,
+/// else the danger zone outside `zone`.
+pub fn threat(world: &World, zone: Zone, hazard: Option<Hazard>, body: Body) -> Option<Threat> {
+    if let Some(h) = hazard.filter(|h| h.covers(world, body)) {
+        return Some(Threat {
+            cause: h.cause(),
+            harm: h.harm(),
+        });
+    }
+    (!zone.contains(body)).then_some(Threat {
+        cause: Cause::Zone,
+        harm: 1,
+    })
 }
 
 /// The safe zone: a box on `center`, `half` wide along each axis and up to
@@ -435,6 +524,19 @@ impl Closing {
         }
     }
 
+    /// A hunger games close: the whole world down to `HUNGER_FINAL_HALF` of
+    /// it about its middle, where the pile lies.
+    pub(crate) fn hunger(world: &World) -> Closing {
+        let standard = Closing::standard(world);
+        Closing {
+            to: Zone {
+                half: standard.from.half * HUNGER_FINAL_HALF,
+                ..standard.to
+            },
+            ..standard
+        }
+    }
+
     /// The zone `progress` of the way through the close, 0 to 1. It
     /// shrinks slowly at first and faster toward the end.
     pub fn at(self, progress: f32) -> Zone {
@@ -477,10 +579,28 @@ pub fn closing_at(closing: Closing, phase: Phase, seek_ticks: u32, now: Tick) ->
     }
 }
 
-/// Whether `a` and `b` are rivals in `mode`: anyone else in a
-/// free-for-all, the other side otherwise.
+/// Whether `a` and `b` are rivals in `mode`.
 pub fn hostile(mode: Mode, a: &AvatarState, b: &AvatarState) -> bool {
-    rivals(mode, (a.id, a.role), (b.id, b.role))
+    rivals(mode, a.allegiance(), b.allegiance())
+}
+
+/// What decides whose rival a player is: who it is, its side, and its
+/// district while it has one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Allegiance {
+    pub id: PlayerId,
+    pub role: Role,
+    pub district: Option<District>,
+}
+
+impl AvatarState {
+    pub fn allegiance(&self) -> Allegiance {
+        Allegiance {
+            id: self.id,
+            role: self.role,
+            district: self.district,
+        }
+    }
 }
 
 /// What player `id` on `role`'s side wears on `kind` in `mode`. In the
@@ -549,10 +669,27 @@ pub fn wields(costume: Costume, weapon: Weapon) -> bool {
     }
 }
 
-/// `hostile` for a player and role each side, as a shot in flight knows
-/// its shooter.
-pub fn rivals(mode: Mode, a: (PlayerId, Role), b: (PlayerId, Role)) -> bool {
-    a.0 != b.0 && (mode.free_for_all() || a.1 != b.1)
+/// The allies a player stands with.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Side {
+    Role(Role),
+    District(District),
+}
+
+/// The side `a` is on in `mode`. `None` where it has no ally: where
+/// there are no sides, or it has no district.
+pub fn side(mode: Mode, a: Allegiance) -> Option<Side> {
+    match mode.sides() {
+        Sides::Roles => Some(Side::Role(a.role)),
+        Sides::Solo => None,
+        Sides::Districts => a.district.map(Side::District),
+    }
+}
+
+/// Whether `a` and `b` are rivals in `mode`: anyone not on one's own side.
+pub fn rivals(mode: Mode, a: Allegiance, b: Allegiance) -> bool {
+    let mine = side(mode, a);
+    a.id != b.id && (mine.is_none() || mine != side(mode, b))
 }
 
 /// Where `body` sees from: chest height above its feet.
@@ -1020,6 +1157,81 @@ mod tests {
         let f = fly(Weapon::Bow, aim(10.0), &world, [(a, ahead(0.0, 2.0))]);
         assert_eq!(f.end, Some(Landing::Blocked), "the wall comes first");
         assert!((f.to.z - 1.1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rivals_are_the_other_side_or_everyone_or_everyone_outside_ones_district() {
+        let who = |id: u32, role: Role, district: Option<u8>| Allegiance {
+            id: PlayerId(id),
+            role,
+            district: district.map(District),
+        };
+        let (a, b) = (who(1, Role::Hider, Some(0)), who(2, Role::Hider, Some(0)));
+        let other = who(3, Role::Hider, Some(1));
+        let lone = who(4, Role::Hider, None);
+        let seeker = who(5, Role::Seeker, None);
+        assert!(!rivals(Mode::Hunger, a, b), "a district is a pact");
+        assert!(rivals(Mode::Hunger, a, other) && rivals(Mode::Hunger, other, a));
+        assert!(rivals(Mode::Hunger, a, lone) && rivals(Mode::Hunger, lone, a));
+        let (freed, also) = (who(1, Role::Hider, None), who(2, Role::Hider, None));
+        assert!(rivals(Mode::Hunger, freed, also), "no district, no ally");
+        assert!(!rivals(Mode::Hunger, a, a), "never oneself");
+        assert!(rivals(Mode::Royale, a, b), "a royale knows no district");
+        for mode in [Mode::Classic, Mode::Warfront] {
+            assert!(!rivals(mode, a, other), "{mode:?}: one side");
+            assert!(rivals(mode, a, seeker), "{mode:?}: the other side");
+        }
+    }
+
+    #[test]
+    fn a_threat_is_the_hazard_over_you_else_the_zone_and_fire_kills_fastest() {
+        let world = World::open(SceneKind::Park);
+        let zone = Zone {
+            center: Vec2::ZERO,
+            half: Vec2::new(5.0, 5.0),
+            ceiling: 10.0,
+        };
+        let at = |x: f32| Body {
+            pos: Vec2::new(x, 0.0),
+            ..Body::default()
+        };
+        let fog = Hazard::Fog {
+            center: Vec2::new(8.0, 0.0),
+            radius: 4.0,
+        };
+        assert_eq!(threat(&world, zone, None, at(0.0)), None);
+        assert_eq!(threat(&world, zone, Some(fog), at(0.0)), None);
+        let zoned = threat(&world, zone, None, at(8.0)).expect("outside the zone");
+        assert_eq!((zoned.cause, zoned.harm), (Cause::Zone, 1));
+        let fogged = threat(&world, zone, Some(fog), at(8.0)).expect("in the fog");
+        assert_eq!(fogged.cause, Cause::Fog, "the hazard comes first");
+        let v = Vitals::FULL;
+        assert_eq!(v.danger_left(1), DANGER_SECS as f32);
+        assert!(v.danger_left(fogged.harm) < 4.0);
+        let fire = Hazard::Fire {
+            band: crate::geom::Aabb2::centered(Vec2::ZERO, Vec2::new(1.0, 1.0)),
+        };
+        assert!(fire.harm() > fog.harm() && fog.harm() > 1);
+    }
+
+    #[test]
+    fn only_the_hunger_games_starve_hold_pedestals_and_run_trials() {
+        for mode in Mode::ALL {
+            let t = mode.terms();
+            let hunger = mode == Mode::Hunger;
+            assert_eq!((t.starves, t.pedestals, t.trials), (hunger, hunger, hunger));
+            assert_eq!(mode.free_for_all(), mode.sides() != Sides::Roles);
+        }
+        assert!(Mode::Hunger.combat() && Mode::Hunger.free_for_all());
+        assert!(Mode::Hunger.terms().rack_secs > Mode::Royale.terms().rack_secs);
+        let mut world = World::open(SceneKind::Park);
+        world.spawns = vec![Vec2::new(3.0, 3.0)];
+        let at = |x: f32| Body {
+            pos: Vec2::new(x, 3.0),
+            ..Body::default()
+        };
+        assert!(on_pedestal(&world, at(3.0 + PEDESTAL_RADIUS - 0.01)));
+        assert!(!on_pedestal(&world, at(3.0 + PEDESTAL_RADIUS + 0.01)));
     }
 
     #[test]

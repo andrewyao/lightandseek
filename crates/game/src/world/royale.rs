@@ -445,7 +445,7 @@ fn farm(b: &mut Builder, inland: Aabb2) {
 }
 
 /// `n` trees in `region`, oaks and pines mixed.
-fn woods(b: &mut Builder, region: Aabb2, n: usize) {
+pub(super) fn woods(b: &mut Builder, region: Aabb2, n: usize) {
     for _ in 0..n {
         if b.rng.chance(0.5) {
             let canopy = b.rng.range(1.6, 2.4);

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::geom::{Vec2, facing, right, yaw_toward};
+use crate::hazard::Hazard;
 use crate::model::Body;
 use crate::model::{
     AvatarState, Costume, Difficulty, Input, Mode, Phase, PlayerId, Role, Status, Tick,
@@ -11,8 +12,8 @@ use crate::model::{
 use crate::physics::{GRAVITY, JUMP_APEX, RADIUS, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
-    CATCH_HEIGHT, DT, FOOD_REACH, MAX_FOOD, MAX_RACKS, TICK_HZ, Tuning, Vitals, Zone, can_catch,
-    hostile, in_sight, mobility, shot_hits,
+    CATCH_HEIGHT, DT, FOOD_REACH, MAX_FOOD, MAX_RACKS, Side, TICK_HZ, Tuning, Vitals, Zone,
+    can_catch, hostile, in_sight, mobility, shot_hits, side,
 };
 use crate::weapon::Arms;
 use crate::world::PAD_RADIUS;
@@ -36,11 +37,21 @@ const QUENCHED: f32 = 0.95;
 const PARCHED: f32 = 0.15;
 /// A hider bot heads for food below this.
 const PECKISH: f32 = 0.4;
+/// And below this where hunger kills: the pile may be a long walk off.
+const WARY: f32 = 0.6;
+/// Where hunger kills, a fighter this empty eats before it fights.
+const FAMISHED: f32 = 0.2;
+/// The share of fighters that rush the pile when a countdown ends. The
+/// rest run for the wilds and come back for what restocks.
+const RUSH: f32 = 0.6;
+/// A fighter fleeing the pile runs at least this share of the way to the
+/// world's edge.
+const SCATTER: f32 = 0.45;
 
-/// What bots told their side last tick and before: by the side's role and
-/// whom they saw, where and when. Only Extreme bots tell or listen, and
-/// never in a free-for-all, which has no sides.
-pub(crate) type Intel = BTreeMap<(Role, PlayerId), (Vec2, Tick)>;
+/// What bots told their side last tick and before: by the side and whom
+/// they saw, where and when. Only Extreme bots tell or listen, and never
+/// one with no side.
+pub(crate) type Intel = BTreeMap<(Side, PlayerId), (Vec2, Tick)>;
 
 /// How long the room keeps what a bot told.
 pub(crate) const INTEL_TICKS: u32 = 8 * TICK_HZ;
@@ -57,6 +68,8 @@ pub(crate) struct Senses<'a> {
     pub zone: Zone,
     /// The safe zone once it has closed.
     pub safe: Zone,
+    /// Everywhere the arena's hazard has yet to cover.
+    pub peril: Option<Hazard>,
     /// Bit `i` set while `world.racks[i]` is stocked.
     pub racks: u8,
     pub mode: Mode,
@@ -75,14 +88,12 @@ impl Senses<'_> {
     /// The freshest sighting the brain's side told of a rival still in
     /// play, if newer than `memory` ticks.
     fn tip(&self, memory: u32) -> Option<(Vec2, Tick)> {
-        if self.mode.free_for_all() {
-            return None;
-        }
         let me = self.me;
+        let mine = side(self.mode, me.allegiance())?;
         self.avatars
             .iter()
             .filter(|a| a.status.in_play() && hostile(self.mode, &me, a))
-            .filter_map(|a| self.intel.get(&(me.role, a.id)))
+            .filter_map(|a| self.intel.get(&(mine, a.id)))
             .filter(|(_, at)| at.plus(memory) > self.now)
             .max_by_key(|(_, at)| *at)
             .copied()
@@ -96,6 +107,15 @@ impl Senses<'_> {
         d < dist
             && half_angle.is_none_or(|h| facing(self.me.body.yaw).dot(to) >= d * h.cos())
             && in_sight(self.me.body, target, self.world)
+    }
+
+    /// Whether the arena's hazard will take whoever stands at `p`.
+    fn perilous(&self, p: Vec2) -> bool {
+        let there = Body {
+            pos: p,
+            ..Body::default()
+        };
+        self.peril.is_some_and(|h| h.covers(self.world, there))
     }
 }
 
@@ -276,6 +296,8 @@ enum Mind {
     Fighter {
         visited: BTreeMap<usize, Tick>,
         errand: Option<Duty>,
+        /// It has chosen to rush the pile or run from it.
+        opened: bool,
     },
 }
 
@@ -284,7 +306,13 @@ enum Mind {
 enum Duty {
     /// Back inside the safe zone.
     Shelter,
+    /// Out of the arena's hazard.
+    Escape,
+    /// Away from the pile, to the wilds.
+    Scatter,
     Drink,
+    /// Eat at `world.food[i]`.
+    Eat(usize),
     /// Take the weapon off `world.racks[i]`.
     Arm(usize),
 }
@@ -337,6 +365,7 @@ impl Brain {
                 _ if mode.combat() => Mind::Fighter {
                     visited: BTreeMap::new(),
                     errand: None,
+                    opened: false,
                 },
                 Role::Seeker => Mind::Seeker {
                     visited: BTreeMap::new(),
@@ -359,12 +388,15 @@ impl Brain {
 
     /// Tells `intel` whom this bot saw this tick, if it shares.
     pub fn tell(&self, s: &Senses, intel: &mut Intel) {
-        if !self.skill.share || s.mode.free_for_all() {
+        if !self.skill.share {
             return;
         }
+        let Some(mine) = side(s.mode, s.me.allegiance()) else {
+            return;
+        };
         for (&id, seen) in &self.seen {
             if seen.at == s.now {
-                intel.insert((s.me.role, id), (seen.pos, seen.at));
+                intel.insert((mine, id), (seen.pos, seen.at));
             }
         }
     }
@@ -384,7 +416,8 @@ impl Brain {
             }
         }
         let auto = s.arms.is_some_and(|a| a.weapon.spec().auto.is_some());
-        let aim = if self.drew && !auto {
+        let fleeing = matches!(self.mind, Mind::Fighter { .. }) && (doomed(s) || famished(s));
+        let aim = if (self.drew && !auto) || fleeing {
             None
         } else {
             aim(s, input.yaw, &self.seen, self.skill.lead)
@@ -596,14 +629,31 @@ impl Brain {
                     }
                 }
             }
-            Mind::Fighter { visited, errand } => {
+            Mind::Fighter {
+                visited,
+                errand,
+                opened,
+            } => {
                 let pos = me.body.pos;
+                let terms = s.mode.terms();
+                let seeking = matches!(s.phase, Phase::Seeking { .. });
+                if terms.pedestals && !seeking {
+                    return still(me.body.yaw);
+                }
                 if let Some(r) = region(s.world, pos) {
                     visited.insert(r, s.now);
                 }
                 let water = s.vitals.map_or(1.0, |v| v.water);
                 let outside = !s.zone.contains(me.body);
-                let parched = water < PARCHED;
+                let doomed = doomed(s);
+                let parched = water < PARCHED || famished(s) || doomed;
+                if terms.pedestals && !*opened {
+                    *opened = true;
+                    if !rng.chance(RUSH) {
+                        self.path = scatter(s, rng).unwrap_or_default();
+                        *errand = Some(Duty::Scatter);
+                    }
+                }
                 // An arena brawls with anyone in sight. With one life to
                 // lose, a fighter takes on only rivals already in its range.
                 let reach = |arms: Arms| match s.mode {
@@ -650,17 +700,28 @@ impl Brain {
                     };
                 }
                 let drinking = *errand == Some(Duty::Drink) && water < QUENCHED;
+                let scattering = *errand == Some(Duty::Scatter) && !self.path.is_empty();
+                let eating = match *errand {
+                    Some(Duty::Eat(i)) => Some(i),
+                    _ => None,
+                };
                 let stocked = |i: usize| i < MAX_RACKS && s.racks & (1u8 << i) != 0;
-                let wanted = if outside {
+                let wanted = if doomed {
+                    Some(Duty::Escape)
+                } else if outside {
                     Some(Duty::Shelter)
-                } else if water < THIRSTY || drinking {
+                } else if scattering {
+                    Some(Duty::Scatter)
+                } else if (water < THIRSTY || drinking) && errand_goal(s, Need::Drink).is_some() {
                     Some(Duty::Drink)
+                } else if let Some(i) = hunger(s, eating) {
+                    Some(Duty::Eat(i))
                 } else if s.arms.is_none() {
                     s.world
                         .racks
                         .iter()
                         .enumerate()
-                        .filter(|(i, _)| stocked(*i))
+                        .filter(|(i, r)| stocked(*i) && !s.perilous(ground(r.at)))
                         .min_by(|a, b| {
                             let d = |r: &crate::world::Rack| ground(r.at).distance(pos);
                             d(a.1).total_cmp(&d(b.1))
@@ -669,13 +730,16 @@ impl Brain {
                 } else {
                     None
                 };
-                if wanted != *errand {
+                let lost = wanted == Some(Duty::Escape) && self.path.is_empty();
+                if wanted != *errand || lost {
                     self.path = match wanted {
                         Some(Duty::Shelter) => s
                             .nav
                             .nearest_walkable(s.zone.center)
                             .and_then(|c| s.nav.path(pos, c)),
+                        Some(Duty::Escape) => escape(s, rng),
                         Some(Duty::Drink) => errand_path(s, Need::Drink),
+                        Some(Duty::Eat(i)) => errand_path(s, Need::Eat(i)),
                         Some(Duty::Arm(i)) => s.world.racks.get(i).and_then(|r| {
                             let at = ground(r.at);
                             let c = s.nav.nearest_walkable(at)?;
@@ -683,7 +747,7 @@ impl Brain {
                             path.push(at);
                             Some(path)
                         }),
-                        None => None,
+                        Some(Duty::Scatter) | None => None,
                     }
                     .unwrap_or_default();
                     *errand = wanted;
@@ -781,6 +845,10 @@ impl Brain {
         let eating = match self.mind {
             Mind::Hider(Hide::Errand(Need::Eat(i))) => Some(i),
             Mind::Seeker { snack, .. } => snack,
+            Mind::Fighter {
+                errand: Some(Duty::Eat(i)),
+                ..
+            } => Some(i),
             Mind::Hider(_) | Mind::Fighter { .. } => None,
         };
         if let Some(i) = eating
@@ -884,6 +952,16 @@ fn aim(s: &Senses, yaw: f32, seen: &BTreeMap<PlayerId, Sighting>, lead: f32) -> 
             .find(|(yaw, at)| hits(*yaw, *at))
             .map(|(yaw, _)| yaw),
     }
+}
+
+/// Whether the arena's hazard will take the brain where it stands.
+fn doomed(s: &Senses) -> bool {
+    s.peril.is_some_and(|h| h.covers(s.world, s.me.body))
+}
+
+/// Whether the brain is close to starving, where hunger kills.
+fn famished(s: &Senses) -> bool {
+    s.mode.terms().starves && s.vitals.is_some_and(|v| v.food < FAMISHED)
 }
 
 /// Ticks for one look left and right.
@@ -1134,22 +1212,26 @@ fn need(s: &Senses, hide: Hide) -> Option<Need> {
 /// The food spot to eat at now, if any: the one under way while it is
 /// ripe and safe, else the nearest ripe one inside the zone once hungry.
 /// Food the zone has closed past is left alone: the walk out and back
-/// can outlast the danger.
+/// can outlast the danger. So is food the arena's hazard will take.
 fn hunger(s: &Senses, eating: Option<usize>) -> Option<usize> {
     let v = s.vitals?;
     let edible = |i: usize| {
         ripe(s, i)
-            && s.world
-                .food
-                .get(i)
-                .is_some_and(|f| s.zone.covers(ground(f.at), FOOD_REACH))
+            && s.world.food.get(i).is_some_and(|f| {
+                s.zone.covers(ground(f.at), FOOD_REACH) && !s.perilous(ground(f.at))
+            })
     };
     if let Some(i) = eating
         && edible(i)
     {
         return Some(i);
     }
-    if v.food >= PECKISH {
+    let appetite = if s.mode.terms().starves {
+        WARY
+    } else {
+        PECKISH
+    };
+    if v.food >= appetite {
         return None;
     }
     let me = s.me.body.pos;
@@ -1169,21 +1251,69 @@ fn ground(p: crate::geom::Vec3) -> Vec2 {
     Vec2::new(p.x, p.z)
 }
 
-/// A path onto the nearest spring, or onto the food spot.
-fn errand_path(s: &Senses, need: Need) -> Option<Vec<Vec2>> {
+/// Where `need` is met: the nearest spring the arena's hazard will leave
+/// alone, or the food spot.
+fn errand_goal(s: &Senses, need: Need) -> Option<Vec2> {
     let me = s.me.body.pos;
-    let goal = match need {
+    match need {
         Need::Drink => s
             .world
             .springs
             .iter()
             .map(|w| w.center)
-            .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)))?,
-        Need::Eat(i) => ground(s.world.food.get(i)?.at),
-    };
-    let mut path = s.nav.path(me, s.nav.nearest_walkable(goal)?)?;
+            .filter(|&c| !s.perilous(c))
+            .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me))),
+        Need::Eat(i) => Some(ground(s.world.food.get(i)?.at)),
+    }
+}
+
+/// A path onto the nearest spring, or onto the food spot.
+fn errand_path(s: &Senses, need: Need) -> Option<Vec<Vec2>> {
+    let goal = errand_goal(s, need)?;
+    let mut path = s.nav.path(s.me.body.pos, s.nav.nearest_walkable(goal)?)?;
     path.push(goal);
     Some(path)
+}
+
+/// A path to the nearest sampled cell inside the zone that the arena's
+/// hazard will not reach.
+fn escape(s: &Senses, rng: &mut Rng) -> Option<Vec<Vec2>> {
+    let me = s.me.body.pos;
+    let mut best: Option<(f32, usize)> = None;
+    for _ in 0..60 {
+        let c = s.nav.random_reachable(rng)?;
+        let at = s.nav.center(c);
+        if s.perilous(at) || !s.zone.covers(at, 0.0) {
+            continue;
+        }
+        let far = at.distance(me);
+        if best.is_none_or(|(b, _)| far < b) {
+            best = Some((far, c));
+        }
+    }
+    s.nav.path(me, best?.1)
+}
+
+/// A path out from the pile to the wilds: to the sampled cell farthest
+/// out along the way this bot already stands from the middle.
+fn scatter(s: &Senses, rng: &mut Rng) -> Option<Vec<Vec2>> {
+    let me = s.me.body.pos;
+    let middle = s.world.bounds.center();
+    let half = (s.world.bounds.max - s.world.bounds.min) * 0.5;
+    let out = (me - middle).normalize_or_zero();
+    let mut best: Option<(f32, usize)> = None;
+    for _ in 0..40 {
+        let c = s.nav.random_reachable(rng)?;
+        let at = s.nav.center(c);
+        let along = (at - middle).dot(out);
+        if along < SCATTER * half.x.min(half.y) || s.perilous(at) {
+            continue;
+        }
+        if best.is_none_or(|(b, _)| along > b) {
+            best = Some((along, c));
+        }
+    }
+    s.nav.path(me, best?.1)
 }
 
 /// A path to a frozen teammate at `at`, ending on it.
@@ -1270,7 +1400,7 @@ fn flee(s: &Senses, seeker: Body, sly: bool, rng: &mut Rng) -> Option<Vec<Vec2>>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::SceneKind;
+    use crate::model::{District, SceneKind};
     use crate::physics;
     use crate::rules::SEEKER_SPEED;
     use crate::weapon::Weapon;
@@ -1287,6 +1417,7 @@ mod tests {
             role,
             status: Status::Active,
             armed: None,
+            district: None,
         }
     }
 
@@ -1310,6 +1441,7 @@ mod tests {
             zone: Zone::EVERYWHERE,
             safe: crate::rules::zone(world, 1.0),
             racks: 0,
+            peril: None,
             mode: Mode::Classic,
             vitals: Some(Vitals::FULL),
             food: 0,
@@ -1697,7 +1829,7 @@ mod tests {
         };
         let heard = told(Difficulty::Extreme, Mode::Freeze);
         assert_eq!(
-            heard.get(&(Role::Seeker, PlayerId(2))),
+            heard.get(&(Side::Role(Role::Seeker), PlayerId(2))),
             Some(&(hider.body.pos, Tick(7)))
         );
         assert!(
@@ -1715,9 +1847,15 @@ mod tests {
         let seeker = avatar(1, Role::Seeker, Vec2::new(-15.0, -15.0));
         let avatars = [seeker, hider];
         let mut intel = Intel::new();
-        intel.insert((Role::Seeker, hider.id), (hider.body.pos, Tick(20)));
+        intel.insert(
+            (Side::Role(Role::Seeker), hider.id),
+            (hider.body.pos, Tick(20)),
+        );
         // A hider's own side's tip about it is no use to a seeker.
-        intel.insert((Role::Hider, PlayerId(9)), (Vec2::ZERO, Tick(20)));
+        intel.insert(
+            (Side::Role(Role::Hider), PlayerId(9)),
+            (Vec2::ZERO, Tick(20)),
+        );
         let heads_for = |level, now| {
             let mut brain = Brain::new(Role::Seeker, Mode::Freeze, level);
             let s = Senses {
@@ -1736,6 +1874,207 @@ mod tests {
         );
         let stale = 20 + 8 * TICK_HZ;
         assert!(!near_tip(heads_for(Difficulty::Extreme, stale)), "old news");
+    }
+
+    #[test]
+    fn an_extreme_fighter_bot_shares_sightings_with_its_district_and_no_one_else() {
+        let world = World::open(SceneKind::Park);
+        let nav = NavGrid::new(&world);
+        let tribute = |id, district: Option<u8>, pos| AvatarState {
+            district: district.map(District),
+            ..avatar(id, Role::Hider, pos)
+        };
+        let extreme = || Brain::new(Role::Hider, Mode::Hunger, Difficulty::Extreme);
+
+        let near = tribute(3, Some(1), Vec2::new(0.0, 6.0));
+        let told = |district| {
+            let me = tribute(1, district, Vec2::ZERO);
+            let avatars = [me, near];
+            let mut brain = extreme();
+            let s = Senses {
+                mode: Mode::Hunger,
+                arms: Some(Arms::full(Weapon::Bow)),
+                ..senses(me, &avatars, &world, &nav, 7)
+            };
+            brain.think(&s, &mut Rng::new(1));
+            let mut intel = Intel::new();
+            brain.tell(&s, &mut intel);
+            intel
+        };
+        assert_eq!(
+            told(Some(0)).get(&(Side::District(District(0)), near.id)),
+            Some(&(near.body.pos, Tick(7)))
+        );
+        assert!(told(None).is_empty(), "a lone tribute has no one to tell");
+
+        let far = tribute(3, Some(1), Vec2::new(15.0, 15.0));
+        let mut intel = Intel::new();
+        intel.insert(
+            (Side::District(District(0)), far.id),
+            (far.body.pos, Tick(20)),
+        );
+        let heads_for = |district| {
+            let me = tribute(1, district, Vec2::new(-15.0, -15.0));
+            let avatars = [me, far];
+            let mut brain = extreme();
+            brain.mind = Mind::Fighter {
+                visited: BTreeMap::new(),
+                errand: None,
+                opened: true,
+            };
+            let s = Senses {
+                mode: Mode::Hunger,
+                intel: &intel,
+                ..senses(me, &avatars, &world, &nav, 25)
+            };
+            brain.think(&s, &mut Rng::new(1));
+            brain.path.last().copied()
+        };
+        let near_tip = |end: Option<Vec2>| end.is_some_and(|e| e.distance(far.body.pos) < 1.0);
+        assert!(near_tip(heads_for(Some(0))), "goes where its ally saw one");
+        assert!(!near_tip(heads_for(Some(2))), "another district's news");
+        assert!(!near_tip(heads_for(None)), "a lone tribute hears nothing");
+    }
+
+    /// A hunger games fighter past its choice at the pile.
+    fn tribute_brain(level: Difficulty) -> Brain {
+        let mut brain = Brain::new(Role::Hider, Mode::Hunger, level);
+        brain.mind = Mind::Fighter {
+            visited: BTreeMap::new(),
+            errand: None,
+            opened: true,
+        };
+        brain
+    }
+
+    #[test]
+    fn a_fighter_bot_keeps_to_its_pedestal_until_the_hunger_games_begin() {
+        let world = World::open(SceneKind::Park);
+        let nav = NavGrid::new(&world);
+        let me = avatar(1, Role::Hider, Vec2::ZERO);
+        let avatars = [me];
+        let mut brain = Brain::new(Role::Hider, Mode::Hunger, Difficulty::Medium);
+        let mut rng = Rng::new(1);
+        for t in 0..40 {
+            let s = Senses {
+                mode: Mode::Hunger,
+                phase: Phase::Hiding { until: Tick(40) },
+                ..senses(me, &avatars, &world, &nav, t)
+            };
+            let input = brain.think(&s, &mut rng);
+            assert_eq!((input.mv, input.jump), (Vec2::ZERO, false), "tick {t}");
+        }
+        let s = Senses {
+            mode: Mode::Hunger,
+            ..senses(me, &avatars, &world, &nav, 40)
+        };
+        assert_ne!(brain.think(&s, &mut rng).mv, Vec2::ZERO, "then it is off");
+    }
+
+    #[test]
+    fn a_fighter_bot_runs_from_ground_the_hazard_will_take() {
+        let world = World::open(SceneKind::Park);
+        let nav = NavGrid::new(&world);
+        let fog = Hazard::Fog {
+            center: Vec2::ZERO,
+            radius: 6.0,
+        };
+        let me = avatar(1, Role::Hider, Vec2::new(1.0, 0.0));
+        let rival = avatar(2, Role::Hider, Vec2::new(1.0, 5.0));
+        let avatars = [me, rival];
+        let acts = |peril| {
+            let mut brain = tribute_brain(Difficulty::Medium);
+            let s = Senses {
+                mode: Mode::Hunger,
+                peril,
+                arms: Some(Arms::full(Weapon::Bow)),
+                ..senses(me, &avatars, &world, &nav, 0)
+            };
+            let input = brain.think(&s, &mut Rng::new(1));
+            (input.shoot, brain.path.last().copied())
+        };
+        let (shoots, end) = acts(Some(fog));
+        assert!(!shoots, "it does not stop to fight");
+        assert!(
+            end.is_some_and(|e| e.length() > 6.0),
+            "it heads out of the fog's reach: {end:?}"
+        );
+        assert_eq!(acts(None), (true, None), "with no hazard it fights");
+    }
+
+    #[test]
+    fn a_fighter_bot_arms_itself_where_the_hazard_will_not_reach() {
+        let mut world = World::open(SceneKind::Park);
+        let rack = |x: f32, z: f32| crate::world::Rack {
+            at: crate::geom::Vec3::new(x, 0.0, z),
+            weapon: Weapon::Bow,
+        };
+        let (near, far) = (Vec2::new(-5.0, 0.0), Vec2::new(-10.0, 12.0));
+        world.racks = vec![rack(near.x, near.y), rack(far.x, far.y)];
+        let nav = NavGrid::new(&world);
+        let me = avatar(1, Role::Hider, Vec2::new(-10.0, 0.0));
+        let avatars = [me];
+        let heads_for = |peril| {
+            let mut brain = tribute_brain(Difficulty::Medium);
+            let s = Senses {
+                mode: Mode::Hunger,
+                peril,
+                racks: 0b11,
+                ..senses(me, &avatars, &world, &nav, 0)
+            };
+            brain.think(&s, &mut Rng::new(1));
+            brain.path.last().copied()
+        };
+        assert_eq!(heads_for(None), Some(near));
+        let fog = Hazard::Fog {
+            center: Vec2::ZERO,
+            radius: 6.0,
+        };
+        assert_eq!(
+            heads_for(Some(fog)),
+            Some(far),
+            "the near one is in the fog"
+        );
+    }
+
+    #[test]
+    fn a_famished_fighter_bot_eats_before_it_fights_where_hunger_kills() {
+        let mut world = World::open(SceneKind::Park);
+        let meal = Vec2::new(8.0, 0.0);
+        world.food.push(crate::world::Food {
+            at: crate::geom::Vec3::new(meal.x, 0.0, meal.y),
+            dish: crate::world::Dish::Apple,
+        });
+        let nav = NavGrid::new(&world);
+        let me = avatar(1, Role::Hider, Vec2::ZERO);
+        let rival = avatar(2, Role::Hider, Vec2::new(0.0, 5.0));
+        let avatars = [me, rival];
+        let acts = |mode, food| {
+            let mut brain = tribute_brain(Difficulty::Medium);
+            let s = Senses {
+                mode,
+                vitals: Some(Vitals {
+                    food,
+                    ..Vitals::FULL
+                }),
+                food: 1,
+                arms: Some(Arms::full(Weapon::Bow)),
+                ..senses(me, &avatars, &world, &nav, 0)
+            };
+            let input = brain.think(&s, &mut Rng::new(1));
+            (input.shoot, brain.path.last().copied())
+        };
+        assert_eq!(acts(Mode::Hunger, 0.1), (false, Some(meal)));
+        assert_eq!(
+            acts(Mode::Hunger, 0.5),
+            (true, None),
+            "peckish, it fights first"
+        );
+        assert_eq!(
+            acts(Mode::Royale, 0.1),
+            (true, None),
+            "no one starves in a battle royale"
+        );
     }
 
     #[test]
@@ -1782,6 +2121,7 @@ mod tests {
                     nav: &nav,
                     zone: Zone::EVERYWHERE,
                     safe: crate::rules::zone(&world, 1.0),
+                    peril: None,
                     racks: 0,
                     mode: Mode::Classic,
                     vitals: None,
@@ -1840,6 +2180,7 @@ mod tests {
                 nav: &nav,
                 zone: Zone::EVERYWHERE,
                 safe: crate::rules::zone(&world, 1.0),
+                peril: None,
                 racks: 0,
                 mode: Mode::Classic,
                 vitals: None,
@@ -1896,6 +2237,7 @@ mod tests {
                 nav: &nav,
                 zone: Zone::EVERYWHERE,
                 safe: crate::rules::zone(world, 1.0),
+                peril: None,
                 racks: 0,
                 mode: Mode::Classic,
                 vitals: None,
@@ -2002,6 +2344,7 @@ mod tests {
             nav: &nav,
             zone: Zone::EVERYWHERE,
             safe: crate::rules::zone(&world, 1.0),
+            peril: None,
             racks: 0,
             mode: Mode::Classic,
             vitals: None,
@@ -2033,6 +2376,7 @@ mod tests {
                 nav: &nav,
                 zone: Zone::EVERYWHERE,
                 safe: crate::rules::zone(&world, 1.0),
+                peril: None,
                 racks: 0,
                 mode: Mode::Classic,
                 vitals: Some(Vitals::FULL),
@@ -2115,6 +2459,7 @@ mod tests {
                 nav: &nav,
                 zone: Zone::EVERYWHERE,
                 safe: crate::rules::zone(&world, 1.0),
+                peril: None,
                 racks: 0,
                 mode: Mode::Classic,
                 vitals: Some(hungry),
@@ -2166,6 +2511,7 @@ mod tests {
             nav: &nav,
             zone,
             safe: zone,
+            peril: None,
             racks: 0,
             mode: Mode::Classic,
             vitals: Some(hungry),

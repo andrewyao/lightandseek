@@ -101,27 +101,54 @@ pub enum Mode {
     /// Two sides at war: seekers against hiders, both armed, one life each.
     /// The side still standing wins, or the larger one when time runs out.
     Warfront,
+    /// A royale that starts on pedestals round a pile of weapons and food,
+    /// where hunger kills, the arena turns hazards on its players, and
+    /// pairs of allies share a district until only one district is left.
+    Hunger,
+}
+
+/// How a mode draws the line between allies and rivals.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Sides {
+    /// Seekers against hiders.
+    Roles,
+    /// Everyone against everyone.
+    Solo,
+    /// Everyone against everyone outside its own district.
+    Districts,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 6] = [
+    pub const ALL: [Mode; 7] = [
         Mode::Classic,
         Mode::Freeze,
         Mode::Zombie,
         Mode::Arena,
         Mode::Royale,
         Mode::Warfront,
+        Mode::Hunger,
     ];
 
     /// Everyone fights with what they find: no catching by hand, no blind
     /// seeker, and the zone and thirst spare no one.
     pub fn combat(self) -> bool {
-        matches!(self, Mode::Arena | Mode::Royale | Mode::Warfront)
+        matches!(
+            self,
+            Mode::Arena | Mode::Royale | Mode::Warfront | Mode::Hunger
+        )
     }
 
-    /// Every player is everyone else's rival.
+    pub fn sides(self) -> Sides {
+        match self {
+            Mode::Classic | Mode::Freeze | Mode::Zombie | Mode::Warfront => Sides::Roles,
+            Mode::Arena | Mode::Royale => Sides::Solo,
+            Mode::Hunger => Sides::Districts,
+        }
+    }
+
+    /// One player wins, not a side.
     pub fn free_for_all(self) -> bool {
-        matches!(self, Mode::Arena | Mode::Royale)
+        self.sides() != Sides::Roles
     }
 
     /// The scene built for this mode, which a round with no scene chosen
@@ -131,6 +158,7 @@ impl Mode {
             Mode::Arena => Some(SceneKind::Arena),
             Mode::Royale => Some(SceneKind::Royale),
             Mode::Warfront => Some(SceneKind::Warfront),
+            Mode::Hunger => Some(SceneKind::Cornucopia),
             Mode::Classic | Mode::Freeze | Mode::Zombie => None,
         }
     }
@@ -142,6 +170,43 @@ pub enum Cause {
     Thirst,
     /// Stayed in the danger zone too long.
     Zone,
+    /// Ran out of food where hunger kills.
+    Hunger,
+    /// Stepped off its pedestal before the countdown ended.
+    Pedestal,
+    Fire,
+    Fog,
+    Flood,
+}
+
+/// A pair of allies in `Mode::Hunger`, numbered from 0.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct District(pub u8);
+
+/// A side of the world, as its hazards come from one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Edge {
+    South,
+    North,
+    West,
+    East,
+}
+
+impl Edge {
+    pub const ALL: [Edge; 4] = [Edge::South, Edge::North, Edge::West, Edge::East];
+}
+
+/// Something the arena tells everyone in `Mode::Hunger`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Notice {
+    /// A wall of fire has started in from `from`.
+    Fire { from: Edge },
+    /// A bank of poison fog has started to spread.
+    Fog,
+    /// Every water has started to rise.
+    Flood,
+    /// Every player left shares one district, so its pact is over.
+    PactOver,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -265,10 +330,14 @@ pub enum SceneKind {
     /// A battlefield between two fortified camps, one at each end, where
     /// a war's sides start.
     Warfront,
+    /// A wild arena round a golden horn: a ring of pedestals on a bare
+    /// plaza, then woods, a lake, a stream, and open rocky ground. Big,
+    /// like the island.
+    Cornucopia,
 }
 
 impl SceneKind {
-    pub const ALL: [SceneKind; 9] = [
+    pub const ALL: [SceneKind; 10] = [
         SceneKind::Park,
         SceneKind::City,
         SceneKind::Kitchen,
@@ -278,6 +347,7 @@ impl SceneKind {
         SceneKind::Arena,
         SceneKind::Royale,
         SceneKind::Warfront,
+        SceneKind::Cornucopia,
     ];
 
     /// A big world: more spawns, more bots, and more seekers. All but the
@@ -387,6 +457,8 @@ pub struct AvatarState {
     pub status: Status,
     /// The weapon in hand, with a shot left. Everyone sees it.
     pub armed: Option<Weapon>,
+    /// Its district while a pact holds, in `Mode::Hunger`.
+    pub district: Option<District>,
 }
 
 /// A shot in a snapshot: in flight, or where it landed this tick.
