@@ -25,7 +25,7 @@ pub use headless::{Offscreen, TARGET_FORMAT, write_png};
 
 pub use camera::{FollowCamera, OrbitCamera, View};
 pub use draw::{
-    AVATAR_HEIGHT, Environment, FogCut, Instance, Material, SceneDraw, Shape, Wedge, facing,
+    AVATAR_HEIGHT, Environment, FogCut, Grade, Instance, Material, SceneDraw, Shape, Wedge, facing,
 };
 pub use post::hdr_supported;
 pub use render::{Output, Renderer};

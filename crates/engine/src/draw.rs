@@ -163,7 +163,46 @@ pub struct Wedge {
     pub color: [f32; 4],
 }
 
-/// Sky, ground, sun, and fog.
+/// A look laid over a scene's light, before tone mapping: how a map is
+/// colour graded. `Grade::NONE` leaves the light as it is.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Grade {
+    /// Multiplies each channel: exposure and white balance.
+    pub gain: [f32; 3],
+    /// 1 keeps colour as it is, 0 turns it grey, above 1 deepens it.
+    pub saturation: f32,
+    /// Steepness about mid-grey: 1 keeps it, above 1 darkens shade and
+    /// brightens light.
+    pub contrast: f32,
+    /// Multiplies the darkest tones, fading out by mid-grey: a tint for
+    /// shade alone.
+    pub shadows: [f32; 3],
+}
+
+impl Grade {
+    pub const NONE: Grade = Grade {
+        gain: [1.0; 3],
+        saturation: 1.0,
+        contrast: 1.0,
+        shadows: [1.0; 3],
+    };
+
+    /// As the shaders take it: gain and saturation, then the shadow tint
+    /// and contrast.
+    pub(crate) fn packed(&self) -> [[f32; 4]; 2] {
+        let [r, g, b] = self.gain;
+        let [sr, sg, sb] = self.shadows;
+        [[r, g, b, self.saturation], [sr, sg, sb, self.contrast]]
+    }
+}
+
+impl Default for Grade {
+    fn default() -> Grade {
+        Grade::NONE
+    }
+}
+
+/// Sky, ground, sun, fog, and the grade over it all.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Environment {
     /// The clear colour and the colour fog fades toward.
@@ -175,6 +214,7 @@ pub struct Environment {
     /// Fog starts at the first distance from the eye and is total at the
     /// second.
     pub fog: [f32; 2],
+    pub grade: Grade,
 }
 
 impl Default for Environment {
@@ -185,6 +225,7 @@ impl Default for Environment {
             sun: Vec3::new(0.45, 1.0, 0.3),
             ground_material: Material::Plain,
             fog: [25.0, 90.0],
+            grade: Grade::NONE,
         }
     }
 }

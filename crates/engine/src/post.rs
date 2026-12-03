@@ -9,6 +9,8 @@
 //! treats sampling one level of a texture while drawing into another as a
 //! feedback loop.
 
+use crate::draw::Grade;
+
 pub(crate) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Markings over the HDR scene, in display colour.
 pub(crate) const OVERLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -63,7 +65,8 @@ pub(crate) struct Post {
     /// One texture, sampled, for the bloom passes.
     source_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    /// Bloom strength and how many levels add up in the top one.
+    /// Bloom strength and how many levels add up in the top one, then the
+    /// grade.
     params: wgpu::Buffer,
     pub(crate) bloom: bool,
     pub(crate) target: Option<PostTarget>,
@@ -208,7 +211,7 @@ impl Post {
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post params"),
-            size: 16,
+            size: 48,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -227,8 +230,14 @@ impl Post {
     }
 
     /// Readies a frame for an output of `size`: the targets, made anew
-    /// when that changes, and the bloom settings.
-    pub(crate) fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2]) {
+    /// when that changes, the bloom settings, and the `grade`.
+    pub(crate) fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: [u32; 2],
+        grade: &Grade,
+    ) {
         self.fit(device, size);
         let Some(target) = &self.target else { return };
         let strength = if self.bloom && !target.bloom.is_empty() {
@@ -237,11 +246,9 @@ impl Post {
             0.0
         };
         let levels = target.bloom.len().max(1) as f32;
-        queue.write_buffer(
-            &self.params,
-            0,
-            bytemuck::cast_slice(&[strength, 1.0 / levels, 0.0, 0.0]),
-        );
+        let [a, b] = grade.packed();
+        let params = [[strength, 1.0 / levels, 0.0, 0.0], a, b];
+        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
     }
 
     fn fit(&mut self, device: &wgpu::Device, size: [u32; 2]) {

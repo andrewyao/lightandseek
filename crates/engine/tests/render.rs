@@ -3,7 +3,7 @@
 use std::f32::consts::{FRAC_PI_6, PI};
 
 use engine::{
-    Environment, Instance, Material, Offscreen, OrbitCamera, SceneDraw, Shape, View, Wedge,
+    Environment, Grade, Instance, Material, Offscreen, OrbitCamera, SceneDraw, Shape, View, Wedge,
 };
 use glam::Vec3;
 
@@ -459,5 +459,65 @@ fn a_shadow_lands_a_hundred_metres_out_on_a_large_map() {
     assert!(
         sum(shaded) + 30 < sum(lit),
         "its shadow on the ground: {shaded:?} vs {lit:?}"
+    );
+}
+
+#[test]
+fn a_grade_recolours_the_scene_alike_through_either_target() {
+    let mut hdr = Offscreen::new(SIZE).unwrap();
+    hdr.set_bloom(false);
+    let mut direct = Offscreen::with_hdr(SIZE, false).unwrap();
+    let mut cam = OrbitCamera::new(Vec3::ZERO);
+    cam.pitch = 0.9;
+    cam.distance = 7.0;
+    let view = cam.view(hdr.aspect());
+    let block = Instance::new(
+        Shape::Box,
+        Vec3::new(0.0, 0.75, 0.0),
+        Vec3::splat(1.5),
+        0.0,
+        RED,
+    );
+    let draw = |off: &mut Offscreen, grade: Grade| {
+        off.render(
+            &view,
+            &SceneDraw {
+                instances: &[block],
+                figures: &[],
+                wedges: &[],
+                env: Environment {
+                    grade,
+                    ..Environment::default()
+                },
+                seconds: 0.0,
+            },
+        )
+    };
+    let grey = Grade {
+        saturation: 0.0,
+        ..Grade::NONE
+    };
+    let face = Vec3::new(0.0, 1.5, 0.0);
+    let [r, g, b] = pixel(&draw(&mut hdr, grey), &view, face);
+    assert!(r.abs_diff(g) <= 2 && g.abs_diff(b) <= 2, "grey: {:?}", [r, g, b]);
+
+    let warm = Grade {
+        gain: [1.2, 1.0, 0.8],
+        saturation: 1.2,
+        contrast: 1.15,
+        shadows: [0.8, 0.85, 1.1],
+    };
+    let a = draw(&mut hdr, warm);
+    let b = draw(&mut direct, warm);
+    let worst = a.iter().zip(&b).map(|(&x, &y)| x.abs_diff(y)).max().unwrap_or(0);
+    assert!(worst <= 2, "the targets differ by {worst}");
+    let plain = draw(&mut hdr, Grade::NONE);
+    let ground = Vec3::new(2.5, 0.0, 2.5);
+    let ([wr, _, wb], [pr, _, pb]) = (pixel(&a, &view, ground), pixel(&plain, &view, ground));
+    assert!(
+        i32::from(wr) - i32::from(wb) > i32::from(pr) - i32::from(pb) + 10,
+        "the warm grade warms the ground: {:?} vs {:?}",
+        pixel(&a, &view, ground),
+        pixel(&plain, &view, ground)
     );
 }

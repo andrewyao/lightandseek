@@ -44,6 +44,7 @@ struct Globals {
     ground: [f32; 4],
     fog: [f32; 4],
     clock: [f32; 4],
+    grade: [[f32; 4]; 2],
 }
 
 /// Model matrix columns, then linear colour with the material id in w.
@@ -638,6 +639,7 @@ impl Renderer {
                 if self.post.is_some() { 1.0 } else { 0.0 },
             ],
             clock: [scene.seconds, 0.0, 0.0, 0.0],
+            grade: env.grade.packed(),
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
@@ -731,7 +733,7 @@ impl Renderer {
         // The sky covers the clear; this only matters if it does not.
         let clear = if self.srgb_target { sky } else { env.sky };
         if let Some(post) = &mut self.post {
-            post.prepare(device, queue, out.size);
+            post.prepare(device, queue, out.size, &env.grade);
         }
         let clear_to = |c: [f32; 3], a: f64| wgpu::Operations {
             load: wgpu::LoadOp::Clear(wgpu::Color {

@@ -20,6 +20,8 @@ struct Globals {
     fog: vec4<f32>,
     // Seconds, for water that moves.
     clock: vec4<f32>,
+    // The map's colour grade, as `grade` in tone.wgsl takes it.
+    grade: array<vec4<f32>, 2>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -538,7 +540,7 @@ fn output(c: vec3<f32>) -> vec3<f32> {
     if g.fog.w > 0.5 {
         return c;
     }
-    let t = tonemap(c);
+    let t = tonemap(grade(c, g.grade[0], g.grade[1]));
     return select(t, encode(t), g.fog.z > 0.5);
 }
 
@@ -643,7 +645,7 @@ fn marking(in: Fan) -> vec4<f32> {
     let alpha = in.color.a * mix(0.8, 1.0, in.r * in.r);
     let f = smoothstep(g.fog.x, g.fog.y, distance(in.world, g.eye.xyz));
     // The fog is scene light; the marking is display colour.
-    let haze = tonemap(fog_color(in.world, f));
+    let haze = tonemap(grade(fog_color(in.world, f), g.grade[0], g.grade[1]));
     return vec4<f32>(mix(in.color.rgb, haze, f), alpha);
 }
 

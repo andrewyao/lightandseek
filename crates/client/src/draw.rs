@@ -6,7 +6,7 @@
 
 use engine::figure::{self, Character, Figure, Joint, Pose};
 use engine::{
-    Environment, FollowCamera, Instance, Material, SceneDraw, Shape, View, Wedge, facing,
+    Environment, FollowCamera, Grade, Instance, Material, SceneDraw, Shape, View, Wedge, facing,
 };
 use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE, PEDESTAL_RADIUS, Tuning};
 use game::{
@@ -637,6 +637,13 @@ pub fn environment(kind: SceneKind) -> Environment {
             sun,
             ground_material: Material::Grass,
             fog: [30.0, 95.0],
+            // Fresh and green, the shade a touch cool.
+            grade: Grade {
+                gain: [1.03, 1.0, 0.96],
+                saturation: 1.08,
+                contrast: 1.05,
+                shadows: [0.94, 0.98, 1.06],
+            },
         },
         SceneKind::City => Environment {
             sky: [0.72, 0.75, 0.8],
@@ -644,6 +651,13 @@ pub fn environment(kind: SceneKind) -> Environment {
             sun: Vec3::new(-0.5, 1.0, 0.25),
             ground_material: Material::Asphalt,
             fog: [25.0, 85.0],
+            // Cool and muted concrete, firm contrast.
+            grade: Grade {
+                gain: [0.97, 1.0, 1.04],
+                saturation: 0.85,
+                contrast: 1.1,
+                shadows: [0.92, 0.95, 1.05],
+            },
         },
         SceneKind::Kitchen => Environment {
             // Ambient light mixes sky and ground, so a bright ceiling-cream
@@ -654,6 +668,13 @@ pub fn environment(kind: SceneKind) -> Environment {
             sun: Vec3::new(0.1, 1.0, 0.15),
             ground_material: Material::Concrete,
             fog: [60.0, 140.0],
+            // Warm indoor light, soft contrast.
+            grade: Grade {
+                gain: [1.05, 1.0, 0.92],
+                saturation: 1.0,
+                contrast: 0.98,
+                shadows: [1.0, 0.96, 0.9],
+            },
         },
         SceneKind::Carnival => Environment {
             // A warm, late afternoon.
@@ -662,6 +683,13 @@ pub fn environment(kind: SceneKind) -> Environment {
             sun: Vec3::new(-0.6, 0.75, 0.4),
             ground_material: Material::Grass,
             fog: [35.0, 110.0],
+            // Golden light, rich colour, violet shade.
+            grade: Grade {
+                gain: [1.08, 1.0, 0.88],
+                saturation: 1.05,
+                contrast: 1.06,
+                shadows: [0.94, 0.9, 1.06],
+            },
         },
         SceneKind::Forest => Environment {
             // Cool mountain air, clear enough to see the peaks.
@@ -670,6 +698,13 @@ pub fn environment(kind: SceneKind) -> Environment {
             sun: Vec3::new(0.55, 0.85, -0.3),
             ground_material: Material::Grass,
             fog: [30.0, 150.0],
+            // Crisp alpine air, blue in the shade.
+            grade: Grade {
+                gain: [0.97, 1.0, 1.03],
+                saturation: 1.0,
+                contrast: 1.08,
+                shadows: [0.9, 0.97, 1.06],
+            },
         },
         SceneKind::River => Environment {
             // Humid jungle haze under a high sun.
@@ -678,6 +713,13 @@ pub fn environment(kind: SceneKind) -> Environment {
             sun: Vec3::new(0.3, 1.0, 0.45),
             ground_material: Material::Grass,
             fog: [28.0, 105.0],
+            // Humid: soft contrast, green-tinged shade.
+            grade: Grade {
+                gain: [1.02, 1.02, 0.95],
+                saturation: 1.05,
+                contrast: 0.95,
+                shadows: [0.95, 1.02, 0.97],
+            },
         },
         SceneKind::Arena => Environment {
             // Floodlit dusk over dark slate.
@@ -686,6 +728,13 @@ pub fn environment(kind: SceneKind) -> Environment {
             sun: Vec3::new(-0.35, 0.9, -0.5),
             ground_material: Material::Concrete,
             fog: [40.0, 120.0],
+            // Hard floodlit dusk, cold shade.
+            grade: Grade {
+                gain: [1.0, 0.98, 1.03],
+                saturation: 0.92,
+                contrast: 1.15,
+                shadows: [0.88, 0.9, 1.08],
+            },
         },
         SceneKind::Royale => Environment {
             // A bright island morning with a sea breeze clearing the haze.
@@ -694,6 +743,13 @@ pub fn environment(kind: SceneKind) -> Environment {
             sun: Vec3::new(0.5, 0.9, 0.2),
             ground_material: Material::Grass,
             fog: [38.0, 120.0],
+            // Clear morning, bright and vivid.
+            grade: Grade {
+                gain: [1.02, 1.0, 0.98],
+                saturation: 1.1,
+                contrast: 1.04,
+                shadows: [0.95, 0.99, 1.05],
+            },
         },
         SceneKind::Warfront => Environment {
             // Overcast, smoky, over churned ground.
@@ -702,6 +758,14 @@ pub fn environment(kind: SceneKind) -> Environment {
             sun: Vec3::new(-0.4, 0.8, 0.35),
             ground_material: Material::Grass,
             fog: [40.0, 125.0],
+            // Washed out, olive and grim, but not so grey that the danger
+            // line loses its red.
+            grade: Grade {
+                gain: [1.0, 0.98, 0.9],
+                saturation: 0.85,
+                contrast: 1.12,
+                shadows: [0.95, 0.94, 0.88],
+            },
         },
         SceneKind::Cornucopia => Environment {
             sky: [0.56, 0.74, 0.94],
@@ -709,6 +773,13 @@ pub fn environment(kind: SceneKind) -> Environment {
             sun: Vec3::new(0.25, 1.0, -0.35),
             ground_material: Material::Grass,
             fog: [42.0, 130.0],
+            // Summer gold over the meadow.
+            grade: Grade {
+                gain: [1.03, 1.0, 0.95],
+                saturation: 1.1,
+                contrast: 1.05,
+                shadows: [0.94, 0.97, 1.05],
+            },
         },
     }
 }

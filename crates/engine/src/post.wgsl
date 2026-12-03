@@ -7,8 +7,13 @@
 // The top of the bloom chain: every level added up, at half size.
 @group(0) @binding(2) var glow: texture_2d<f32>;
 @group(0) @binding(3) var linear: sampler;
-// Bloom strength, and one over how many levels `glow` adds up.
-@group(0) @binding(4) var<uniform> bloom: vec4<f32>;
+struct Params {
+    // Bloom strength, and one over how many levels `glow` adds up.
+    bloom: vec4<f32>,
+    // The map's colour grade, as `grade` in tone.wgsl takes it.
+    grade: array<vec4<f32>, 2>,
+};
+@group(0) @binding(4) var<uniform> params: Params;
 
 // One triangle over the whole screen.
 @vertex
@@ -27,8 +32,9 @@ fn dither(p: vec2<f32>) -> f32 {
 fn display(p: vec4<f32>) -> vec3<f32> {
     let at = vec2<i32>(p.xy);
     let uv = p.xy / vec2<f32>(textureDimensions(scene));
-    let spread = textureSampleLevel(glow, linear, uv, 0.0).rgb * bloom.y;
-    let lit = tonemap(mix(textureLoad(scene, at, 0).rgb, spread, bloom.x));
+    let spread = textureSampleLevel(glow, linear, uv, 0.0).rgb * params.bloom.y;
+    let light = mix(textureLoad(scene, at, 0).rgb, spread, params.bloom.x);
+    let lit = tonemap(grade(light, params.grade[0], params.grade[1]));
     let over = textureLoad(overlay, at, 0);
     let c = over.rgb + lit * (1.0 - over.a);
     return clamp(encode(c) + dither(p.xy), vec3<f32>(0.0), vec3<f32>(1.0));
