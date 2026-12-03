@@ -6,6 +6,7 @@
 //! - `camera`  follow and orbit cameras.
 //! - `mesh`    unit meshes for each shape.
 //! - `render`  the GPU passes. Draws into any texture view.
+//! - `*.wgsl`  the scene shader and the post pass, each after `tone.wgsl`.
 
 use std::fmt;
 
@@ -24,7 +25,7 @@ pub use camera::{FollowCamera, OrbitCamera, View};
 pub use draw::{
     AVATAR_HEIGHT, Environment, FogCut, Instance, Material, SceneDraw, Shape, Wedge, facing,
 };
-pub use render::{Output, Renderer};
+pub use render::{Output, Renderer, hdr_supported};
 
 /// A configured device and surface, ready to draw a frame.
 #[derive(Debug)]
@@ -95,7 +96,12 @@ impl Gpu {
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or(InitError::UnsupportedSurface)?;
         surface.configure(&device, &config);
-        let renderer = Renderer::new(&device, &queue, config.format);
+        let renderer = Renderer::new(
+            &device,
+            &queue,
+            config.format,
+            render::hdr_supported(&adapter),
+        );
         Ok(Gpu {
             surface,
             device,

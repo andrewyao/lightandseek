@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::camera::View;
 use crate::draw::SceneDraw;
-use crate::render::{Output, Renderer};
+use crate::render::{Output, Renderer, hdr_supported};
 use crate::{InitError, limits};
 
 /// sRGB, so the PNG bytes are what a browser canvas would show.
@@ -22,8 +22,16 @@ pub struct Offscreen {
 }
 
 impl Offscreen {
+    /// Draws as the browser does: through an HDR target where the adapter
+    /// can.
     pub fn new(size: [u32; 2]) -> Result<Offscreen, InitError> {
-        let (device, queue) = pollster::block_on(async {
+        Offscreen::with_hdr(size, true)
+    }
+
+    /// `hdr` false draws the scene straight to the output, as on an
+    /// adapter that cannot render to an HDR target.
+    pub fn with_hdr(size: [u32; 2], hdr: bool) -> Result<Offscreen, InitError> {
+        let (device, queue, hdr) = pollster::block_on(async {
             let instance =
                 wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
             let adapter = instance
@@ -33,16 +41,17 @@ impl Offscreen {
                 })
                 .await
                 .map_err(InitError::Adapter)?;
-            adapter
+            let (device, queue) = adapter
                 .request_device(&wgpu::DeviceDescriptor {
                     label: Some("lightseek headless"),
                     required_limits: limits(&adapter),
                     ..Default::default()
                 })
                 .await
-                .map_err(InitError::Device)
+                .map_err(InitError::Device)?;
+            Ok((device, queue, hdr && hdr_supported(&adapter)))
         })?;
-        let renderer = Renderer::new(&device, &queue, TARGET_FORMAT);
+        let renderer = Renderer::new(&device, &queue, TARGET_FORMAT, hdr);
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen target"),
             size: wgpu::Extent3d {

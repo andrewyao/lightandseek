@@ -333,3 +333,43 @@ fn a_tower_past_the_fog_still_throws_its_shadow_back_into_view() {
         "its shadow on the ground: {shaded:?} vs {lit:?}"
     );
 }
+
+#[test]
+fn the_hdr_target_and_the_direct_fallback_draw_the_same_scene() {
+    let mut hdr = Offscreen::new(SIZE).unwrap();
+    let mut direct = Offscreen::with_hdr(SIZE, false).unwrap();
+    let mut cam = OrbitCamera::new(Vec3::ZERO);
+    cam.pitch = 0.6;
+    cam.distance = 9.0;
+    let view = cam.view(hdr.aspect());
+    let tower = Instance::new(
+        Shape::Box,
+        Vec3::new(0.0, 1.5, 0.0),
+        Vec3::new(1.0, 3.0, 1.0),
+        0.0,
+        BLUE,
+    );
+    let wedge = Wedge {
+        center: Vec3::new(0.0, 0.0, 1.0),
+        yaw: 0.0,
+        half_angle: FRAC_PI_6,
+        radius: 2.5,
+        color: [1.0, 0.0, 0.0, 0.6],
+    };
+    let a = render(&mut hdr, &view, &[tower], &[wedge]);
+    let b = render(&mut direct, &view, &[tower], &[wedge]);
+
+    let diffs: Vec<u32> = a
+        .iter()
+        .zip(&b)
+        .map(|(&x, &y)| u32::from(x.abs_diff(y)))
+        .collect();
+    let mean = diffs.iter().sum::<u32>() as f32 / diffs.len() as f32;
+    let worst = diffs.iter().max().copied().unwrap_or(0);
+    // Only the post pass's dither tells them apart: a level either way.
+    assert!(mean < 0.5, "mean difference {mean}");
+    assert!(worst <= 2, "worst difference {worst}");
+    let ahead = Vec3::new(0.0, 0.0, 2.5);
+    let [r, g, _] = pixel(&a, &view, ahead);
+    assert!(r > g, "the wedge still shows red: {:?}", [r, g]);
+}

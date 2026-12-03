@@ -13,7 +13,8 @@ struct Globals {
     sun: vec4<f32>,
     sky: vec4<f32>,
     ground: vec4<f32>,
-    // Fog start, fog end, 1 when the target needs sRGB encoding here.
+    // Fog start, fog end, 1 when the target needs sRGB encoding here, 1 when
+    // the target is HDR and the post pass tone maps.
     fog: vec4<f32>,
     // Seconds, for water that moves.
     clock: vec4<f32>,
@@ -40,7 +41,6 @@ const SUN_COLOR: vec3<f32> = vec3<f32>(1.0, 0.94, 0.84);
 // near white, and shade keeps the sky's blue.
 const SUN_POWER: f32 = 1.8;
 const SKY_POWER: f32 = 1.0;
-const EXPOSURE: f32 = 0.8;
 const GROUND_HALF: f32 = 400.0;
 const WEDGE_LIFT: f32 = 0.02;
 // One shadow texel: SHADOW_HALF and SHADOW_RES in render.rs make the map
@@ -521,23 +521,17 @@ fn shade(in: Lit, base: vec3<f32>, ao: f32) -> vec4<f32> {
     return vec4<f32>(finish(c, in.world), 1.0);
 }
 
-fn encode(c: vec3<f32>) -> vec3<f32> {
-    let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(hi, c * 12.92, c <= vec3<f32>(0.0031308));
-}
-
-// Filmic tone mapping (Narkowicz's fit of ACES): highlights roll off
-// instead of clipping, and shade keeps its colour.
-fn tonemap(c: vec3<f32>) -> vec3<f32> {
-    let x = c * EXPOSURE;
-    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-// Tone mapped, then sRGB encoded if the target does not do it.
+// Scene light as the target takes it: as is into an HDR target, which the
+// post pass tone maps; otherwise tone mapped here, then sRGB encoded if the
+// target does not do it.
 fn output(c: vec3<f32>) -> vec3<f32> {
+    if g.fog.w > 0.5 {
+        return c;
+    }
     let t = tonemap(c);
     return select(t, encode(t), g.fog.z > 0.5);
 }
+
 
 // The haze far things fade into: the sky at the horizon behind them.
 // The haze at fog depth `f`: near the horizon's colour while thin, and the
@@ -632,13 +626,28 @@ fn vs_wedge(
     return out;
 }
 
+// A wedge's colour and opacity. A marking, not a surface: fogged but not
+// tone mapped, so it keeps its exact colour up close. Stronger toward the
+// rim, so the reach reads at a glance.
+fn marking(in: Fan) -> vec4<f32> {
+    let alpha = in.color.a * mix(0.8, 1.0, in.r * in.r);
+    let f = smoothstep(g.fog.x, g.fog.y, distance(in.world, g.eye.xyz));
+    // The fog is scene light; the marking is display colour.
+    let haze = tonemap(fog_color(in.world, f));
+    return vec4<f32>(mix(in.color.rgb, haze, f), alpha);
+}
+
+// Straight onto an output that the scene is tone mapped into.
 @fragment
 fn fs_wedge(in: Fan) -> @location(0) vec4<f32> {
-    // Stronger toward the rim, so the reach reads at a glance.
-    let alpha = in.color.a * mix(0.8, 1.0, in.r * in.r);
-    // A marking, not a surface: fogged but not tone mapped, so it keeps
-    // its exact colour up close.
-    let f = smoothstep(g.fog.x, g.fog.y, distance(in.world, g.eye.xyz));
-    let c = mix(in.color.rgb, fog_color(in.world, f), f);
-    return vec4<f32>(select(c, encode(c), g.fog.z > 0.5), alpha);
+    let m = marking(in);
+    return vec4<f32>(select(m.rgb, encode(m.rgb), g.fog.z > 0.5), m.a);
+}
+
+// Into the overlay the post pass lays over the tone-mapped scene,
+// premultiplied.
+@fragment
+fn fs_wedge_overlay(in: Fan) -> @location(1) vec4<f32> {
+    let m = marking(in);
+    return vec4<f32>(m.rgb * m.a, m.a);
 }
