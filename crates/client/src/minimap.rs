@@ -24,7 +24,7 @@ pub fn range(kind: SceneKind) -> f32 {
         | SceneKind::Kitchen
         | SceneKind::Carnival
         | SceneKind::Forest
-        | SceneKind::Arena => 18.0,
+        | SceneKind::Arena => 30.0,
         SceneKind::River | SceneKind::Warfront => 35.0,
         SceneKind::Royale => 45.0,
     }
@@ -763,15 +763,15 @@ mod tests {
                 2,
                 Role::Seeker,
                 Status::Active,
-                at(facing(YAW), 25.0),
+                at(facing(YAW), 40.0),
             )]
         };
         let small = World::open(SceneKind::Park);
         let big = World::open(SceneKind::Royale);
         let on_small = build(&view(&small, Mode::Classic, hider(), threat()), YAW).unwrap();
         let on_big = build(&view(&big, Mode::Classic, hider(), threat()), YAW).unwrap();
-        assert!(range(SceneKind::Park) < 25.0 && 25.0 < range(SceneKind::Royale));
-        assert_eq!(on_small.blips, [], "25 m is off the small map");
+        assert!(range(SceneKind::Park) < 40.0 && 40.0 < range(SceneKind::Royale));
+        assert_eq!(on_small.blips, [], "40 m is off the small map");
         assert_eq!(on_big.blips.len(), 1, "but on the big one");
 
         for kind in [SceneKind::Arena, SceneKind::Warfront, SceneKind::Royale] {
