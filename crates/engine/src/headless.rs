@@ -5,7 +5,8 @@ use std::path::Path;
 
 use crate::camera::View;
 use crate::draw::SceneDraw;
-use crate::render::{Output, Renderer, hdr_supported};
+use crate::post::hdr_supported;
+use crate::render::{Output, Renderer};
 use crate::{InitError, limits};
 
 /// sRGB, so the PNG bytes are what a browser canvas would show.
@@ -74,6 +75,11 @@ impl Offscreen {
             target,
             view,
         })
+    }
+
+    /// See `Renderer::set_bloom`.
+    pub fn set_bloom(&mut self, on: bool) {
+        self.renderer.set_bloom(on);
     }
 
     pub fn size(&self) -> [u32; 2] {

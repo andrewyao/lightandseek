@@ -1,8 +1,8 @@
 //! The GPU passes: every opaque instance and figure into the sun's shadow
 //! map, then the ground and those, lit, shadowed, and fogged, then the
 //! wedges blended over them. Where the adapter can, that scene lands in an
-//! HDR target and a post pass tone maps it onto the output. Draws into any
-//! texture view.
+//! HDR target, and `post` blooms and tone maps it onto the output. Draws
+//! into any texture view.
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -13,14 +13,11 @@ use crate::camera::View;
 use crate::draw::{SceneDraw, Shape};
 use crate::figure::{self, Character, Figure, JOINTS, SkinVertex};
 use crate::mesh;
+use crate::post::{HDR_FORMAT, OVERLAY_FORMAT, Post};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// Markings over the HDR scene, in display colour.
-const OVERLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-/// Both shaders open with the shared tone curve.
+/// The scene shader opens with the shared tone curve.
 const SCENE_WGSL: &str = concat!(include_str!("tone.wgsl"), include_str!("shader.wgsl"));
-const POST_WGSL: &str = concat!(include_str!("tone.wgsl"), include_str!("post.wgsl"));
 const FAN_SEGMENTS: u32 = 24;
 /// WebGL2 guarantees 2D textures this wide and no wider.
 const SHADOW_RES: u32 = 2048;
@@ -65,15 +62,6 @@ struct Mesh {
     count: u32,
 }
 
-/// Whether `adapter` can draw the scene into an HDR target: WebGL2 needs
-/// `EXT_color_buffer_float` for it, and the wedges blend.
-pub fn hdr_supported(adapter: &wgpu::Adapter) -> bool {
-    let f = adapter.get_texture_format_features(HDR_FORMAT);
-    f.allowed_usages.contains(
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-    ) && f.flags.contains(wgpu::TextureFormatFeatureFlags::BLENDABLE)
-}
-
 /// What a scene pipeline draws: lit surfaces, or a marking that keeps its
 /// exact colour.
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -104,156 +92,6 @@ fn scene_target(
         format,
         blend,
         write_mask: wgpu::ColorWrites::ALL,
-    }
-}
-
-/// The scene's HDR target, the overlay of markings, and the pass that tone
-/// maps the one and lays the other over it onto the output.
-#[derive(Debug)]
-struct Post {
-    pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
-    target: Option<PostTarget>,
-}
-
-#[derive(Debug)]
-struct PostTarget {
-    hdr: wgpu::TextureView,
-    overlay: wgpu::TextureView,
-    /// Both, for the post pass.
-    group: wgpu::BindGroup,
-    size: [u32; 2],
-}
-
-impl Post {
-    fn new(device: &wgpu::Device, output: wgpu::TextureFormat) -> Post {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("post"),
-            source: wgpu::ShaderSource::Wgsl(POST_WGSL.into()),
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("post"),
-            entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("post"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("post"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_post"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(if output.is_srgb() {
-                    "fs_post"
-                } else {
-                    "fs_post_encode"
-                }),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: output,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        Post {
-            pipeline,
-            layout,
-            target: None,
-        }
-    }
-
-    /// Makes the targets anew when the output's `size` changes.
-    fn fit(&mut self, device: &wgpu::Device, size: [u32; 2]) {
-        if self.target.as_ref().is_some_and(|t| t.size == size) {
-            return;
-        }
-        let texture = |label, format| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: size[0].max(1),
-                        height: size[1].max(1),
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
-        let hdr = texture("hdr", HDR_FORMAT);
-        let overlay = texture("overlay", OVERLAY_FORMAT);
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("post"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&hdr),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&overlay),
-                },
-            ],
-        });
-        self.target = Some(PostTarget {
-            hdr,
-            overlay,
-            group,
-            size,
-        });
-    }
-
-    /// Tone maps the scene onto `out`, the overlay over it.
-    fn draw(&self, encoder: &mut wgpu::CommandEncoder, out: &wgpu::TextureView) {
-        let Some(target) = &self.target else {
-            return;
-        };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("post"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: out,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &target.group, &[]);
-        pass.draw(0..3, 0..1);
     }
 }
 
@@ -714,6 +552,14 @@ impl Renderer {
         }
     }
 
+    /// Whether the HDR scene blooms; on by default. Without an HDR target
+    /// there is no bloom either way.
+    pub fn set_bloom(&mut self, on: bool) {
+        if let Some(post) = &mut self.post {
+            post.bloom = on;
+        }
+    }
+
     /// Records one frame of `scene` as `view` sees it into `encoder`.
     pub fn render(
         &mut self,
@@ -832,7 +678,7 @@ impl Renderer {
         // The sky covers the clear; this only matters if it does not.
         let clear = if self.srgb_target { sky } else { env.sky };
         if let Some(post) = &mut self.post {
-            post.fit(device, out.size);
+            post.prepare(device, queue, out.size);
         }
         let clear_to = |c: [f32; 3], a: f64| wgpu::Operations {
             load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -1197,7 +1043,8 @@ mod tests {
     use glam::{Vec3, Vec3Swizzles, Vec4Swizzles};
     use naga::back::glsl;
 
-    use super::{POST_WGSL, SCENE_WGSL, SHADOW_RES, sun_view_proj};
+    use super::{SCENE_WGSL, SHADOW_RES, sun_view_proj};
+    use crate::post::{BLOOM_WGSL, POST_WGSL};
     use crate::camera::{FollowCamera, View};
 
     const SUN: Vec3 = Vec3::new(0.45, 1.0, 0.3);
@@ -1264,7 +1111,11 @@ mod tests {
     /// so every other test here, does not.
     #[test]
     fn no_expression_mixes_bitwise_and_arithmetic_operators_unparenthesised() {
-        for (name, source) in [("scene", SCENE_WGSL), ("post", POST_WGSL)] {
+        for (name, source) in [
+            ("scene", SCENE_WGSL),
+            ("post", POST_WGSL),
+            ("bloom", BLOOM_WGSL),
+        ] {
             operators_parenthesised(name, source);
         }
     }
@@ -1305,7 +1156,7 @@ mod tests {
     /// GLSL ES 3.00; the native test adapter never takes that path.
     #[test]
     fn every_entry_point_translates_to_glsl_es_300() {
-        for (source, entry_points) in [(SCENE_WGSL, 13), (POST_WGSL, 3)] {
+        for (source, entry_points) in [(SCENE_WGSL, 13), (POST_WGSL, 3), (BLOOM_WGSL, 4)] {
             translates_to_glsl_es_300(source, entry_points);
         }
     }

@@ -63,6 +63,8 @@ fn a_wedge_tints_the_ground_it_opens_toward_and_nothing_behind() {
 #[test]
 fn a_tall_box_shades_the_ground_away_from_the_sun_and_only_there() {
     let mut off = Offscreen::new(SIZE).unwrap();
+    // Bloom spreads the tower's light a little way: not a shadow.
+    off.set_bloom(false);
     let mut cam = OrbitCamera::new(Vec3::ZERO);
     cam.pitch = 1.2;
     cam.distance = 9.0;
@@ -337,6 +339,8 @@ fn a_tower_past_the_fog_still_throws_its_shadow_back_into_view() {
 #[test]
 fn the_hdr_target_and_the_direct_fallback_draw_the_same_scene() {
     let mut hdr = Offscreen::new(SIZE).unwrap();
+    // The fallback has none.
+    hdr.set_bloom(false);
     let mut direct = Offscreen::with_hdr(SIZE, false).unwrap();
     let mut cam = OrbitCamera::new(Vec3::ZERO);
     cam.pitch = 0.6;
@@ -372,4 +376,40 @@ fn the_hdr_target_and_the_direct_fallback_draw_the_same_scene() {
     let ahead = Vec3::new(0.0, 0.0, 2.5);
     let [r, g, _] = pixel(&a, &view, ahead);
     assert!(r > g, "the wedge still shows red: {:?}", [r, g]);
+}
+
+#[test]
+fn bloom_spreads_a_glow_onto_what_is_around_it_and_not_far() {
+    let mut off = Offscreen::new(SIZE).unwrap();
+    let mut cam = OrbitCamera::new(Vec3::ZERO);
+    cam.pitch = 1.2;
+    cam.distance = 9.0;
+    let view = cam.view(off.aspect());
+    let lamp = Instance::new(
+        Shape::Box,
+        Vec3::new(0.0, 0.5, 0.0),
+        Vec3::new(1.0, 1.0, 1.0),
+        0.0,
+        [1.0, 0.1, 0.05],
+    )
+    .with_material(Material::Glow);
+    // Ground a tenth of a metre off the lamp's side.
+    let beside = Vec3::new(-0.6, 0.0, 0.0);
+    let far = Vec3::new(3.5, 0.0, -2.5);
+
+    let bloomed = render(&mut off, &view, &[lamp], &[]);
+    off.set_bloom(false);
+    let plain = render(&mut off, &view, &[lamp], &[]);
+
+    let [r, g, _] = pixel(&bloomed, &view, beside);
+    let [r0, g0, _] = pixel(&plain, &view, beside);
+    assert!(
+        i32::from(r) - i32::from(g) >= i32::from(r0) - i32::from(g0) + 6,
+        "the ground beside the lamp reddens: {:?} vs {:?}",
+        [r, g],
+        [r0, g0]
+    );
+    let (x, y) = (pixel(&bloomed, &view, far), pixel(&plain, &view, far));
+    let close = x.iter().zip(&y).all(|(&u, &v)| u.abs_diff(v) <= 6);
+    assert!(close, "far ground keeps its colour: {x:?} vs {y:?}");
 }

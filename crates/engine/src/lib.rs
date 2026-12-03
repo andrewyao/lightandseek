@@ -6,6 +6,7 @@
 //! - `camera`  follow and orbit cameras.
 //! - `mesh`    unit meshes for each shape.
 //! - `render`  the GPU passes. Draws into any texture view.
+//! - `post`    bloom, tone mapping, and the overlay, after the scene.
 //! - `*.wgsl`  the scene shader and the post pass, each after `tone.wgsl`.
 
 use std::fmt;
@@ -14,6 +15,7 @@ pub mod camera;
 pub mod draw;
 pub mod figure;
 mod mesh;
+mod post;
 mod render;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -25,7 +27,8 @@ pub use camera::{FollowCamera, OrbitCamera, View};
 pub use draw::{
     AVATAR_HEIGHT, Environment, FogCut, Instance, Material, SceneDraw, Shape, Wedge, facing,
 };
-pub use render::{Output, Renderer, hdr_supported};
+pub use post::hdr_supported;
+pub use render::{Output, Renderer};
 
 /// A configured device and surface, ready to draw a frame.
 #[derive(Debug)]
@@ -100,7 +103,7 @@ impl Gpu {
             &device,
             &queue,
             config.format,
-            render::hdr_supported(&adapter),
+            hdr_supported(&adapter),
         );
         Ok(Gpu {
             surface,
@@ -125,6 +128,11 @@ impl Gpu {
 
     pub fn size(&self) -> [u32; 2] {
         [self.config.width, self.config.height]
+    }
+
+    /// See `Renderer::set_bloom`.
+    pub fn set_bloom(&mut self, on: bool) {
+        self.renderer.set_bloom(on);
     }
 
     /// Width over height, for a camera's `view`.

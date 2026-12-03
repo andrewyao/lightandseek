@@ -10,6 +10,7 @@
 //! - `sounds()` the names of the last cues played, oldest first, recorded
 //!   even while muted or before a gesture starts the audio.
 //! - `music()` the music's mood, or null.
+//! - `bloom(on)` turns bloom on or off, to compare frames and frame times.
 
 use client::input::Script;
 use client::probe;
@@ -82,6 +83,15 @@ pub fn install(sh: &Shared) {
             .map_or(JsValue::NULL, |m| m.name().into())
     });
     set(&hook, "music", c.as_ref());
+    c.forget();
+
+    let s = sh.clone();
+    let c = Closure::<dyn Fn(JsValue)>::new(move |on: JsValue| {
+        if let Some(gpu) = &mut s.borrow_mut().gpu {
+            gpu.set_bloom(on.is_truthy());
+        }
+    });
+    set(&hook, "bloom", c.as_ref());
     c.forget();
 
     set(&window, "__lightseek", &hook);
