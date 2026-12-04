@@ -5,6 +5,7 @@
 //! - `draw`    the draw model, plus the avatar figure.
 //! - `camera`  follow and orbit cameras.
 //! - `mesh`    unit meshes for each shape.
+//! - `model`   hand-made scenery models: trees, bushes, rocks.
 //! - `render`  the GPU passes. Draws into any texture view.
 //! - `post`    bloom, tone mapping, and the overlay, after the scene.
 //! - `*.wgsl`  the scene shader and the post pass, each after `tone.wgsl`.
@@ -15,6 +16,7 @@ pub mod camera;
 pub mod draw;
 pub mod figure;
 mod mesh;
+pub mod model;
 mod post;
 mod render;
 
@@ -27,6 +29,7 @@ pub use camera::{FollowCamera, OrbitCamera, View};
 pub use draw::{
     AVATAR_HEIGHT, Environment, FogCut, Grade, Instance, Material, SceneDraw, Shape, Wedge, facing,
 };
+pub use model::{Model, Placed};
 pub use post::hdr_supported;
 pub use render::{Output, Renderer};
 
@@ -99,12 +102,7 @@ impl Gpu {
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or(InitError::UnsupportedSurface)?;
         surface.configure(&device, &config);
-        let renderer = Renderer::new(
-            &device,
-            &queue,
-            config.format,
-            hdr_supported(&adapter),
-        );
+        let renderer = Renderer::new(&device, &queue, config.format, hdr_supported(&adapter));
         Ok(Gpu {
             surface,
             device,

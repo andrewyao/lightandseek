@@ -7,6 +7,7 @@
 use glam::{Mat4, Quat, Vec2, Vec3};
 
 use crate::figure::Figure;
+use crate::model::Placed;
 
 /// A unit mesh centred on the origin. Every shape but the capsule fits the
 /// cube [-0.5, 0.5]^3, so a model matrix scaling by `size` makes a shape
@@ -254,6 +255,7 @@ impl Environment {
 #[derive(Copy, Clone, Debug)]
 pub struct SceneDraw<'a> {
     pub instances: &'a [Instance],
+    pub models: &'a [Placed],
     pub figures: &'a [Figure],
     pub wedges: &'a [Wedge],
     pub env: Environment,

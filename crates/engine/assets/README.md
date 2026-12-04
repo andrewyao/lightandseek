@@ -64,3 +64,17 @@ travels by how fast a planted hoof slides back.
 
 `scripts/fetch-animals.sh` downloads the four GLBs from poly.pizza, checks
 them against pinned hashes, and bakes them again.
+
+## props.bin
+
+The scenery models: three broadleaf trees, two pines, a bush with and
+without flowers, and three rocks, from Quaternius's Stylized Nature MegaKit
+(<https://poly.pizza/bundle/Stylized-Nature-MegaKit-T34GZFA0fm>), released
+under CC0 1.0 (public domain), so it is committed. Each model keeps its own
+mesh in metres; every base colour texture becomes one 512 x 512 layer of a
+shared texture array, its alpha cutting the leaves out. The models' grey
+vertex colours, baked shade, are kept per vertex. `crates/engine/src/model.rs`
+describes the byte layout.
+
+`scripts/fetch-nature.sh` downloads the GLBs from poly.pizza, checks them
+against pinned hashes, and bakes them again (`examples/bake_props.rs`).

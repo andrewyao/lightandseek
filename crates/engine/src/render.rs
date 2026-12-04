@@ -13,6 +13,7 @@ use crate::camera::View;
 use crate::draw::{SceneDraw, Shape};
 use crate::figure::{self, Character, Figure, JOINTS, SkinVertex};
 use crate::mesh;
+use crate::model::{self, Model, ModelVertex};
 use crate::post::{HDR_FORMAT, OVERLAY_FORMAT, Post};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -80,11 +81,7 @@ enum Layer {
 /// lit surfaces go to the HDR target and markings to the overlay, each in a
 /// pass of its own: WebGL2 cannot mask or blend two targets of one pass
 /// apart (`INDEPENDENT_BLEND`).
-fn scene_target(
-    hdr: bool,
-    output: wgpu::TextureFormat,
-    layer: Layer,
-) -> wgpu::ColorTargetState {
+fn scene_target(hdr: bool, output: wgpu::TextureFormat, layer: Layer) -> wgpu::ColorTargetState {
     let (format, blend) = match (hdr, layer) {
         (false, Layer::Lit) => (output, None),
         (false, Layer::Marking) => (output, Some(wgpu::BlendState::ALPHA_BLENDING)),
@@ -124,7 +121,16 @@ pub struct Renderer {
     wedge: wgpu::RenderPipeline,
     figure: wgpu::RenderPipeline,
     figure_shadow: wgpu::RenderPipeline,
+    model: wgpu::RenderPipeline,
+    model_shadow: wgpu::RenderPipeline,
     meshes: [Mesh; Shape::ALL.len()],
+    /// Every scenery model's vertices and indices, in `Model::ALL` order.
+    library: Mesh,
+    /// The models' texture array.
+    library_group: wgpu::BindGroup,
+    /// This frame's models, grouped by model.
+    model_instances: wgpu::Buffer,
+    model_staging: Vec<GpuInstance>,
     /// Each character's mesh and texture, in `Character::ALL` order.
     characters: Vec<(Mesh, wgpu::TextureView)>,
     albedo_sampler: wgpu::Sampler,
@@ -346,6 +352,46 @@ impl Renderer {
             immediate_size: 0,
         });
 
+        let library_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("models"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let model_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("model"),
+            bind_group_layouts: &[
+                Some(&globals_layout),
+                Some(&shadow_layout),
+                Some(&library_layout),
+            ],
+            immediate_size: 0,
+        });
+        let model_caster_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("model shadow"),
+            bind_group_layouts: &[
+                Some(&globals_layout),
+                Some(&cascade_layout),
+                Some(&library_layout),
+            ],
+            immediate_size: 0,
+        });
+
         let lit = |layout: &wgpu::PipelineLayout,
                    label,
                    vs,
@@ -432,7 +478,7 @@ impl Renderer {
             Layer::Lit,
         );
         // Depth only, both faces, so thin slabs and open shapes still cast.
-        let caster = |label, layout: &wgpu::PipelineLayout, vs, buffers| {
+        let caster = |label, layout: &wgpu::PipelineLayout, vs, fs: Option<&str>, buffers| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
@@ -455,17 +501,59 @@ impl Renderer {
                     },
                 }),
                 multisample: Default::default(),
-                fragment: None,
+                // Depth only; a fragment stage only to cut leaves out.
+                fragment: fs.map(|fs| wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
                 multiview_mask: None,
                 cache: None,
             })
         };
-        let shadow = caster("shadow", &caster_layout, "vs_shadow", &solid_buffers);
+        let shadow = caster("shadow", &caster_layout, "vs_shadow", None, &solid_buffers);
         let figure_shadow = caster(
             "figure shadow",
             &figure_caster_layout,
             "vs_figure_shadow",
+            None,
             &skin_buffers,
+        );
+        let model_attrs = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Snorm8x4, 2 => Float32x2, 3 => Uint8x4
+        ];
+        let model_instance_attrs = wgpu::vertex_attr_array![
+            4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4
+        ];
+        let model_buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<ModelVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &model_attrs,
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<GpuInstance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &model_instance_attrs,
+            }),
+        ];
+        // Both faces: leaves are single cards.
+        let model = lit(
+            &model_layout,
+            "model",
+            "vs_model",
+            "fs_model",
+            &model_buffers,
+            None,
+            Layer::Lit,
+        );
+        let model_shadow = caster(
+            "model shadow",
+            &model_caster_layout,
+            "vs_model_shadow",
+            Some("fs_model_shadow"),
+            &model_buffers,
         );
         let ground = pipeline("ground", "vs_ground", "fs_ground", &[], None, Layer::Lit);
         // Behind everything: drawn first, it neither tests nor writes depth.
@@ -530,6 +618,36 @@ impl Renderer {
                 (mesh, albedo_view(device, queue, &body.albedo))
             })
             .collect();
+        let lib = model::library();
+        let library = Mesh::new32(device, &lib.vertices, &lib.indices);
+        let library_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("models"),
+            layout: &library_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&layers_view(
+                        device,
+                        queue,
+                        &lib.mips(),
+                    )),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&device.create_sampler(
+                        &wgpu::SamplerDescriptor {
+                            label: Some("models"),
+                            address_mode_u: wgpu::AddressMode::Repeat,
+                            address_mode_v: wgpu::AddressMode::Repeat,
+                            mag_filter: wgpu::FilterMode::Linear,
+                            min_filter: wgpu::FilterMode::Linear,
+                            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                            ..Default::default()
+                        },
+                    )),
+                },
+            ],
+        });
         let albedo_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("albedo"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -579,7 +697,13 @@ impl Renderer {
             wedge,
             figure,
             figure_shadow,
+            model,
+            model_shadow,
             meshes,
+            library,
+            library_group,
+            model_instances: vertex_buffer(device, "models", 256),
+            model_staging: Vec::new(),
             characters,
             albedo_sampler,
             skeletons,
@@ -672,6 +796,31 @@ impl Renderer {
             "instances",
             &self.staging,
         );
+        self.model_staging.clear();
+        let mut model_runs = [0u32; Model::ALL.len()];
+        for (run, kind) in model_runs.iter_mut().zip(Model::ALL) {
+            let before = self.model_staging.len();
+            self.model_staging.extend(
+                scene
+                    .models
+                    .iter()
+                    .filter(|m| m.model == kind && !m.hidden_by_fog(&cut))
+                    .map(|m| {
+                        let mut v = [0.0; 20];
+                        v[..16].copy_from_slice(&m.matrix().to_cols_array());
+                        v[16..].copy_from_slice(&linear4(m.tint, 1.0));
+                        v
+                    }),
+            );
+            *run = (self.model_staging.len() - before) as u32;
+        }
+        upload(
+            device,
+            queue,
+            &mut self.model_instances,
+            "models",
+            &self.model_staging,
+        );
         let wedges: Vec<GpuWedge> = scene
             .wedges
             .iter()
@@ -725,6 +874,8 @@ impl Renderer {
             casters.set_bind_group(1, &self.cascade_group, &[offset]);
             casters.set_pipeline(&self.shadow);
             self.draw_instances(&mut casters, &runs);
+            casters.set_pipeline(&self.model_shadow);
+            self.draw_models(&mut casters, &model_runs);
             casters.set_pipeline(&self.figure_shadow);
             self.draw_figures(&mut casters);
         }
@@ -784,6 +935,8 @@ impl Renderer {
 
         pass.set_pipeline(&self.solid);
         self.draw_instances(&mut pass, &runs);
+        pass.set_pipeline(&self.model);
+        self.draw_models(&mut pass, &model_runs);
         pass.set_pipeline(&self.figure);
         self.draw_figures(&mut pass);
 
@@ -837,6 +990,23 @@ impl Renderer {
         }
     }
 
+    /// Each model's run of the uploaded models, `runs[i]` long.
+    fn draw_models(&self, pass: &mut wgpu::RenderPass<'_>, runs: &[u32; Model::ALL.len()]) {
+        let stride = std::mem::size_of::<GpuInstance>() as u64;
+        let lib = model::library();
+        pass.set_bind_group(2, &self.library_group, &[]);
+        pass.set_vertex_buffer(0, self.library.vertices.slice(..));
+        pass.set_index_buffer(self.library.indices.slice(..), wgpu::IndexFormat::Uint32);
+        let mut start = 0u64;
+        for (mesh, &n) in lib.models.iter().zip(runs) {
+            if n > 0 {
+                pass.set_vertex_buffer(1, self.model_instances.slice(start * stride..));
+                pass.draw_indexed(mesh.first..mesh.first + mesh.count, 0, 0..n);
+            }
+            start += u64::from(n);
+        }
+    }
+
     /// Each of `figures`' bones, one `skeleton_stride` apart.
     fn upload_skeletons(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let stride = self.skeleton_stride as usize;
@@ -885,6 +1055,22 @@ impl Renderer {
 }
 
 impl Mesh {
+    fn new32<V: Pod>(device: &wgpu::Device, vertices: &[V], indices: &[u32]) -> Mesh {
+        Mesh {
+            vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("model vertices"),
+                contents: bytemuck::cast_slice(vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("model indices"),
+                contents: bytemuck::cast_slice(indices),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+            count: indices.len() as u32,
+        }
+    }
+
     fn new<V: Pod>(device: &wgpu::Device, vertices: &[V], indices: &[u16]) -> Mesh {
         Mesh {
             vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -991,6 +1177,68 @@ fn albedo_view(
         );
     }
     texture.create_view(&Default::default())
+}
+
+/// How many layers an array of `n` gets: one more when `n` is a multiple
+/// of six, since WebGL2 makes a square texture of six layers a cube map.
+fn array_layers(n: usize) -> u32 {
+    let n = n.max(1) as u32;
+    if n.is_multiple_of(6) { n + 1 } else { n }
+}
+
+/// `layers`, each with its mips, as one sRGB texture array.
+fn layers_view(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layers: &[Vec<figure::Image>],
+) -> wgpu::TextureView {
+    let side = layers.first().and_then(|l| l.first()).map_or(1, |i| i.size);
+    let levels = layers.first().map_or(1, Vec::len) as u32;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("models"),
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: array_layers(layers.len()),
+        },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (z, mips) in layers.iter().enumerate() {
+        for (level, mip) in mips.iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: z as u32,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &mip.pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(mip.size * 4),
+                    rows_per_image: Some(mip.size),
+                },
+                wgpu::Extent3d {
+                    width: mip.size,
+                    height: mip.size,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
 }
 
 /// How far ahead of the eye a shadow map's centre leans, in its half
@@ -1108,8 +1356,8 @@ mod tests {
     use naga::back::glsl;
 
     use super::{CASCADES, SCENE_WGSL, SHADOW_RES, sun_view_proj};
-    use crate::post::{BLOOM_WGSL, POST_WGSL};
     use crate::camera::{FollowCamera, View};
+    use crate::post::{BLOOM_WGSL, POST_WGSL};
 
     const SUN: Vec3 = Vec3::new(0.45, 1.0, 0.3);
 
@@ -1133,7 +1381,11 @@ mod tests {
         for half in CASCADES {
             assert!(holds(&view, half, target), "{half} m cascade");
             let top = clip(&view, half, target + Vec3::Y * 60.0);
-            assert!((0.0..=1.0).contains(&top.z), "{half} m cascade: depth {}", top.z);
+            assert!(
+                (0.0..=1.0).contains(&top.z),
+                "{half} m cascade: depth {}",
+                top.z
+            );
         }
         for half in &CASCADES[1..] {
             let p = target + Vec3::X * 20.0;
@@ -1256,7 +1508,7 @@ mod tests {
     /// GLSL ES 3.00; the native test adapter never takes that path.
     #[test]
     fn every_entry_point_translates_to_glsl_es_300() {
-        for (source, entry_points) in [(SCENE_WGSL, 13), (POST_WGSL, 3), (BLOOM_WGSL, 4)] {
+        for (source, entry_points) in [(SCENE_WGSL, 17), (POST_WGSL, 3), (BLOOM_WGSL, 4)] {
             translates_to_glsl_es_300(source, entry_points);
         }
     }

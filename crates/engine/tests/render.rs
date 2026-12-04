@@ -3,7 +3,8 @@
 use std::f32::consts::{FRAC_PI_6, PI};
 
 use engine::{
-    Environment, Grade, Instance, Material, Offscreen, OrbitCamera, SceneDraw, Shape, View, Wedge,
+    Environment, Grade, Instance, Material, Model, Offscreen, OrbitCamera, Placed, SceneDraw,
+    Shape, View, Wedge,
 };
 use glam::Vec3;
 
@@ -16,6 +17,7 @@ fn render(off: &mut Offscreen, view: &View, instances: &[Instance], wedges: &[We
         view,
         &SceneDraw {
             instances,
+            models: &[],
             figures: &[],
             wedges,
             env: Environment::default(),
@@ -155,6 +157,7 @@ fn a_figure_wears_its_colour_keeps_its_skin_and_shades_the_ground_behind_it() {
             &view,
             &SceneDraw {
                 instances: &[],
+                models: &[],
                 figures,
                 wedges: &[],
                 env: Environment::default(),
@@ -243,6 +246,7 @@ fn figures_wholly_past_the_fog_are_left_out() {
             &view,
             &SceneDraw {
                 instances: &[],
+                models: &[],
                 figures,
                 wedges: &[],
                 env: Environment::default(),
@@ -319,6 +323,7 @@ fn a_tower_past_the_fog_still_throws_its_shadow_back_into_view() {
             &view,
             &SceneDraw {
                 instances,
+                models: &[],
                 figures: &[],
                 wedges: &[],
                 env,
@@ -444,6 +449,7 @@ fn a_shadow_lands_a_hundred_metres_out_on_a_large_map() {
             &view,
             &SceneDraw {
                 instances,
+                models: &[],
                 figures: &[],
                 wedges: &[],
                 env,
@@ -483,6 +489,7 @@ fn a_grade_recolours_the_scene_alike_through_either_target() {
             &view,
             &SceneDraw {
                 instances: &[block],
+                models: &[],
                 figures: &[],
                 wedges: &[],
                 env: Environment {
@@ -499,7 +506,11 @@ fn a_grade_recolours_the_scene_alike_through_either_target() {
     };
     let face = Vec3::new(0.0, 1.5, 0.0);
     let [r, g, b] = pixel(&draw(&mut hdr, grey), &view, face);
-    assert!(r.abs_diff(g) <= 2 && g.abs_diff(b) <= 2, "grey: {:?}", [r, g, b]);
+    assert!(
+        r.abs_diff(g) <= 2 && g.abs_diff(b) <= 2,
+        "grey: {:?}",
+        [r, g, b]
+    );
 
     let warm = Grade {
         gain: [1.2, 1.0, 0.8],
@@ -509,7 +520,12 @@ fn a_grade_recolours_the_scene_alike_through_either_target() {
     };
     let a = draw(&mut hdr, warm);
     let b = draw(&mut direct, warm);
-    let worst = a.iter().zip(&b).map(|(&x, &y)| x.abs_diff(y)).max().unwrap_or(0);
+    let worst = a
+        .iter()
+        .zip(&b)
+        .map(|(&x, &y)| x.abs_diff(y))
+        .max()
+        .unwrap_or(0);
     assert!(worst <= 2, "the targets differ by {worst}");
     let plain = draw(&mut hdr, Grade::NONE);
     let ground = Vec3::new(2.5, 0.0, 2.5);
@@ -519,5 +535,73 @@ fn a_grade_recolours_the_scene_alike_through_either_target() {
         "the warm grade warms the ground: {:?} vs {:?}",
         pixel(&a, &view, ground),
         pixel(&plain, &view, ground)
+    );
+}
+
+#[test]
+fn ground_seen_between_a_trees_leaves_is_sunlit_from_where_the_sun_is() {
+    const BIG: [u32; 2] = [480, 480];
+    let mut off = Offscreen::new(BIG).unwrap();
+    off.set_bloom(false);
+    // An orthographic eye looking along the sunlight: whatever it sees
+    // between the leaves, the sun reaches too, unless the cards' clear
+    // margins cast shadow.
+    let sun = Vec3::new(0.4, 1.0, 0.3);
+    let crown = Vec3::new(0.0, 4.0, 0.0);
+    let eye = crown + sun.normalize() * 40.0;
+    let half = 4.0;
+    let view = View {
+        eye,
+        view: glam::camera::rh::view::look_to_mat4(eye, -sun.normalize(), Vec3::Y),
+        // Reversed depth, as the renderer draws: near maps to 1.
+        proj: glam::camera::rh::proj::directx::orthographic(-half, half, -half, half, 100.0, 1.0),
+    };
+    let env = Environment {
+        sun,
+        // Red, so ground and leaves tell apart.
+        ground: [0.8, 0.15, 0.1],
+        fog: [200.0, 300.0],
+        ..Environment::default()
+    };
+    let pine = Placed::new(Model::PineB, Vec3::ZERO, 0.0, Vec3::ONE);
+    let mut draw = |models: &[Placed]| {
+        off.render(
+            &view,
+            &SceneDraw {
+                instances: &[],
+                models,
+                figures: &[],
+                wedges: &[],
+                env,
+                seconds: 0.0,
+            },
+        )
+    };
+    let bare = draw(&[]);
+    let with = draw(&[pine]);
+    if let Some(dir) = std::env::var_os("LIGHTSEEK_DUMP") {
+        engine::write_png(&std::path::Path::new(&dir).join("tree.png"), BIG, &with).unwrap();
+    }
+    let (mut leaves, mut ground, mut shaded) = (0, 0, 0);
+    for (w, b) in with.chunks_exact(4).zip(bare.chunks_exact(4)) {
+        // Bare ground, lit or shaded, is as red as this; bark and leaf
+        // edges are not.
+        let red = u32::from(w[1]).max(u32::from(w[2])) * 3 < u32::from(w[0]);
+        if w[1] > w[0] {
+            leaves += 1;
+        } else if !red {
+            continue;
+        } else if i32::from(w[0]) < i32::from(b[0]) - 40 {
+            shaded += 1;
+        } else {
+            ground += 1;
+        }
+    }
+    assert!(leaves > 20_000, "the pine shows {leaves} pixels of needles");
+    // Without the cutout in the shadow pass, the cards' clear margins
+    // shade some 6000 pixels of what shows between the needles.
+    assert!(
+        shaded * 100 < leaves,
+        "{shaded} pixels of ground seen between the needles are shaded, {ground} lit"
     );
 }

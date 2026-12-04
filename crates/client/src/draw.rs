@@ -6,7 +6,8 @@
 
 use engine::figure::{self, Character, Figure, Joint, Pose};
 use engine::{
-    Environment, FollowCamera, Grade, Instance, Material, SceneDraw, Shape, View, Wedge, facing,
+    Environment, FollowCamera, Grade, Instance, Material, Placed, SceneDraw, Shape, View, Wedge,
+    facing,
 };
 use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE, PEDESTAL_RADIUS, Tuning};
 use game::{
@@ -807,6 +808,7 @@ pub(crate) fn material(m: game::Material) -> Material {
 #[derive(Clone, Debug)]
 pub struct Scene {
     pub instances: Vec<Instance>,
+    pub models: Vec<Placed>,
     pub figures: Vec<Figure>,
     pub wedges: Vec<Wedge>,
     pub env: Environment,
@@ -1073,6 +1075,7 @@ impl Scene {
     pub fn draw(&self) -> SceneDraw<'_> {
         SceneDraw {
             instances: &self.instances,
+            models: &self.models,
             figures: &self.figures,
             wedges: &self.wedges,
             env: self.env,
@@ -1098,8 +1101,9 @@ pub fn scene(
     gaits: &Gaits,
 ) -> Scene {
     let mut instances: Vec<Instance> = Vec::with_capacity(world.props.len() * 8);
+    let mut models = Vec::new();
     for p in &world.props {
-        scenery::prop(world.kind, p, &mut instances);
+        scenery::prop(world.kind, p, &mut instances, &mut models);
     }
     scenery::river(world.kind, &world.water, &mut instances);
     let mut wedges = Vec::new();
@@ -1165,6 +1169,7 @@ pub fn scene(
     }
     Scene {
         instances,
+        models,
         figures,
         wedges,
         env: environment(world.kind),

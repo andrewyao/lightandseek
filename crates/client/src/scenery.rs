@@ -7,7 +7,7 @@
 
 use std::f32::consts::TAU;
 
-use engine::{Instance, Material, Shape};
+use engine::{Instance, Material, Model, Placed, Shape};
 use game::{Prop, SceneKind};
 use glam::{Mat4, Quat, Vec2, Vec3};
 
@@ -92,10 +92,10 @@ const MAX_REPEAT: usize = 64;
 /// The most floors, and bays per face, a building's windows run to:
 /// windows multiply both.
 const MAX_ROWS: usize = 16;
-const BLOSSOM: [[f32; 3]; 3] = [[0.98, 0.98, 0.95], [0.95, 0.6, 0.75], [0.98, 0.85, 0.3]];
 
-/// Appends what `p` looks like in a world of `kind`.
-pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>) {
+/// Appends what `p` looks like in a world of `kind`: shapes to `out`, and
+/// hand-made models to `models`.
+pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>, models: &mut Vec<Placed>) {
     use game::Material as M;
     let c = Vec3::new(p.center.x, p.center.y, p.center.z);
     let size = Vec3::new(p.size.x, p.size.y, p.size.z);
@@ -111,7 +111,19 @@ pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>) {
             pine(c, size, color, d, out)
         }
         (game::Shape::Cylinder, M::Foliage, _) if base > 0.5 => crown(c, size, color, d, out),
-        (game::Shape::Cylinder, M::Foliage, _) => bush(c, size, color, d, out),
+        (game::Shape::Cylinder, M::Foliage, _) => {
+            let flowers = kind == SceneKind::Park && d.chance(0.4);
+            let model = if flowers {
+                Model::FlowerBush
+            } else {
+                Model::Bush
+            };
+            // A little over the drum, so the leaves hide its edge, its
+            // floor still on the drum's.
+            let spread = size * BUSH_SPREAD;
+            let lift = Vec3::Y * (spread.y - size.y) / 2.0;
+            models.push(fit(model, c + lift, spread, d));
+        }
         (game::Shape::Box, M::Foliage, _) => hedge(c, size, color, d, out),
         (
             game::Shape::Cylinder,
@@ -136,7 +148,11 @@ pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>) {
         (game::Shape::Box, M::Tile, SceneKind::Royale) if base > 1.0 => roof(c, size, color, out),
         (game::Shape::Cylinder, M::Grass, SceneKind::Royale) => bale(c, size, color, out),
         (game::Shape::Cylinder, M::Stone, _) if size.x > PEAK_WIDE => peak(c, size, color, d, out),
-        (game::Shape::Cylinder, M::Stone, _) => boulder(c, size, color, d, out),
+        (game::Shape::Cylinder, M::Stone, _) => {
+            let rocks = [Model::RockA, Model::RockB, Model::RockC];
+            let model = rocks[(d.next() * rocks.len() as f32) as usize % rocks.len()];
+            models.push(fit(model, c, size, d));
+        }
         (game::Shape::Box, M::Stone, SceneKind::Carnival) => holds(c, size, color, d, out),
         (game::Shape::Box, M::Stone, _) => rock_face(c, size, color, d, out),
         (game::Shape::Cylinder, M::Fabric, SceneKind::Carnival) if base < 0.1 => {
@@ -183,6 +199,29 @@ pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>) {
             ));
         }
     }
+}
+
+/// How much wider and taller than its drum a bush model is drawn.
+const BUSH_SPREAD: f32 = 1.12;
+
+/// `model` stretched to fill the box `size` across centred on `c`, turned
+/// a random way about its upright axis.
+fn fit(model: Model, c: Vec3, size: Vec3, d: &mut Dice) -> Placed {
+    let (lo, hi) = model.crown();
+    let extent = (hi - lo).max(Vec3::splat(1e-3));
+    let scale = size / extent;
+    let yaw = d.range(0.0, TAU);
+    // The model's box centre, scaled and turned, lands on `c`; its lowest
+    // point on the box's floor.
+    let mid = (lo + hi) * 0.5 * scale;
+    let turned = Quat::from_rotation_y(yaw) * Vec3::new(mid.x, 0.0, mid.z);
+    let floor = c.y - size.y / 2.0 - lo.y * scale.y;
+    Placed::new(
+        model,
+        Vec3::new(c.x - turned.x, floor, c.z - turned.z),
+        yaw,
+        scale,
+    )
 }
 
 /// Leaves massed into a rounded, lumpy crown filling the drum `size`
@@ -234,57 +273,6 @@ fn crown(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Insta
         ));
     }
 }
-
-/// A shrub from the ground: a few overlapping clumps, some in flower.
-fn bush(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
-    let (w, h) = (size.x, size.y);
-    let y0 = c.y - h / 2.0;
-    out.push(shape(
-        Shape::Blob,
-        Vec3::new(c.x, y0 + h * 0.5, c.z),
-        Vec3::new(w * 1.0, h * 1.0, w * 1.0),
-        d.range(0.0, TAU),
-        scale(color, 0.9),
-        Material::Foliage,
-    ));
-    let turn = d.range(0.0, TAU);
-    for i in 0..3 {
-        let a = turn + i as f32 / 3.0 * TAU + d.range(-0.3, 0.3);
-        let s = w * d.range(0.55, 0.7);
-        let r = w * 0.5 - s * 0.45;
-        let at = Vec3::new(c.x + a.sin() * r, y0 + s * 0.38, c.z + a.cos() * r);
-        out.push(shape(
-            Shape::Blob,
-            at,
-            Vec3::new(s, s * 0.78, s),
-            d.range(0.0, TAU),
-            scale(color, d.range(0.9, 1.15)),
-            Material::Foliage,
-        ));
-    }
-    if d.chance(0.4) {
-        let petal = BLOSSOM[(d.next() * BLOSSOM.len() as f32) as usize % BLOSSOM.len()];
-        for _ in 0..9 {
-            let a = d.range(0.0, TAU);
-            let up = d.range(0.25, 0.95);
-            let r = w * 0.5 * (1.0 - up * up).sqrt() * 0.98;
-            let at = Vec3::new(
-                c.x + a.sin() * r,
-                y0 + h * (0.5 + 0.48 * up),
-                c.z + a.cos() * r,
-            );
-            out.push(shape(
-                Shape::Sphere,
-                at,
-                Vec3::splat(0.07),
-                0.0,
-                petal,
-                Material::Plain,
-            ));
-        }
-    }
-}
-
 /// A clipped hedge: flat-sided like a real one, with clumps of leaves
 /// rounding its top so its outline is soft and uneven.
 fn hedge(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
@@ -1055,36 +1043,6 @@ fn log(c: Vec3, size: Vec3, d: &mut Dice, out: &mut Vec<Instance>) {
         Material::Foliage,
     ));
 }
-
-/// A boulder filling the drum `size` across: one big rock and a smaller
-/// one leaning on it.
-fn boulder(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
-    let (w, h) = (size.x, size.y);
-    let y0 = c.y - h / 2.0;
-    out.push(shape(
-        Shape::Blob,
-        Vec3::new(c.x, y0 + h * 0.5, c.z),
-        Vec3::new(w * 1.05, h * 1.1, w * 0.95),
-        d.range(0.0, TAU),
-        color,
-        Material::Stone,
-    ));
-    let a = d.range(0.0, TAU);
-    let s = w * d.range(0.35, 0.5);
-    out.push(shape(
-        Shape::Blob,
-        Vec3::new(
-            c.x + a.sin() * w * 0.4,
-            y0 + s * 0.3,
-            c.z + a.cos() * w * 0.4,
-        ),
-        Vec3::new(s, s * 0.7, s),
-        d.range(0.0, TAU),
-        scale(color, d.range(0.85, 1.1)),
-        Material::Stone,
-    ));
-}
-
 /// A mountain on the horizon: a broad stone cone under a cap of snow, with
 /// shoulders to either side.
 fn peak(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
@@ -1533,9 +1491,44 @@ mod tests {
     }
 
     fn dressed(kind: SceneKind, p: &Prop) -> Vec<Instance> {
-        let mut out = Vec::new();
-        super::prop(kind, p, &mut out);
-        out
+        dressed_all(kind, p).0
+    }
+
+    fn dressed_all(kind: SceneKind, p: &Prop) -> (Vec<Instance>, Vec<Placed>) {
+        let (mut out, mut models) = (Vec::new(), Vec::new());
+        super::prop(kind, p, &mut out, &mut models);
+        (out, models)
+    }
+
+    /// The box `m`'s crown fills once placed, turned back square: its
+    /// centre and size.
+    fn placed_box(m: &Placed) -> (Vec3, Vec3) {
+        let (lo, hi) = m.model.crown();
+        let turn = Quat::from_rotation_y(m.yaw);
+        let mid = m.at + turn * ((lo + hi) * 0.5 * m.scale);
+        (mid, (hi - lo) * m.scale)
+    }
+
+    #[test]
+    fn a_bush_or_boulder_is_a_model_filling_its_drum() {
+        for (material, spread, y, size) in [
+            (game::Material::Foliage, BUSH_SPREAD, 0.5, [1.6, 1.0, 1.6]),
+            (game::Material::Stone, 1.0, 0.6, [2.0, 1.2, 1.4]),
+        ] {
+            let p = prop(game::Shape::Cylinder, [3.0, y, -2.0], size, material);
+            let (shapes, models) = dressed_all(SceneKind::Forest, &p);
+            assert!(shapes.is_empty() && models.len() == 1, "{material:?}");
+            let (mid, extent) = placed_box(&models[0]);
+            let want = Vec3::from(size) * spread;
+            assert!(
+                extent.abs_diff_eq(want, 1e-3),
+                "{material:?}: {extent} not {want}"
+            );
+            // Centred over the drum, its floor on the drum's floor.
+            assert!(Vec2::new(mid.x - 3.0, mid.z + 2.0).length() < 1e-3, "{mid}");
+            let floor = mid.y - extent.y / 2.0;
+            assert!((floor - (y - size[1] / 2.0)).abs() < 1e-3, "floor {floor}");
+        }
     }
 
     #[test]
@@ -1566,7 +1559,10 @@ mod tests {
             [1.6, 1.0, 1.6],
             game::Material::Foliage,
         );
-        assert_eq!(dressed(SceneKind::Park, &p), dressed(SceneKind::Park, &p));
+        assert_eq!(
+            dressed_all(SceneKind::Park, &p),
+            dressed_all(SceneKind::Park, &p)
+        );
         let q = prop(
             game::Shape::Cylinder,
             [-4.0, 0.5, 2.0],
@@ -1574,8 +1570,8 @@ mod tests {
             game::Material::Foliage,
         );
         assert_ne!(
-            dressed(SceneKind::Park, &p),
-            dressed(SceneKind::Park, &q),
+            dressed_all(SceneKind::Park, &p),
+            dressed_all(SceneKind::Park, &q),
             "two bushes differ"
         );
     }

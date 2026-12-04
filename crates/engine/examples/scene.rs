@@ -86,6 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &cam.view(off.aspect()),
         &SceneDraw {
             instances: &instances,
+            models: &[],
             figures: &figures,
             wedges: &wedges,
             env: Environment::default(),
@@ -130,6 +131,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &close.view(off.aspect()),
         &SceneDraw {
             instances: &[],
+            models: &[],
             figures: &lineup,
             wedges: &[],
             env: Environment::default(),
@@ -165,6 +167,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &wide.view(off.aspect()),
         &SceneDraw {
             instances: &[],
+            models: &[],
             figures: &herd,
             wedges: &[],
             env: Environment::default(),

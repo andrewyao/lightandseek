@@ -31,9 +31,9 @@ const BLOOM_SMALLEST: u32 = 8;
 pub fn hdr_supported(adapter: &wgpu::Adapter) -> bool {
     use wgpu::TextureFormatFeatureFlags as F;
     let f = adapter.get_texture_format_features(HDR_FORMAT);
-    f.allowed_usages.contains(
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-    ) && f.flags.contains(F::BLENDABLE | F::FILTERABLE)
+    f.allowed_usages
+        .contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
+        && f.flags.contains(F::BLENDABLE | F::FILTERABLE)
 }
 
 /// The sizes of the bloom chain under a scene of `size`: each half the one
@@ -191,7 +191,15 @@ impl Post {
             operation: wgpu::BlendOperation::Add,
         };
         let bloom_pass = |label, fs, blend| {
-            fullscreen(label, &bloom, &source_layout, "vs_bloom", fs, HDR_FORMAT, blend)
+            fullscreen(
+                label,
+                &bloom,
+                &source_layout,
+                "vs_bloom",
+                fs,
+                HDR_FORMAT,
+                blend,
+            )
         };
         let down_first = bloom_pass("bloom down first", "fs_down_first", None);
         let down = bloom_pass("bloom down", "fs_down", None);
@@ -375,7 +383,14 @@ impl Post {
             let Some(below) = target.sources.get(i + 2) else {
                 continue;
             };
-            pass(encoder, "bloom up", level, wgpu::LoadOp::Load, &self.up, below);
+            pass(
+                encoder,
+                "bloom up",
+                level,
+                wgpu::LoadOp::Load,
+                &self.up,
+                below,
+            );
         }
         pass(encoder, "post", out, clear, &self.pipeline, &target.group);
     }
@@ -389,7 +404,14 @@ mod tests {
     fn the_bloom_chain_halves_down_to_a_few_pixels_and_no_further() {
         assert_eq!(
             bloom_sizes([3840, 1988]),
-            [[1920, 994], [960, 497], [480, 249], [240, 125], [120, 63], [60, 32]]
+            [
+                [1920, 994],
+                [960, 497],
+                [480, 249],
+                [240, 125],
+                [120, 63],
+                [60, 32]
+            ]
         );
         assert_eq!(bloom_sizes([100, 40]), [[50, 20], [25, 10]]);
         assert!(bloom_sizes([10, 10]).is_empty());

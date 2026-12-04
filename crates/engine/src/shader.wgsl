@@ -41,6 +41,10 @@ struct Skeleton {
 @group(2) @binding(0) var<uniform> skeleton: Skeleton;
 @group(2) @binding(1) var albedo: texture_2d<f32>;
 @group(2) @binding(2) var albedo_sampler: sampler;
+// The scenery models' textures, one layer each, repeating; alpha is a
+// cutout. Bound in group 2 in place of a figure's skeleton.
+@group(2) @binding(3) var model_albedo: texture_2d_array<f32>;
+@group(2) @binding(4) var model_sampler: sampler;
 
 const SUN_COLOR: vec3<f32> = vec3<f32>(1.0, 0.94, 0.84);
 // Sunlight and skylight before tone mapping: a sunlit white surface lands
@@ -63,8 +67,10 @@ struct Lit {
     @location(5) r1: vec3<f32>,
     @location(6) r2: vec3<f32>,
     @location(7) @interpolate(flat) material: u32,
-    // A figure's texture coordinate; unused elsewhere.
+    // A figure's or model's texture coordinate; unused elsewhere.
     @location(8) uv: vec2<f32>,
+    // A model's texture layer; unused elsewhere.
+    @location(9) @interpolate(flat) layer: u32,
 };
 
 @vertex
@@ -157,6 +163,76 @@ fn vs_figure_shadow(
 ) -> @builtin(position) vec4<f32> {
     let world = vec4<f32>(pos, 1.0) * bone(joints, weights);
     return caster * vec4<f32>(world, 1.0);
+}
+
+// A scenery model, turned and scaled, its vertex shade and the instance's
+// tint carried in `color`.
+@vertex
+fn vs_model(
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) extra: vec4<u32>,
+    @location(4) m0: vec4<f32>,
+    @location(5) m1: vec4<f32>,
+    @location(6) m2: vec4<f32>,
+    @location(7) m3: vec4<f32>,
+    @location(8) tint: vec4<f32>,
+) -> Lit {
+    let m = mat4x4<f32>(m0, m1, m2, m3);
+    let world = (m * vec4<f32>(pos, 1.0)).xyz;
+    var out: Lit;
+    out.clip = g.view_proj * vec4<f32>(world, 1.0);
+    out.world = world;
+    out.color = tint.rgb * (f32(extra.y) / 255.0);
+    out.uv = uv;
+    out.layer = extra.x;
+    // As in `vs_solid`: scaling by s scales normals by 1 / s.
+    let s = vec3<f32>(length(m0.xyz), length(m1.xyz), length(m2.xyz));
+    out.local = pos * s;
+    out.local_n = normal.xyz / s;
+    out.r0 = m0.xyz / s.x;
+    out.r1 = m1.xyz / s.y;
+    out.r2 = m2.xyz / s.z;
+    out.material = PLAIN;
+    return out;
+}
+
+struct Cutout {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) layer: u32,
+};
+
+// A model as the sun sees it, its texture along to cut leaves out.
+@vertex
+fn vs_model_shadow(
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) extra: vec4<u32>,
+    @location(4) m0: vec4<f32>,
+    @location(5) m1: vec4<f32>,
+    @location(6) m2: vec4<f32>,
+    @location(7) m3: vec4<f32>,
+    @location(8) tint: vec4<f32>,
+) -> Cutout {
+    let m = mat4x4<f32>(m0, m1, m2, m3);
+    var out: Cutout;
+    out.clip = caster * m * vec4<f32>(pos, 1.0);
+    out.uv = uv;
+    out.layer = extra.x;
+    return out;
+}
+
+// The cutout's threshold: texels less opaque than this are not there.
+const CUTOUT: f32 = 0.5;
+
+@fragment
+fn fs_model_shadow(in: Cutout) {
+    if textureSample(model_albedo, model_sampler, in.uv, in.layer).a < CUTOUT {
+        discard;
+    }
 }
 
 // A square under the eye, big enough that fog hides its edge.
@@ -579,6 +655,18 @@ fn fs_figure(in: Lit) -> @location(0) vec4<f32> {
     let luma = dot(texel.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     let dyed = in.color * clamp(luma / DYE_LUMA, 0.0, 1.5);
     return shade(in, mix(texel.rgb, dyed, texel.a), contact(in.world.y + 0.3));
+}
+
+// A model's texture, cut out by its alpha. Leaves are single cards seen
+// from both sides, but their normals point out from the crown, not off
+// the card, so both faces keep them: the crown shades as one round mass.
+@fragment
+fn fs_model(in: Lit) -> @location(0) vec4<f32> {
+    let texel = textureSample(model_albedo, model_sampler, in.uv, in.layer);
+    if texel.a < CUTOUT {
+        discard;
+    }
+    return shade(in, texel.rgb * in.color, contact(in.world.y));
 }
 
 // Plain ground gets faint 2 u checks, so motion over it reads.

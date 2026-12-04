@@ -422,40 +422,49 @@ pub(crate) enum BadAsset {
     Beasts(usize),
 }
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], BadAsset> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Reader<'a> {
+        Reader { bytes, at: 0 }
+    }
+
+    /// How many bytes are still to read.
+    pub(crate) fn left(&self) -> usize {
+        self.bytes.len().saturating_sub(self.at)
+    }
+
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], BadAsset> {
         let end = self.at.checked_add(n).ok_or(BadAsset::Truncated)?;
         let out = self.bytes.get(self.at..end).ok_or(BadAsset::Truncated)?;
         self.at = end;
         Ok(out)
     }
 
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], BadAsset> {
+    pub(crate) fn array<const N: usize>(&mut self) -> Result<[u8; N], BadAsset> {
         self.take(N)?.try_into().map_err(|_| BadAsset::Truncated)
     }
 
-    fn u8(&mut self) -> Result<u8, BadAsset> {
+    pub(crate) fn u8(&mut self) -> Result<u8, BadAsset> {
         Ok(self.array::<1>()?[0])
     }
 
-    fn u16(&mut self) -> Result<usize, BadAsset> {
+    pub(crate) fn u16(&mut self) -> Result<usize, BadAsset> {
         Ok(usize::from(u16::from_le_bytes(self.array()?)))
     }
 
-    fn u32(&mut self) -> Result<usize, BadAsset> {
+    pub(crate) fn u32(&mut self) -> Result<usize, BadAsset> {
         usize::try_from(u32::from_le_bytes(self.array()?)).map_err(|_| BadAsset::Truncated)
     }
 
-    fn f32(&mut self) -> Result<f32, BadAsset> {
+    pub(crate) fn f32(&mut self) -> Result<f32, BadAsset> {
         Ok(f32::from_le_bytes(self.array()?))
     }
 
-    fn vec3(&mut self) -> Result<Vec3, BadAsset> {
+    pub(crate) fn vec3(&mut self) -> Result<Vec3, BadAsset> {
         Ok(Vec3::new(self.f32()?, self.f32()?, self.f32()?))
     }
 
@@ -995,7 +1004,7 @@ fn mask_suit(image: &mut Image) {
 }
 
 /// A PNG as RGBA8, if it is square with a power-of-two side.
-fn decode(png_bytes: &[u8]) -> Option<Image> {
+pub(crate) fn decode(png_bytes: &[u8]) -> Option<Image> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
