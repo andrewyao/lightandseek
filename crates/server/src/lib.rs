@@ -1,6 +1,7 @@
 //! The room server: a tokio + axum shell around `game::Room`.
 //!
 //! `GET /ws/{room}` upgrades to a WebSocket that speaks binary `game` frames.
+//! `GET /rooms` is the room list as JSON (`game::rooms::Listing`).
 //! Everything else is served from the client's `dist` directory.
 
 pub mod room;
@@ -10,7 +11,6 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts, Path, State};
@@ -18,6 +18,7 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -26,7 +27,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, timeout};
 use tower_http::services::ServeDir;
 use tracing::{info, warn};
 
-use crate::room::{RoomName, Rooms};
+use crate::room::{Refused, RoomName, Rooms};
 
 /// A peer that stops reading stalls a write once the kernel buffers fill,
 /// and the pump only sees the room drop its queue between writes. Without a
@@ -76,6 +77,7 @@ impl Server {
         let rooms = Rooms::new(config.linger);
         let app = Router::new()
             .route("/ws/{room}", get(upgrade))
+            .route("/rooms", get(list))
             .fallback_service(ServeDir::new(&config.dist))
             .with_state(App {
                 rooms: rooms.clone(),
@@ -137,6 +139,10 @@ impl<S: Send + Sync> FromRequestParts<S> for RoomName {
     }
 }
 
+async fn list(State(app): State<App>) -> Json<game::rooms::Listing> {
+    Json(app.rooms.listing())
+}
+
 async fn upgrade(room: RoomName, State(app): State<App>, ws: WebSocketUpgrade) -> Response {
     ws.on_upgrade(move |socket| serve_socket(socket, room, app))
 }
@@ -165,9 +171,20 @@ async fn serve_socket(socket: WebSocket, room: RoomName, app: App) {
             return;
         }
     };
-    let Some((member, mut inbox)) = app.rooms.join(&room, hello).await else {
-        let _ = timeout(WRITE_TIMEOUT, sink.send(Message::Close(None))).await;
-        return;
+    let (member, mut inbox) = match app.rooms.join(&room, hello).await {
+        Ok(joined) => joined,
+        Err(why) => {
+            if why == Refused::Full {
+                warn!(
+                    room = room.as_str(),
+                    "room limit reached, refusing a new room"
+                );
+                let full = Bytes::copy_from_slice(game::rooms::full().as_bytes());
+                let _ = timeout(WRITE_TIMEOUT, sink.send(Message::Binary(full))).await;
+            }
+            let _ = timeout(WRITE_TIMEOUT, sink.send(Message::Close(None))).await;
+            return;
+        }
     };
     let idle = app.idle_timeout;
     // `interval_at` panics on a zero period.

@@ -53,7 +53,16 @@ impl Client {
 
     /// Connects with `resume`, the id from an earlier socket.
     pub async fn connect_as(addr: SocketAddr, name: &str, resume: Option<PlayerId>) -> Client {
-        let mut ws = connect_async(format!("ws://{addr}/ws/{ROOM}"))
+        Client::connect_to(addr, ROOM, name, resume).await
+    }
+
+    pub async fn connect_to(
+        addr: SocketAddr,
+        room: &str,
+        name: &str,
+        resume: Option<PlayerId>,
+    ) -> Client {
+        let mut ws = connect_async(format!("ws://{addr}/ws/{room}"))
             .await
             .unwrap()
             .0;
@@ -79,6 +88,22 @@ impl Client {
 
     pub async fn send(&mut self, frame: &Frame) {
         self.ws.send(binary(frame)).await.unwrap();
+    }
+
+    /// Waits for the server to close this socket, applying what comes first.
+    pub async fn closed(&mut self) {
+        loop {
+            match self.ws.next().await {
+                Some(Ok(Message::Binary(b))) => {
+                    let now = self.now_ms();
+                    if let Ok(Some(e)) = self.rep.receive(&b, now) {
+                        self.events.push(e);
+                    }
+                }
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                Some(Ok(_)) => {}
+            }
+        }
     }
 
     pub fn now_ms(&self) -> f64 {

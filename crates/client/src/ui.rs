@@ -28,6 +28,15 @@ impl Screen {
             Some(Phase::Results { .. }) => Screen::Results,
         }
     }
+
+    /// What a player who left the running round sees: the room's lobby,
+    /// until the next round seats them again.
+    pub fn benched(self, benched: bool) -> Screen {
+        match self {
+            Screen::Game | Screen::Results if benched => Screen::Lobby,
+            s => s,
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -492,6 +501,7 @@ pub fn refusal(why: Refusal) -> String {
             format!("Waiting for players: {have} of {want} humans are here.")
         }
         Refusal::TooFewPlayers => "A game needs at least 2 players.".into(),
+        Refusal::NotInRound => "You are not in a round.".into(),
     }
 }
 
@@ -687,6 +697,14 @@ mod tests {
             champion: None,
         };
         assert_eq!(at(results), Screen::Results);
+    }
+
+    #[test]
+    fn a_benched_player_sees_the_lobby_until_the_round_is_over() {
+        assert_eq!(Screen::Game.benched(true), Screen::Lobby);
+        assert_eq!(Screen::Results.benched(true), Screen::Lobby);
+        assert_eq!(Screen::Game.benched(false), Screen::Game);
+        assert_eq!(Screen::Connecting.benched(true), Screen::Connecting);
     }
 
     #[test]

@@ -225,6 +225,16 @@ impl Replica {
         wire::frame(&ClientMsg::ToLobby)
     }
 
+    /// Leave the room for good. The room closes the socket in reply.
+    pub fn leave() -> Frame {
+        wire::frame(&ClientMsg::Leave)
+    }
+
+    /// Leave the running round but stay in the room for the next one.
+    pub fn sit_out() -> Frame {
+        wire::frame(&ClientMsg::SitOut)
+    }
+
     /// Builds a replica from the room's first frame, which is `Welcome`.
     pub fn new(welcome: &[u8]) -> Result<Replica, WireError> {
         let ServerMsg::Welcome {
@@ -266,7 +276,7 @@ impl Replica {
     /// the render loop, so a throttled tab still tracks the room.
     pub fn receive(&mut self, bytes: &[u8], now_ms: f64) -> Result<Option<Event>, WireError> {
         Ok(match wire::decode_server(bytes)? {
-            ServerMsg::Welcome { .. } => return Err(WireError::Unexpected),
+            ServerMsg::Welcome { .. } | ServerMsg::Full => return Err(WireError::Unexpected),
             ServerMsg::Roster {
                 host,
                 config,

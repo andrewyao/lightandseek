@@ -11,6 +11,8 @@
 //!   even while muted or before a gesture starts the audio.
 //! - `music()` the music's mood, or null.
 //! - `bloom(on)` turns bloom on or off, to compare frames and frame times.
+//! - `sitOut()` leaves the running round for the room's lobby, as the
+//!   Leave round button does; `leave()` leaves the room for the home page.
 
 use client::input::Script;
 use client::probe;
@@ -92,6 +94,16 @@ pub fn install(sh: &Shared) {
         }
     });
     set(&hook, "bloom", c.as_ref());
+    c.forget();
+
+    let s = sh.clone();
+    let c = Closure::<dyn Fn()>::new(move || s.borrow_mut().sit_out());
+    set(&hook, "sitOut", c.as_ref());
+    c.forget();
+
+    let s = sh.clone();
+    let c = Closure::<dyn Fn()>::new(move || crate::play::leave_room(&s));
+    set(&hook, "leave", c.as_ref());
     c.forget();
 
     set(&window, "__lightseek", &hook);

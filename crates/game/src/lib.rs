@@ -12,6 +12,7 @@
 //! - `bots`       seeker and hider brains that emit `Input`s.
 //! - `authority`  the server half. `Room`: lobby, membership, rounds, ticks.
 //! - `replica`    the client half. Prediction, reconciliation, interpolation.
+//! - `rooms`      the room list's shape and the cap on running rooms.
 //! - `wire`       the byte format both halves speak. Shells see `Frame` only.
 //!
 //! `Room` and `Replica` are plain structs with `&mut self` methods, so a whole
@@ -27,6 +28,7 @@ mod model;
 pub mod physics;
 mod replica;
 mod rng;
+pub mod rooms;
 pub mod rules;
 mod weapon;
 mod wire;

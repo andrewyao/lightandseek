@@ -1,13 +1,19 @@
 # cloudflare
 
 The Cloudflare port of `crates/server`: a Worker routed at
-`andrewyao.app/seek/ws/*`, with one Durable Object per room. The client is
-served as static files by the andrewyao.app site.
+`andrewyao.app/seek/ws/*` and `andrewyao.app/seek/rooms`, with one Durable
+Object per room and one `Directory` object holding the room list. The client
+is served as static files by the andrewyao.app site.
 
-A room lives in the object's memory from its first join until it has been
-empty for 15 seconds, the same linger as the tokio server, so a reload
-resumes the round. Nothing is stored. The object is SQLite-backed only
-because that is the recommended backend and the one the free plan allows.
+A room lives in the object's memory from its first join until its last
+player leaves, or until it has had no socket for 15 seconds, the same rules
+as the tokio server, so a reload resumes the round. Before a room starts it
+claims a slot from the directory, which grants at most
+`game::rooms::MAX_ROOMS`; past that the socket gets the `Full` frame. Rooms
+report their summary when it changes and every 10 seconds, and the directory
+drops one it has not heard from in 30 seconds. Nothing is stored. The objects
+are SQLite-backed only because that is the recommended backend and the one the
+free plan allows.
 
 A socket that stops reading is dropped once its unsent bytes
 (`bufferedAmount`) pass 256 KiB, the stand-in for the tokio server's
@@ -18,7 +24,8 @@ expect a stalled client to be dropped much later than on the tokio server.
 
 `scripts/deploy-web.sh` builds the client into that site's `public/seek` and
 deploys this Worker. `wrangler dev` here runs it locally at
-`ws://localhost:8787/seek/ws/{room}`.
+`ws://localhost:8787/seek/ws/{room}`, with the list at
+`http://localhost:8787/seek/rooms`.
 
 Both build through `worker-build --release` (see `wrangler.toml`). Install it
 once from the repo root, at the version that matches the `worker` crate:

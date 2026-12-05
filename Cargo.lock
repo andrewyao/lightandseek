@@ -339,6 +339,7 @@ dependencies = [
  "serde",
  "serde_json",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 
@@ -348,6 +349,7 @@ version = "0.0.0"
 dependencies = [
  "futures",
  "game",
+ "serde_json",
  "wasm-bindgen",
  "worker",
 ]
@@ -2404,6 +2406,7 @@ dependencies = [
  "axum",
  "futures-util",
  "game",
+ "serde_json",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tower-http",

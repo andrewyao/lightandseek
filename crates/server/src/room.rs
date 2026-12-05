@@ -2,9 +2,11 @@
 //! `game::Room`. Sockets talk to a room through its channel, and the task
 //! ticks the room every 50 ms.
 //!
-//! A room starts on its first join and stops once it has had no socket for
-//! its linger, so a player who reloads comes back to the same round. Rooms
-//! are ephemeral: nothing is written to disk.
+//! A room starts on its first join, unless `MAX_ROOMS` already run. It stops
+//! as soon as it has no socket and no player, so the last one to leave ends
+//! it. A room whose sockets dropped but whose players are within their grace
+//! lingers, so a player who reloads comes back to the same round. Rooms are
+//! ephemeral: nothing is written to disk.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
@@ -12,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use axum::body::Bytes;
+use game::rooms::{Listed, Listing, MAX_ROOMS, Summary};
 use game::{ConnId, Step, To};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -84,9 +87,20 @@ struct Registry {
 
 #[derive(Debug)]
 struct Live {
+    /// Also the room's place in the list: later rooms have larger epochs.
     epoch: u64,
+    summary: Summary,
     tx: mpsc::UnboundedSender<Cmd>,
     task: JoinHandle<()>,
+}
+
+/// Why `Rooms::join` turned a socket away.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// A bad hello, or shutdown.
+    Hello,
+    /// The hello would start a room past `MAX_ROOMS`.
+    Full,
 }
 
 /// A socket's handle on its room after a successful join.
@@ -121,15 +135,15 @@ impl Rooms {
         }
     }
 
-    /// Hands a socket's first frame to its room, starting the room if needed.
-    /// `None` means refused: a bad hello, or shutdown. The receiver yields
+    /// Hands a socket's first frame to its room, starting the room if needed
+    /// and allowed. The receiver yields
     /// the room's frames for this socket and ends once the room lets go of
     /// it: on leave, on a resume elsewhere, or when it falls `QUEUE` behind.
     pub async fn join(
         &self,
         room: &RoomName,
         hello: Bytes,
-    ) -> Option<(Member, mpsc::Receiver<Bytes>)> {
+    ) -> Result<(Member, mpsc::Receiver<Bytes>), Refused> {
         let conn = {
             let mut reg = self.lock();
             reg.next_conn += 1;
@@ -150,8 +164,8 @@ impl Rooms {
                 continue;
             }
             match answer.await {
-                Ok(Ok(())) => return Some((Member { conn, tx }, frames)),
-                Ok(Err(())) => return None,
+                Ok(Ok(())) => return Ok((Member { conn, tx }, frames)),
+                Ok(Err(())) => return Err(Refused::Hello),
                 Err(_) => self.forget(room, epoch),
             }
         }
@@ -178,17 +192,39 @@ impl Rooms {
         self.lock().live.len()
     }
 
+    /// The room list, oldest room first.
+    pub fn listing(&self) -> Listing {
+        let reg = self.lock();
+        let mut live: Vec<(&RoomName, &Live)> = reg.live.iter().collect();
+        live.sort_by_key(|(_, l)| l.epoch);
+        Listing::new(live.into_iter().map(|(name, l)| Listed {
+            name: name.as_str().to_owned(),
+            summary: l.summary.clone(),
+        }))
+    }
+
+    /// Records what the room list shows for this generation of `room`.
+    fn report(&self, room: &RoomName, epoch: u64, summary: Summary) {
+        let mut reg = self.lock();
+        if let Some(l) = reg.live.get_mut(room).filter(|l| l.epoch == epoch) {
+            l.summary = summary;
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Registry> {
         self.reg.lock().expect("registry lock")
     }
 
-    fn live(&self, room: &RoomName) -> Option<(u64, mpsc::UnboundedSender<Cmd>)> {
+    fn live(&self, room: &RoomName) -> Result<(u64, mpsc::UnboundedSender<Cmd>), Refused> {
         let mut reg = self.lock();
         if reg.closed {
-            return None;
+            return Err(Refused::Hello);
         }
         if let Some(l) = reg.live.get(room) {
-            return Some((l.epoch, l.tx.clone()));
+            return Ok((l.epoch, l.tx.clone()));
+        }
+        if reg.live.len() >= MAX_ROOMS {
+            return Err(Refused::Full);
         }
         reg.next_epoch += 1;
         let epoch = reg.next_epoch;
@@ -198,11 +234,12 @@ impl Rooms {
             room.clone(),
             Live {
                 epoch,
+                summary: game::Room::new(0).summary(),
                 tx: tx.clone(),
                 task,
             },
         );
-        Some((epoch, tx))
+        Ok((epoch, tx))
     }
 
     /// Drops the registry entry for `room` if it is still generation `epoch`.
@@ -252,6 +289,7 @@ async fn run(rooms: Rooms, name: RoomName, epoch: u64, mut rx: mpsc::UnboundedRe
     let mut ticker = tokio::time::interval(TICK);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Burst);
     let mut empty_since: Option<Instant> = None;
+    let mut shown = room.game.summary();
     loop {
         tokio::select! {
             cmd = rx.recv() => {
@@ -267,9 +305,15 @@ async fn run(rooms: Rooms, name: RoomName, epoch: u64, mut rx: mpsc::UnboundedRe
                 room.perform(step);
             }
         }
+        let summary = room.game.summary();
+        if summary != shown {
+            rooms.report(&name, epoch, summary.clone());
+            shown = summary;
+        }
         if !room.sockets.is_empty() {
             empty_since = None;
-        } else if empty_since.get_or_insert_with(Instant::now).elapsed() >= rooms.linger
+        } else if (room.game.is_empty()
+            || empty_since.get_or_insert_with(Instant::now).elapsed() >= rooms.linger)
             && rooms.retire(&name, epoch, &rx)
         {
             info!(room = name.as_str(), "room empty, stopped");

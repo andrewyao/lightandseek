@@ -9,6 +9,7 @@ pub mod minimap;
 pub mod models;
 pub mod music;
 pub mod probe;
+pub mod rooms;
 pub mod scenery;
 pub mod sound;
 pub mod touch;

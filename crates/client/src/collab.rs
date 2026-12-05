@@ -15,21 +15,8 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{BinaryType, MessageEvent, WebSocket};
 
-/// The room from the URL hash, made to fit the server's `^[a-z0-9-]{1,64}$`.
-pub fn room_from_hash(hash: &str) -> String {
-    let room: String = hash
-        .trim_start_matches('#')
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
-        .take(64)
-        .collect();
-    if room.is_empty() {
-        "lobby".into()
-    } else {
-        room
-    }
-}
+/// Where a room's notice for the home page waits across the reload.
+const NOTICE_KEY: &str = "lightseek.notice";
 
 /// `ws(s)://<this page's host><this page's directory>ws/<room>`, so the app
 /// works under a path prefix.
@@ -42,6 +29,36 @@ pub fn url(room: &str) -> String {
     let host = loc.host().unwrap_or_else(|_| "localhost:8080".into());
     let path = loc.pathname().unwrap_or_default();
     format!("{scheme}://{host}{}ws/{room}", dir(&path))
+}
+
+/// `<this page's directory>rooms`: the room list, beside the page as `ws/` is.
+pub fn rooms_url() -> String {
+    let path = web_sys::window()
+        .and_then(|w| w.location().pathname().ok())
+        .unwrap_or_default();
+    format!("{}rooms", dir(&path))
+}
+
+/// Goes to the home page. The hash change reloads the app.
+pub fn go_home() {
+    if let Some(w) = web_sys::window() {
+        let _ = w.location().set_hash("");
+    }
+}
+
+/// Leaves a line for the home page to show once.
+pub fn leave_notice(text: &str) {
+    if let Some(s) = session_storage() {
+        let _ = s.set_item(NOTICE_KEY, text);
+    }
+}
+
+/// The line a room left for the home page, if any. Reading it clears it.
+pub fn take_notice() -> Option<String> {
+    let s = session_storage()?;
+    let text = s.get_item(NOTICE_KEY).ok()??;
+    let _ = s.remove_item(NOTICE_KEY);
+    Some(text)
 }
 
 /// Everything up to and including the last `/`.
@@ -117,11 +134,19 @@ fn save_resume(room: &str, id: PlayerId) {
     }
 }
 
+fn forget_resume(room: &str) {
+    if let Some(s) = session_storage() {
+        let _ = s.remove_item(&resume_key(room));
+    }
+}
+
 /// What one server frame did.
 #[derive(Debug)]
 pub enum Got {
     /// A Welcome built a new replica.
     Welcome,
+    /// The server runs its limit of rooms and would not start this one.
+    Full,
     Event(Option<Event>),
 }
 
@@ -136,6 +161,8 @@ pub struct Session {
     socket: Option<Socket>,
     /// Consecutive failed attempts, for backoff.
     attempts: u32,
+    /// Leaving the room for good: a closed socket is not reopened.
+    pub leaving: bool,
 }
 
 impl Session {
@@ -147,6 +174,7 @@ impl Session {
             replica: None,
             socket: None,
             attempts: 0,
+            leaving: false,
         }
     }
 
@@ -174,6 +202,10 @@ impl Session {
 
     pub fn receive(&mut self, bytes: &[u8], now_ms: f64) -> Result<Got, WireError> {
         match &mut self.replica {
+            None if game::rooms::is_full(bytes) => {
+                self.leaving = true;
+                Ok(Got::Full)
+            }
             None => {
                 let r = Replica::new(bytes)?;
                 self.resume = Some(r.you());
@@ -190,6 +222,15 @@ impl Session {
                 Ok(Got::Event(event))
             }
         }
+    }
+
+    /// Tells the room this player is gone for good, and stops reconnecting.
+    /// A later tab of this room joins as someone new.
+    pub fn leave(&mut self) {
+        self.send(&Replica::leave());
+        self.leaving = true;
+        self.resume = None;
+        forget_resume(&self.room);
     }
 
     /// Sends once welcomed; earlier frames are dropped.

@@ -1,8 +1,10 @@
 //! lightandseek's rooms on Cloudflare. The Worker is routed at
 //! `andrewyao.app/seek/ws/*`, in front of the static site that serves the
 //! client, and `/seek/ws/{room}` reaches the room of that name, one Durable
-//! Object per room.
+//! Object per room. `/seek/rooms` is the room list, from the one `Directory`
+//! object every room reports to.
 
+mod directory;
 mod room;
 
 use worker::{Context, Env, Request, Response, Result, event};
@@ -10,6 +12,9 @@ use worker::{Context, Env, Request, Response, Result, event};
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let path = req.path();
+    if path == "/seek/rooms" {
+        return directory::list(&env).await;
+    }
     let Some(name) = path.strip_prefix("/seek/ws/") else {
         return Response::error("not found", 404);
     };

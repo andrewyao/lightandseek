@@ -2774,3 +2774,79 @@ fn cleverer_bots_catch_more_and_hide_better() {
         "hard hiders get caught at {sly}, medium at {medium}"
     );
 }
+
+#[test]
+fn a_host_who_leaves_hands_the_room_on_at_once() {
+    let mut net = Net::new(1);
+    net.join(1, None);
+    let b = net.join(2, None);
+    let c = net.join(3, None);
+    net.send(1, &ClientMsg::Leave);
+    assert!(!net.open.contains(&ConnId(1)), "the room closes the leaver");
+    assert_eq!(net.room.host(), Some(b), "no grace on a leave");
+    let (host, roster) = last_roster(&net.take(3));
+    assert_eq!(host, Some(b));
+    assert_eq!(roster.iter().map(|m| m.id).collect::<Vec<_>>(), [b, c]);
+    net.leave(1);
+    assert_eq!(net.room.host(), Some(b), "the late socket close is a no-op");
+}
+
+#[test]
+fn the_room_is_empty_once_its_last_player_leaves() {
+    let mut net = Net::new(1);
+    net.join(1, None);
+    net.join(2, None);
+    net.send(1, &ClientMsg::Leave);
+    assert!(!net.room.is_empty());
+    net.leave(2);
+    assert!(!net.room.is_empty(), "a dropped socket keeps its grace");
+    net.ticks(GRACE_TICKS);
+    assert!(net.room.is_empty());
+    assert_eq!(net.room.host(), None);
+}
+
+#[test]
+fn the_summary_counts_players_and_names_the_host() {
+    let mut net = Net::new(1);
+    net.join(1, None);
+    net.join(2, None);
+    let s = net.room.summary();
+    assert_eq!(s.players, 2);
+    assert_eq!(s.host.as_deref(), Some("c1"));
+    assert_eq!(s.stage, crate::rooms::Stage::Lobby);
+    net.configure(1, config(2, 0));
+    net.send(1, &ClientMsg::Start);
+    assert_eq!(net.room.summary().stage, crate::rooms::Stage::Playing);
+}
+
+#[test]
+fn sitting_out_drops_your_avatar_and_ends_a_round_left_without_a_seeker() {
+    let (mut net, seeker, conn) = two_humans();
+    let other = 3 - conn;
+    net.take(other);
+    net.send(conn, &ClientMsg::SitOut);
+    assert!(net.room.avatars().iter().all(|a| a.id != seeker));
+    assert!(matches!(
+        net.room.phase(),
+        Phase::Results {
+            winner: Role::Hider,
+            ..
+        }
+    ));
+    assert_eq!(round_ends(&net.take(other)), [Role::Hider]);
+    let (_, roster) = last_roster(&net.take(conn));
+    let me = roster
+        .iter()
+        .find(|m| m.id == seeker)
+        .expect("still in the room");
+    assert_eq!(me.seat, Seat::Spectating);
+    assert_eq!(me.link, Link::Online);
+}
+
+#[test]
+fn sitting_out_in_the_lobby_is_refused() {
+    let mut net = Net::new(1);
+    net.join(1, None);
+    net.send(1, &ClientMsg::SitOut);
+    assert_eq!(refusals(&net.take(1)), [Refusal::NotInRound]);
+}

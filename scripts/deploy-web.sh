@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds the client into the andrewyao.app site repo's public/seek and deploys
-# the rooms Worker (crates/cloudflare) to andrewyao.app/seek/ws/*. The site
-# serves public/ as static files once its repo is pushed. This does NOT commit
-# or push there: review the diff in the site repo and do that yourself.
+# the rooms Worker (crates/cloudflare) to andrewyao.app/seek/ws/* and
+# andrewyao.app/seek/rooms. The site serves public/ as static files once its
+# repo is pushed. This does NOT commit or push there: review the diff in the
+# site repo and do that yourself.
 #
 # Client and Worker share the wire format, so ship both from one revision:
 # push the site right after this deploys the Worker.

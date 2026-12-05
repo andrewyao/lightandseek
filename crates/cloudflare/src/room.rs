@@ -1,7 +1,8 @@
 //! One lightandseek room: the Cloudflare port of `crates/server`'s room
-//! task and socket pump. The object owns a `game::Room` from its first join
-//! until it has had no socket for `LINGER`, so a reload resumes the round.
-//! Rooms are ephemeral: nothing goes to storage.
+//! task and socket pump. The object owns a `game::Room` from its first join,
+//! if the directory has a slot for it, until it has no socket and no player,
+//! or has had no socket for `LINGER`, so a reload resumes the round. Rooms
+//! are ephemeral: nothing goes to storage.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -9,7 +10,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use futures::StreamExt;
+use game::rooms::Summary;
 use game::{ConnId, Step, To};
+
+use crate::directory;
 use worker::js_sys::{Date, Math, Reflect};
 use worker::{
     Delay, DurableObject, Env, Request, Response, Result, State, WebSocket, WebSocketPair,
@@ -45,9 +49,11 @@ impl std::fmt::Debug for Room {
 }
 
 impl DurableObject for Room {
-    fn new(_state: State, _env: Env) -> Self {
+    fn new(state: State, env: Env) -> Self {
         Room {
             shared: Rc::new(Shared {
+                name: state.id().name(),
+                env,
                 live: RefCell::new(None),
                 next_conn: Cell::new(0),
                 next_gen: Cell::new(0),
@@ -71,6 +77,9 @@ impl DurableObject for Room {
 }
 
 struct Shared {
+    /// The room's name, as the Worker addressed this object by it.
+    name: Option<String>,
+    env: Env,
     live: RefCell<Option<Live>>,
     next_conn: Cell<u64>,
     /// Tells a tick loop whether the room it was started for still exists.
@@ -95,6 +104,11 @@ async fn serve(shared: Rc<Shared>, ws: WebSocket) {
         Some(Ok(WebsocketEvent::Message(m))) => m.bytes(),
         _ => None,
     };
+    if hello.is_some() && !shared.admitted().await {
+        let _ = ws.send_with_bytes(game::rooms::full().as_bytes());
+        let _ = ws.close(Some(1000), Some("room limit reached"));
+        return;
+    }
     if hello.is_some_and(|h| shared.join(conn, &h, &ws)) {
         while let Some(Ok(WebsocketEvent::Message(m))) = events.next().await {
             match m.bytes() {
@@ -108,6 +122,37 @@ async fn serve(shared: Rc<Shared>, ws: WebSocket) {
 }
 
 impl Shared {
+    /// Whether a hello may go to the room: it runs already, or the directory
+    /// has a slot for it.
+    async fn admitted(&self) -> bool {
+        if self.live.borrow().is_some() {
+            return true;
+        }
+        match &self.name {
+            Some(name) => directory::claim(&self.env, name).await,
+            None => true,
+        }
+    }
+
+    /// Tells the directory, off the tick, without waiting.
+    fn report(&self, summary: Summary) {
+        if let Some(name) = self.name.clone() {
+            let env = self.env.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                directory::report(&env, &name, &summary).await;
+            });
+        }
+    }
+
+    fn release(&self) {
+        if let Some(name) = self.name.clone() {
+            let env = self.env.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                directory::release(&env, &name).await;
+            });
+        }
+    }
+
     fn join(self: &Rc<Self>, conn: ConnId, hello: &[u8], ws: &WebSocket) -> bool {
         let mut slot = self.live.borrow_mut();
         let live = match slot.as_mut() {
@@ -164,10 +209,14 @@ impl Shared {
 }
 
 /// Ticks the room every 50 ms on a fixed schedule, catching up after a late
-/// wake like the tokio server's burst interval, and retires it once it has
-/// been empty for `LINGER_MS`. Ends as soon as its room is gone.
+/// wake like the tokio server's burst interval, and reports it to the
+/// directory when its summary changes or a heartbeat is due. Retires it once
+/// it has no socket and no player, or has had no socket for `LINGER_MS`.
+/// Ends as soon as its room is gone.
 async fn tick_loop(shared: Rc<Shared>, generation: u64) {
     let mut due = Date::now() + TICK_MS;
+    let mut shown: Option<Summary> = None;
+    let mut reported_at = f64::NEG_INFINITY;
     loop {
         let wait = (due - Date::now()).max(0.0);
         Delay::from(Duration::from_millis(wait as u64)).await;
@@ -178,14 +227,22 @@ async fn tick_loop(shared: Rc<Shared>, generation: u64) {
         };
         let step = live.game.tick();
         live.perform(step);
-        if !live.sockets.is_empty() {
-            live.empty_since = None;
-            continue;
-        }
         let now = Date::now();
-        if now - *live.empty_since.get_or_insert(now) >= LINGER_MS {
-            *slot = None;
-            return;
+        if live.sockets.is_empty() {
+            let lingered = now - *live.empty_since.get_or_insert(now) >= LINGER_MS;
+            if live.game.is_empty() || lingered {
+                *slot = None;
+                shared.release();
+                return;
+            }
+        } else {
+            live.empty_since = None;
+        }
+        let summary = live.game.summary();
+        if shown.as_ref() != Some(&summary) || now - reported_at >= directory::HEARTBEAT_MS {
+            shared.report(summary.clone());
+            shown = Some(summary);
+            reported_at = now;
         }
     }
 }

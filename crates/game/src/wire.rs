@@ -19,7 +19,7 @@ use crate::rules::{Vitals, Zone};
 use crate::weapon::Arms;
 use crate::world::World;
 
-pub(crate) const VERSION: u8 = 16;
+pub(crate) const VERSION: u8 = 17;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +54,12 @@ pub(crate) enum ClientMsg {
     /// The host ends the round, or the results, and takes the room back to
     /// the lobby.
     ToLobby,
+    /// The player leaves the room for good: no grace, and a host hands the
+    /// room on at once.
+    Leave,
+    /// The player leaves the running round but stays in the room, and
+    /// takes a seat again next round.
+    SitOut,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -143,6 +149,9 @@ pub(crate) enum ServerMsg {
     },
     /// The arena has begun a hazard, or ended the districts' pact.
     Notice(Notice),
+    /// Sent instead of a welcome when the hello would start a room past
+    /// `rooms::MAX_ROOMS`. The socket closes after it.
+    Full,
 }
 
 pub(crate) fn encode<T: Serialize>(msg: &T) -> Vec<u8> {

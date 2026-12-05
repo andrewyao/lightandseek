@@ -64,6 +64,8 @@ pub struct Ui {
     pub hud: RwSignal<Option<Hud>>,
     pub winner: RwSignal<Option<String>>,
     pub toasts: RwSignal<Vec<Toast>>,
+    /// You left the running round and wait in the lobby for the next one.
+    pub benched: RwSignal<bool>,
     /// The touch stick's centre and knob, in CSS pixels, while held.
     pub stick: RwSignal<Option<([f64; 2], [f64; 2])>>,
     pub muted: RwSignal<bool>,
@@ -81,6 +83,7 @@ impl Ui {
             hud: RwSignal::new(None),
             winner: RwSignal::new(None),
             toasts: RwSignal::new(Vec::new()),
+            benched: RwSignal::new(false),
             stick: RwSignal::new(None),
             muted: RwSignal::new(false),
             minimap: RwSignal::new(None),
@@ -119,6 +122,8 @@ pub struct Play {
     toasts: Vec<Toast>,
     pub audio: Audio,
     ears: Ears,
+    /// Left the running round: shown the lobby until the next round starts.
+    pub benched: bool,
 }
 
 impl Play {
@@ -142,6 +147,7 @@ impl Play {
             toasts: Vec::new(),
             audio: Audio::new(),
             ears: Ears::default(),
+            benched: false,
         }
     }
 
@@ -154,6 +160,15 @@ impl Play {
                 self.align = true;
                 None
             }
+            Ok(Got::Full) => {
+                crate::collab::leave_notice(&format!(
+                    "The server is running its limit of {} rooms, so #{} could not start. Join one below.",
+                    game::rooms::MAX_ROOMS,
+                    self.session.room
+                ));
+                crate::collab::go_home();
+                return true;
+            }
             Ok(Got::Event(e)) => e,
         };
         if let Some(e) = &event {
@@ -161,6 +176,7 @@ impl Play {
         }
         match event {
             Some(Event::RoundStart) => {
+                self.benched = false;
                 self.align = true;
                 self.camera = Camera::Follow;
                 self.zoom = None;
@@ -378,6 +394,40 @@ impl Play {
     pub fn to_lobby(&self) {
         self.session.send(&game::Replica::to_lobby());
     }
+
+    /// Leaves the running round for the room's lobby. A spectator with no
+    /// avatar only changes what it sees.
+    pub fn sit_out(&mut self) {
+        let playing = self
+            .session
+            .replica()
+            .is_some_and(|r| r.view(now_ms()).me.is_some());
+        if playing {
+            self.session.send(&game::Replica::sit_out());
+        }
+        self.benched = true;
+    }
+
+    /// Back from the benched lobby to watching the round.
+    pub fn watch(&mut self) {
+        self.benched = false;
+    }
+}
+
+/// Leaves the room for the home page. The room closes the socket in reply,
+/// and `lost` goes home then; the timer covers a room that never answers.
+pub fn leave_room(sh: &Shared) {
+    let welcomed = {
+        let mut p = sh.borrow_mut();
+        let welcomed = p.session.replica().is_some();
+        p.session.leave();
+        welcomed
+    };
+    if welcomed {
+        set_timeout(crate::collab::go_home, Duration::from_secs(1));
+    } else {
+        crate::collab::go_home();
+    }
 }
 
 /// Copies app state into the chrome's signals. Call with no borrow held.
@@ -391,6 +441,13 @@ pub fn sync(sh: &Shared) {
     let camera = p.camera;
     let muted = p.audio.muted();
     let yaw = p.controls.intent().1;
+    if p.session
+        .replica()
+        .is_some_and(|r| r.view(now).phase == Phase::Lobby)
+    {
+        p.benched = false;
+    }
+    let benched = p.benched;
     let (screen, lobby, hud, winner, camera, map) = match p.session.replica() {
         None => (Screen::Connecting, None, None, None, camera, None),
         Some(r) => {
@@ -413,7 +470,7 @@ pub fn sync(sh: &Shared) {
                 _ => None,
             };
             (
-                Screen::of(Some(&view)),
+                Screen::of(Some(&view)).benched(benched),
                 Some(lobby),
                 Some(ui::hud(&view, camera)),
                 winner,
@@ -432,6 +489,7 @@ pub fn sync(sh: &Shared) {
     set(ui.toasts, toasts);
     set(ui.gpu, gpu);
     set(ui.muted, muted);
+    set(ui.benched, benched);
 }
 
 /// Opens a socket to the room and keeps reopening it with backoff.
@@ -468,6 +526,10 @@ pub fn connect(sh: &Shared) {
 }
 
 fn lost(sh: &Shared) {
+    if sh.borrow().session.leaving {
+        crate::collab::go_home();
+        return;
+    }
     let wait = sh.borrow_mut().session.closed();
     sync(sh);
     let sh = sh.clone();

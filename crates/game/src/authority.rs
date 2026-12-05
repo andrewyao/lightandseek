@@ -21,6 +21,7 @@ use crate::model::{
 };
 use crate::physics;
 use crate::rng::Rng;
+use crate::rooms;
 use crate::rules::{
     self as rules, Aim, Allegiance, COMBAT_HITS, Closing, DANGER_SECS, DOWN_SECS, DRINK_SECS,
     Effect, FLASK_REFILL_SECS, FOOD_SECS, GRACE_TICKS, Landing, MAX_FLASKS, MAX_FOOD, MAX_HUMANS,
@@ -394,6 +395,22 @@ impl Room {
                     self.start_round(&mut step);
                 }
             },
+            ClientMsg::Leave => {
+                self.remove_humans(&[from], &mut step);
+                step.close.push(conn);
+            }
+            ClientMsg::SitOut => {
+                let seated = match &mut self.stage {
+                    Stage::Round(r) => r.avatars.remove(&from).is_some(),
+                    Stage::Lobby => false,
+                };
+                if seated {
+                    self.settle(&mut step);
+                    self.push_roster(&mut step);
+                } else {
+                    step.push(To::One(conn), &ServerMsg::Refused(Refusal::NotInRound));
+                }
+            }
             ClientMsg::ToLobby => {
                 if self.host != Some(from) {
                     step.push(To::One(conn), &ServerMsg::Refused(Refusal::NotHost));
@@ -448,6 +465,28 @@ impl Room {
 
     pub fn host(&self) -> Option<PlayerId> {
         self.host
+    }
+
+    /// No players at all, not even one within its reconnect grace. A shell
+    /// stops such a room once it holds no sockets either.
+    pub fn is_empty(&self) -> bool {
+        self.humans.is_empty()
+    }
+
+    /// The room as the room list shows it.
+    pub fn summary(&self) -> rooms::Summary {
+        rooms::Summary {
+            players: self.humans.len().min(u8::MAX as usize) as u8,
+            host: self
+                .host
+                .and_then(|h| self.humans.get(&h))
+                .map(|h| h.name.clone()),
+            stage: match self.phase() {
+                Phase::Lobby => rooms::Stage::Lobby,
+                Phase::Hiding { .. } | Phase::Seeking { .. } => rooms::Stage::Playing,
+                Phase::Results { .. } => rooms::Stage::Results,
+            },
+        }
     }
 
     pub fn config(&self) -> LobbyConfig {
@@ -693,10 +732,16 @@ impl Room {
             .filter(|(_, h)| matches!(h.presence, Presence::Grace { until } if until <= now))
             .map(|(id, _)| *id)
             .collect();
-        if gone.is_empty() {
-            return;
+        if !gone.is_empty() {
+            self.remove_humans(&gone, step);
         }
-        for id in &gone {
+    }
+
+    /// Takes players out of the room and their avatars out of any round. A
+    /// departing host hands the room to the earliest connected human, or
+    /// failing that the earliest one still within grace.
+    fn remove_humans(&mut self, gone: &[PlayerId], step: &mut Step) {
+        for id in gone {
             self.humans.remove(id);
             if let Stage::Round(r) = &mut self.stage {
                 r.avatars.remove(id);

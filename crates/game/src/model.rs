@@ -494,4 +494,6 @@ pub enum Refusal {
     },
     /// `Start` needs at least 2 players.
     TooFewPlayers,
+    /// `SitOut` needs a round that has you in it.
+    NotInRound,
 }
