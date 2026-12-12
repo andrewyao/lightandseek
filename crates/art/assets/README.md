@@ -1,7 +1,7 @@
 # Assets
 
 The build embeds `elves.bin` if it is here, else `figures.bin`
-(`crates/engine/build.rs` decides). `crates/engine/src/figure.rs` describes
+(`crates/art/build.rs` decides). lightrender's `src/figure.rs` describes
 the byte layout of both.
 
 ## elves.bin (not committed)
@@ -24,12 +24,12 @@ Standard tiers), checks them against pinned hashes, caches them in
 with the two Quaternius downloads unzipped:
 
 ```sh
-cargo run --release -p engine --example bake_figures -- \
+cargo run --release -p art --example bake_figures -- \
     "Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb" \
     "Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard_RM.glb" \
     "Characters - Fantasy Races Kit[Standard]/Exports/GLB (Godot-Unreal)/Elf_Male.glb" \
     "Characters - Fantasy Races Kit[Standard]/Exports/GLB (Godot-Unreal)/Elf_Female.glb" \
-    crates/engine/assets/elves.bin
+    crates/art/assets/elves.bin
 ```
 
 The in-place library file supplies the poses. The root-motion (`_RM`) file
@@ -73,7 +73,7 @@ without flowers, and three rocks, from Quaternius's Stylized Nature MegaKit
 under CC0 1.0 (public domain), so it is committed. Each model keeps its own
 mesh in metres; every base colour texture becomes one 512 x 512 layer of a
 shared texture array, its alpha cutting the leaves out. The models' grey
-vertex colours, baked shade, are kept per vertex. `crates/engine/src/model.rs`
+vertex colours, baked shade, are kept per vertex. lightrender's `src/model.rs`
 describes the byte layout.
 
 `scripts/fetch-nature.sh` downloads the GLBs from poly.pizza, checks them

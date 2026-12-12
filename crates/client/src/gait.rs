@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use engine::figure::{Character, Pose, cycles_per_metre};
 use game::{AvatarView, Mode, PlayerId, Status, Vec2};
+use lightrender::figure::{Character, Hands, Pose, cycles_per_metre};
 
 use crate::archery::Draws;
 use crate::draw::character;
@@ -146,10 +146,33 @@ impl Gaits {
             speed: g.speed,
             air: g.air,
             clock: g.clock,
-            aim: self.draws.aim(id, self.at_ms),
+            hands: drawing(self.draws.aim(id, self.at_ms)),
             // Slow to tip, then quick to land, as a body falls.
             fallen: g.fall * g.fall,
+            ..Pose::default()
         })
+    }
+}
+
+/// A bow drawn `aim` of the way: 0 at rest, 1 at full draw, the bow arm
+/// straight ahead and the string hand at the cheek.
+pub fn drawing(aim: f32) -> Hands {
+    if aim > 0.0 {
+        Hands::Bow {
+            raise: aim,
+            pull: aim,
+            fetch: 0.0,
+        }
+    } else {
+        Hands::Free
+    }
+}
+
+/// How far `pose` draws a bow, as `drawing` takes it.
+pub fn aim(pose: &Pose) -> f32 {
+    match pose.hands {
+        Hands::Bow { pull, .. } => pull,
+        _ => 0.0,
     }
 }
 
@@ -161,8 +184,8 @@ impl FromIterator<(PlayerId, Pose)> for Gaits {
         let walks = poses
             .into_iter()
             .map(|(id, pose)| {
-                if pose.aim > 0.0 {
-                    draws.hold(id, pose.aim);
+                if aim(&pose) > 0.0 {
+                    draws.hold(id, aim(&pose));
                 }
                 let speed = pose.speed.max(0.0);
                 let gait = Gait {
@@ -230,6 +253,8 @@ mod tests {
 
     #[test]
     fn running_in_tick_sized_jumps_gives_a_steady_full_speed() {
+        art::installed();
+        art::installed();
         let mut gaits = Gaits::default();
         let poses = run_at_full_speed(&mut gaits, 120);
         let speeds = poses.iter().map(|p| p.speed);
@@ -243,6 +268,8 @@ mod tests {
 
     #[test]
     fn the_phase_advances_every_frame_not_only_on_ticks() {
+        art::installed();
+        art::installed();
         let mut gaits = Gaits::default();
         let poses = run_at_full_speed(&mut gaits, 120);
         let advances: Vec<f32> = poses
@@ -271,6 +298,8 @@ mod tests {
 
     #[test]
     fn a_player_who_stops_comes_to_rest() {
+        art::installed();
+        art::installed();
         let mut gaits = Gaits::default();
         run_at_full_speed(&mut gaits, 60);
         let x = (60.0 * FRAME_MS / TICK_MS).floor() as f32 * 0.2;
@@ -286,6 +315,8 @@ mod tests {
 
     #[test]
     fn a_respawn_across_the_map_is_not_a_sprint() {
+        art::installed();
+        art::installed();
         let mut gaits = Gaits::default();
         gaits.update(&[avatar(1, 0.0)], Mode::Classic, 0.0);
         gaits.update(&[avatar(1, 30.0)], Mode::Classic, FRAME_MS);
@@ -311,6 +342,8 @@ mod tests {
 
     #[test]
     fn a_player_who_dies_topples_over_and_stays_down() {
+        art::installed();
+        art::installed();
         let mut gaits = Gaits::default();
         gaits.update(&[avatar(1, 0.0)], Mode::Classic, 0.0);
         let dead = Status::Died(game::Cause::Thirst);
@@ -363,6 +396,8 @@ mod tests {
 
     #[test]
     fn players_who_leave_or_are_caught_are_forgotten() {
+        art::installed();
+        art::installed();
         let mut gaits = Gaits::default();
         gaits.update(&[avatar(1, 0.0), avatar(2, 0.0)], Mode::Classic, 0.0);
         gaits.update(&[avatar(1, 0.05), avatar(2, 0.05)], Mode::Classic, FRAME_MS);
@@ -386,6 +421,8 @@ mod tests {
 
     #[test]
     fn a_figure_tucks_while_airborne_and_unfolds_on_landing() {
+        art::installed();
+        art::installed();
         let mut gaits = Gaits::default();
         let mut a = avatar(1, 0.0);
         gaits.update(&[a], Mode::Classic, 0.0);
@@ -404,11 +441,13 @@ mod tests {
 
     #[test]
     fn fixed_poses_hold_until_the_player_moves() {
+        art::installed();
+        art::installed();
         let pose = Pose {
             phase: 0.3,
             speed: 2.0,
             clock: 1.5,
-            aim: 0.8,
+            hands: drawing(0.8),
             ..Pose::default()
         };
         let mut gaits: Gaits = [(PlayerId(3), pose)].into_iter().collect();

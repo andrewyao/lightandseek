@@ -7,4 +7,4 @@ node_modules/
 .tools/
 .wrangler/
 crates/cloudflare/build/
-crates/engine/assets/elves.bin
+crates/art/assets/elves.bin

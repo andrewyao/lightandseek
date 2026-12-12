@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads the models crates/engine/assets/props.bin is baked from, checks
+# Downloads the models crates/art/assets/props.bin is baked from, checks
 # them against pinned hashes, and runs the bake.
 #
 # They are from Quaternius's Stylized Nature MegaKit, released under CC0 1.0
@@ -14,7 +14,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CACHE="$ROOT/target/quaternius-nature"
-OUT="$ROOT/crates/engine/assets/props.bin"
+OUT="$ROOT/crates/art/assets/props.bin"
 
 # file, poly.pizza id, sha256.
 MODELS=(
@@ -49,10 +49,10 @@ for model in "${MODELS[@]}"; do
   fi
 done
 
-# In `engine::Model::ALL` order. The plain bush is the flowering one
+# In `art::Model::ALL` order. The plain bush is the flowering one
 # without its flowers.
 echo "==> Baking $OUT"
-(cd "$ROOT" && cargo run --release -p engine --example bake_props -- \
+(cd "$ROOT" && cargo run --release -p art --example bake_props -- \
   "$CACHE/tree1.glb" "$CACHE/tree2.glb" "$CACHE/tree3.glb" \
   "$CACHE/pine1.glb" "$CACHE/pine2.glb" \
   "$CACHE/bush2.glb=bush!Flowers" "$CACHE/bush2.glb=flowerbush" \

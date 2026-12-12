@@ -15,7 +15,7 @@ Run `just check` before committing. `trunk` must be installed for the `web` gate
 ## Crates
 
 - `game`: the rules, worlds, bots, and the whole sync protocol, with no I/O. No tokio, no wasm-bindgen, no clock, no OS randomness. `rng` (seeded PCG32) is the only randomness, and time comes in as arguments, so a whole round runs headless in a test. `authority::Room` is the server half, `replica::Replica` the client half, and `wire` is the byte format. Shells treat `Frame` as opaque.
-- `engine`: the renderer. It knows nothing about the game; callers describe a frame as lit shapes and wedges seen through a `View`. It also renders headless PNGs natively.
+- `art`: the figures, animals, and scenery models, and their bakers. It embeds them and installs them into lightrender (`art::installed()`), the renderer shared with lightandexplore and lightlifesim, pinned in the root `Cargo.toml`. lightrender knows nothing about the game; callers describe a frame as lit shapes and wedges seen through a `View`, and it renders headless PNGs natively.
 - `server`: a thin tokio + axum shell around `game::Room`. `GET /ws/{room}` upgrades; everything else serves `crates/client/dist`.
 - `client`: `lib.rs` holds the pure parts, built for the host too so `cargo test` covers them; `main.rs` is the wasm shell.
 
@@ -25,7 +25,7 @@ Keep game logic in `game`, not in the shells. Logic shared by server, bots, and 
 
 ```sh
 cargo run -p client --example scenes -- [out-dir]   # park, city, kitchen to PNGs, top-down and seeker camera
-cargo run -p engine --example scene -- [out.png]    # hand-built engine sample
+cargo run -p art --example scene -- [out.png]       # hand-built sample of the figures
 ```
 
 In the browser, `window.__lightseek.state()` returns the JSON in `client::probe`, and `input(fwd, strafe, yaw)` / `release()` steer without a keyboard (`crates/client/src/debug.rs`). Use them for automated browser checks.

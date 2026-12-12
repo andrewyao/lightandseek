@@ -115,7 +115,7 @@ pub struct Play {
     gaits: Gaits,
     /// Turn the controls to face the avatar's spawn once it appears.
     align: bool,
-    pub gpu: Option<engine::Gpu>,
+    pub gpu: Option<lightrender::Gpu>,
     pub gpu_status: String,
     pub canvas: Option<HtmlCanvasElement>,
     size: [u32; 2],
@@ -311,14 +311,16 @@ impl Play {
         let aspect = gpu.aspect();
         let view = self.session.replica().map(|r| r.view(now));
         let Some((view, world)) = view.and_then(|v| v.world.map(|w| (v, w))) else {
-            let mut cam = engine::OrbitCamera::new(glam::Vec3::ZERO);
+            let mut cam = lightrender::OrbitCamera::new(glam::Vec3::ZERO);
             cam.yaw = (now / 9000.0) as f32;
-            let empty = engine::SceneDraw {
+            let empty = lightrender::SceneDraw {
                 instances: &[],
                 models: &[],
                 figures: &[],
                 wedges: &[],
-                env: engine::Environment::default(),
+                veils: &[],
+                lights: &[],
+                env: lightrender::Environment::default(),
                 seconds: 0.0,
             };
             gpu.draw(&cam.view(aspect), &empty);
@@ -331,7 +333,7 @@ impl Play {
         self.gaits.update(&avatars, view.config.mode, now);
         let mode = self.camera.resolve(&view);
         let cam = match mode {
-            Camera::Follow => view.me.map(|me| engine::FollowCamera {
+            Camera::Follow => view.me.map(|me| lightrender::FollowCamera {
                 look: self.controls.look(),
                 ..draw::follow(me.body, self.controls.intent().1)
             }),

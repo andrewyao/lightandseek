@@ -7,9 +7,10 @@
 
 use std::f32::consts::TAU;
 
-use engine::{Instance, Material, Model, Placed, Shape};
+use art::Model;
 use game::{Prop, SceneKind};
 use glam::{Mat4, Quat, Vec2, Vec3};
+use lightrender::{Instance, Material, Placed, Shape};
 
 /// Seeded jitter: the same prop dresses the same way every frame and on
 /// every client.
@@ -1504,13 +1505,15 @@ mod tests {
     /// centre and size.
     fn placed_box(m: &Placed) -> (Vec3, Vec3) {
         let (lo, hi) = m.model.crown();
-        let turn = Quat::from_rotation_y(m.yaw);
+        let turn = m.turn;
         let mid = m.at + turn * ((lo + hi) * 0.5 * m.scale);
         (mid, (hi - lo) * m.scale)
     }
 
     #[test]
     fn a_bush_or_boulder_is_a_model_filling_its_drum() {
+        art::installed();
+        art::installed();
         for (material, spread, y, size) in [
             (game::Material::Foliage, BUSH_SPREAD, 0.5, [1.6, 1.0, 1.6]),
             (game::Material::Stone, 1.0, 0.6, [2.0, 1.2, 1.4]),
@@ -1553,6 +1556,8 @@ mod tests {
 
     #[test]
     fn the_same_prop_dresses_the_same_way_every_time() {
+        art::installed();
+        art::installed();
         let p = prop(
             game::Shape::Cylinder,
             [4.0, 0.5, -2.0],

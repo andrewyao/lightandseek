@@ -6,13 +6,14 @@
 
 use client::draw;
 use client::gait::Gaits;
-use engine::SceneDraw;
 use game::{AvatarView, Body, Control, PlayerId, Role, SceneKind, Status, World};
 use glam::Vec3;
+use lightrender::SceneDraw;
 
 const SEED: u64 = 11;
 
 fn main() {
+    art::installed();
     println!("scene      fog      instances  culled  mean   figures  culled  mean");
     for kind in SceneKind::ALL {
         let world = World::generate(kind, SEED);

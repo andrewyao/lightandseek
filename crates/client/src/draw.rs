@@ -4,19 +4,19 @@
 //!
 //! `game::Vec2(x, y)` is world `(x, 0, y)`; both crates put yaw 0 on +Z.
 
-use engine::figure::{self, Character, Figure, Joint, Pose};
-use engine::{
-    Environment, FollowCamera, Grade, Instance, Material, Placed, SceneDraw, Shape, View, Wedge,
-    facing,
-};
 use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE, PEDESTAL_RADIUS, Tuning};
 use game::{
     AvatarView, Beast, Body, Costume, Flask, Food, Hazard, Mode, Phase, PlayerId, Projectile, Rack,
     Role, SceneKind, Status, Vec2, ViewState, Weapon, World, Zone,
 };
 use glam::{Mat3, Mat4, Quat, Vec3};
+use lightrender::figure::{self, Character, Figure, Joint, Outfit, Paint, Pose};
+use lightrender::{
+    Environment, FollowCamera, Grade, Instance, Material, Placed, SceneDraw, Shape, View, Wedge,
+    facing,
+};
 
-use crate::gait::Gaits;
+use crate::gait::{self, Gaits};
 use crate::models::{self, bottle, dish};
 use crate::scenery;
 
@@ -255,7 +255,7 @@ fn held_bow(figure: &Figure) -> Vec<Instance> {
     let place = Mat4::from_translation(grip)
         * Mat4::from_mat3(turn)
         * Mat4::from_scale(Vec3::splat(HELD_BOW));
-    let aim = figure.pose.aim.clamp(0.0, 1.0);
+    let aim = gait::aim(&figure.pose).clamp(0.0, 1.0);
     let rest = place.transform_point3(bow_tips()[0] * Vec3::X);
     let nock = rest.lerp(hand, aim);
     let mut out = strung(place, Some(nock), 0.012);
@@ -351,7 +351,7 @@ fn held(figure: &Figure, weapon: Weapon) -> Vec<Instance> {
     let at = |j: Joint| joint_at(figure, j);
     let (hand, reach) = (at(Joint::RightHand), at(Joint::LeftHand));
     let ahead = facing(figure.yaw);
-    let aim = figure.pose.aim.clamp(0.0, 1.0);
+    let aim = gait::aim(&figure.pose).clamp(0.0, 1.0);
     let dir = ahead.lerp((reach - hand).normalize_or(ahead), aim);
     placed(aimed(hand, dir), models::arm(weapon)).collect()
 }
@@ -471,7 +471,7 @@ const TAIL_SWAY: f32 = 0.28;
 /// A crocodile at `feet` facing `yaw`, built from shapes: a low body, a
 /// long snout with eyes atop it, four splayed legs paddling with the
 /// stride, and a tail of tapering segments swinging behind.
-fn crocodile(feet: Vec3, yaw: f32, pose: engine::figure::Pose) -> Vec<Instance> {
+fn crocodile(feet: Vec3, yaw: f32, pose: lightrender::figure::Pose) -> Vec<Instance> {
     let turn = Quat::from_rotation_y(yaw);
     let lift = Vec3::Y * 0.35 * pose.air.clamp(0.0, 1.0);
     let at = |p: Vec3| feet + lift + turn * p;
@@ -629,6 +629,12 @@ fn moved(instances: Vec<Instance>, by: Mat4) -> impl Iterator<Item = Instance> {
     })
 }
 
+/// Every scene's sunlight: warm white.
+const SUN_COLOR: [f32; 3] = [1.0, 0.94, 0.84];
+/// Every scene's sky pales a quarter of the way to warm white at the
+/// horizon.
+const HAZE: [f32; 4] = [1.0, 0.98, 0.95, 0.25];
+
 pub fn environment(kind: SceneKind) -> Environment {
     let sun = Vec3::new(0.45, 1.0, 0.3);
     match kind {
@@ -637,6 +643,8 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.31, 0.45, 0.22],
             sun,
             ground_material: Material::Grass,
+            sun_color: SUN_COLOR,
+            haze: HAZE,
             fog: [30.0, 95.0],
             // Fresh and green, the shade a touch cool.
             grade: Grade {
@@ -644,6 +652,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 saturation: 1.08,
                 contrast: 1.05,
                 shadows: [0.94, 0.98, 1.06],
+                ..Grade::NONE
             },
         },
         SceneKind::City => Environment {
@@ -651,6 +660,8 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.3, 0.31, 0.34],
             sun: Vec3::new(-0.5, 1.0, 0.25),
             ground_material: Material::Asphalt,
+            sun_color: SUN_COLOR,
+            haze: HAZE,
             fog: [25.0, 85.0],
             // Cool and muted concrete, firm contrast.
             grade: Grade {
@@ -658,6 +669,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 saturation: 0.85,
                 contrast: 1.1,
                 shadows: [0.92, 0.95, 1.05],
+                ..Grade::NONE
             },
         },
         SceneKind::Kitchen => Environment {
@@ -668,6 +680,8 @@ pub fn environment(kind: SceneKind) -> Environment {
             // Near overhead, so 40 u walls do not shade the whole floor.
             sun: Vec3::new(0.1, 1.0, 0.15),
             ground_material: Material::Concrete,
+            sun_color: SUN_COLOR,
+            haze: HAZE,
             fog: [60.0, 140.0],
             // Warm indoor light, soft contrast.
             grade: Grade {
@@ -675,6 +689,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 saturation: 1.0,
                 contrast: 0.98,
                 shadows: [1.0, 0.96, 0.9],
+                ..Grade::NONE
             },
         },
         SceneKind::Carnival => Environment {
@@ -683,6 +698,8 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.34, 0.47, 0.22],
             sun: Vec3::new(-0.6, 0.75, 0.4),
             ground_material: Material::Grass,
+            sun_color: SUN_COLOR,
+            haze: HAZE,
             fog: [35.0, 110.0],
             // Golden light, rich colour, violet shade.
             grade: Grade {
@@ -690,6 +707,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 saturation: 1.05,
                 contrast: 1.06,
                 shadows: [0.94, 0.9, 1.06],
+                ..Grade::NONE
             },
         },
         SceneKind::Forest => Environment {
@@ -698,6 +716,8 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.22, 0.3, 0.16],
             sun: Vec3::new(0.55, 0.85, -0.3),
             ground_material: Material::Grass,
+            sun_color: SUN_COLOR,
+            haze: HAZE,
             fog: [30.0, 150.0],
             // Crisp alpine air, blue in the shade.
             grade: Grade {
@@ -705,6 +725,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 saturation: 1.0,
                 contrast: 1.08,
                 shadows: [0.9, 0.97, 1.06],
+                ..Grade::NONE
             },
         },
         SceneKind::River => Environment {
@@ -713,6 +734,8 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.26, 0.36, 0.16],
             sun: Vec3::new(0.3, 1.0, 0.45),
             ground_material: Material::Grass,
+            sun_color: SUN_COLOR,
+            haze: HAZE,
             fog: [28.0, 105.0],
             // Humid: soft contrast, green-tinged shade.
             grade: Grade {
@@ -720,6 +743,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 saturation: 1.05,
                 contrast: 0.95,
                 shadows: [0.95, 1.02, 0.97],
+                ..Grade::NONE
             },
         },
         SceneKind::Arena => Environment {
@@ -728,6 +752,8 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.36, 0.36, 0.38],
             sun: Vec3::new(-0.35, 0.9, -0.5),
             ground_material: Material::Concrete,
+            sun_color: SUN_COLOR,
+            haze: HAZE,
             fog: [40.0, 120.0],
             // Hard floodlit dusk, cold shade.
             grade: Grade {
@@ -735,6 +761,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 saturation: 0.92,
                 contrast: 1.15,
                 shadows: [0.88, 0.9, 1.08],
+                ..Grade::NONE
             },
         },
         SceneKind::Royale => Environment {
@@ -743,6 +770,8 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.36, 0.5, 0.24],
             sun: Vec3::new(0.5, 0.9, 0.2),
             ground_material: Material::Grass,
+            sun_color: SUN_COLOR,
+            haze: HAZE,
             fog: [38.0, 120.0],
             // Clear morning, bright and vivid.
             grade: Grade {
@@ -750,6 +779,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 saturation: 1.1,
                 contrast: 1.04,
                 shadows: [0.95, 0.99, 1.05],
+                ..Grade::NONE
             },
         },
         SceneKind::Warfront => Environment {
@@ -758,6 +788,8 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.36, 0.38, 0.24],
             sun: Vec3::new(-0.4, 0.8, 0.35),
             ground_material: Material::Grass,
+            sun_color: SUN_COLOR,
+            haze: HAZE,
             fog: [40.0, 125.0],
             // Washed out, olive and grim, but not so grey that the danger
             // line loses its red.
@@ -766,6 +798,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 saturation: 0.85,
                 contrast: 1.12,
                 shadows: [0.95, 0.94, 0.88],
+                ..Grade::NONE
             },
         },
         SceneKind::Cornucopia => Environment {
@@ -773,6 +806,8 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.3, 0.44, 0.2],
             sun: Vec3::new(0.25, 1.0, -0.35),
             ground_material: Material::Grass,
+            sun_color: SUN_COLOR,
+            haze: HAZE,
             fog: [42.0, 130.0],
             // Summer gold over the meadow.
             grade: Grade {
@@ -780,6 +815,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 saturation: 1.1,
                 contrast: 1.05,
                 shadows: [0.94, 0.97, 1.05],
+                ..Grade::NONE
             },
         },
     }
@@ -998,8 +1034,12 @@ impl Scene {
         }
         if mode == Mode::Warfront {
             let red = [SEEKER, SEEKER.map(|c| c * DOWN_SHADE)];
-            for f in self.figures.iter_mut().filter(|f| !red.contains(&f.color)) {
-                f.color = SIDE;
+            for f in self
+                .figures
+                .iter_mut()
+                .filter(|f| !red.contains(&f.paint.top))
+            {
+                f.paint.top = SIDE;
             }
         }
         self
@@ -1078,6 +1118,8 @@ impl Scene {
             models: &self.models,
             figures: &self.figures,
             wedges: &self.wedges,
+            veils: &[],
+            lights: &[],
             env: self.env,
             seconds: self.seconds,
         }
@@ -1134,12 +1176,14 @@ pub fn scene(
                 character: character(a.id, a.costume),
                 feet,
                 yaw: a.body.yaw,
-                color: match a.status {
+                paint: Paint::suit(match a.status {
                     Status::Frozen => ICE,
                     Status::Down { .. } => color(a.id, a.role).map(|c| c * DOWN_SHADE),
                     _ => color(a.id, a.role),
-                },
+                }),
                 pose,
+                outfit: Outfit::Bare,
+                scale: 1.0,
             };
             // What it wears is placed on it standing, then falls with it.
             let upright = Figure {
@@ -1264,7 +1308,7 @@ pub fn shot(
     aspect: f32,
     gaits: &Gaits,
 ) -> (View, Scene) {
-    let hidden = own.filter(|_| zoom.distance < engine::camera::CLOSE);
+    let hidden = own.filter(|_| zoom.distance < lightrender::camera::CLOSE);
     (
         cam.view_at(zoom.distance, aspect),
         scene(world, avatars, hidden, gaits),
@@ -1352,6 +1396,8 @@ mod tests {
 
     #[test]
     fn the_dead_lie_where_they_fell_with_what_they_carried() {
+        art::installed();
+        art::installed();
         let world = World::open(SceneKind::City);
         let props = scene(&world, &[], None, &Gaits::default()).instances.len();
         let at = Vec2::new(-5.0, 0.0);
@@ -1378,6 +1424,8 @@ mod tests {
 
     #[test]
     fn the_seeker_is_red_with_a_catch_wedge_and_the_caught_are_not_drawn() {
+        art::installed();
+        art::installed();
         let world = World::open(SceneKind::City);
         let seeker = avatar(1, Role::Seeker, Status::Active, Vec2::new(2.0, -1.0));
         let hider = avatar(2, Role::Hider, Status::Active, Vec2::new(5.0, 5.0));
@@ -1385,10 +1433,10 @@ mod tests {
         let s = scene(&world, &[seeker, hider, caught], None, &Gaits::default());
 
         assert_eq!(s.figures.len(), 2, "no caught figure");
-        assert_eq!(s.figures[0].color, SEEKER);
+        assert_eq!(s.figures[0].paint.top, SEEKER);
         assert_eq!(s.figures[0].feet, Vec3::new(2.0, 0.0, -1.0));
         assert_eq!(s.figures[0].yaw, 0.5);
-        assert_ne!(s.figures[1].color, SEEKER);
+        assert_ne!(s.figures[1].paint.top, SEEKER);
         assert_ne!(
             s.figures[0].character, s.figures[1].character,
             "neighbouring ids wear different bodies"
@@ -1406,6 +1454,8 @@ mod tests {
 
     #[test]
     fn frozen_hiders_stand_in_ice_and_turning_seekers_carry_no_wedge_yet() {
+        art::installed();
+        art::installed();
         let world = World::open(SceneKind::City);
         let frozen = avatar(2, Role::Hider, Status::Frozen, Vec2::new(5.0, 5.0));
         let turning = avatar(
@@ -1418,13 +1468,15 @@ mod tests {
         );
         let s = scene(&world, &[frozen, turning], None, &Gaits::default());
         assert_eq!(s.figures.len(), 2);
-        assert_eq!(s.figures[0].color, ICE);
-        assert_eq!(s.figures[1].color, SEEKER);
+        assert_eq!(s.figures[0].paint.top, ICE);
+        assert_eq!(s.figures[1].paint.top, SEEKER);
         assert!(s.wedges.is_empty());
     }
 
     #[test]
     fn the_catch_wedge_reaches_as_far_as_the_balance_lets_seekers_catch() {
+        art::installed();
+        art::installed();
         let world = World::open(SceneKind::Park);
         let seeker = avatar(1, Role::Seeker, Status::Active, Vec2::ZERO);
         let s = scene(&world, &[seeker], None, &Gaits::default()).with_reach(2.4);
@@ -1495,6 +1547,8 @@ mod tests {
 
     #[test]
     fn the_aim_cone_runs_as_far_as_a_shot_flies_and_opens_as_wide_as_it_strikes() {
+        art::installed();
+        art::installed();
         let world = World::open(SceneKind::Park);
         let seeker = avatar(1, Role::Seeker, Status::Active, Vec2::ZERO);
         let base = scene(&world, &[seeker], None, &Gaits::default()).with_reach(2.0);
@@ -1602,6 +1656,8 @@ mod tests {
 
     #[test]
     fn a_gunner_holds_its_gun_in_the_right_hand_pointing_ahead() {
+        art::installed();
+        art::installed();
         let world = World::open(SceneKind::Park);
         let mut gunner = avatar(1, Role::Hider, Status::Active, Vec2::new(3.0, 1.0));
         let bare = scene(&world, &[gunner], None, &Gaits::default());
@@ -1627,6 +1683,8 @@ mod tests {
 
     #[test]
     fn an_armed_player_holds_a_bow_in_the_left_hand_and_nocks_an_arrow_to_draw() {
+        art::installed();
+        art::installed();
         let world = World::open(SceneKind::Park);
         let mut archer = avatar(1, Role::Seeker, Status::Active, Vec2::new(3.0, 1.0));
         let bare = scene(&world, &[archer], None, &Gaits::default());
@@ -1651,8 +1709,8 @@ mod tests {
 
         let drawing: Gaits = [(
             archer.id,
-            engine::figure::Pose {
-                aim: 1.0,
+            lightrender::figure::Pose {
+                hands: gait::drawing(1.0),
                 ..Default::default()
             },
         )]
@@ -1670,6 +1728,8 @@ mod tests {
 
     #[test]
     fn a_downed_player_is_drawn_dim() {
+        art::installed();
+        art::installed();
         let world = World::open(SceneKind::Park);
         let down = avatar(
             1,
@@ -1680,7 +1740,7 @@ mod tests {
             Vec2::ZERO,
         );
         let s = scene(&world, &[down], None, &Gaits::default());
-        assert_eq!(s.figures[0].color, SEEKER.map(|c| c * DOWN_SHADE));
+        assert_eq!(s.figures[0].paint.top, SEEKER.map(|c| c * DOWN_SHADE));
         assert!(s.wedges.is_empty(), "a downed seeker catches no one");
     }
 
@@ -1792,6 +1852,8 @@ mod tests {
 
     #[test]
     fn a_jumping_avatar_is_drawn_and_followed_at_its_height() {
+        art::installed();
+        art::installed();
         let world = World::open(SceneKind::Park);
         let mut a = avatar(1, Role::Seeker, Status::Active, Vec2::ZERO);
         a.body.y = 2.0;
@@ -1804,7 +1866,7 @@ mod tests {
 
     #[test]
     fn the_avatar_figure_is_as_tall_as_the_physics_body() {
-        assert_eq!(engine::AVATAR_HEIGHT, game::physics::HEIGHT);
+        assert_eq!(lightrender::AVATAR_HEIGHT, game::physics::HEIGHT);
     }
 
     #[test]
@@ -1836,13 +1898,13 @@ mod tests {
     fn head_size(view: &View, scene: &Scene) -> Option<f32> {
         let figure = scene.figures.first()?;
         let radius = 0.1;
-        let skull = figure.feet + Vec3::Y * (engine::AVATAR_HEIGHT - radius);
+        let skull = figure.feet + Vec3::Y * (lightrender::AVATAR_HEIGHT - radius);
         let dist = skull.distance(view.eye);
         if dist <= radius {
             return Some(f32::INFINITY);
         }
         let angle = (radius / dist).asin();
-        Some(angle.tan() / (engine::camera::FOV_Y / 2.0).tan() / 2.0)
+        Some(angle.tan() / (lightrender::camera::FOV_Y / 2.0).tan() / 2.0)
     }
 
     fn backed_against_a_wall(gap: f32) -> World {
@@ -1863,6 +1925,8 @@ mod tests {
 
     #[test]
     fn backed_against_a_wall_your_own_head_never_fills_the_view() {
+        art::installed();
+        art::installed();
         let mut me = avatar(1, Role::Seeker, Status::Active, Vec2::ZERO);
         me.body.yaw = 0.0;
         let cam = follow(me.body, 0.0);
@@ -1927,6 +1991,8 @@ mod tests {
 
     #[test]
     fn an_animal_is_its_own_figure_and_holds_nothing_and_a_crocodile_is_shapes() {
+        art::installed();
+        art::installed();
         let world = World::open(SceneKind::Forest);
         let mut deer = avatar(1, Role::Hider, Status::Active, Vec2::ZERO);
         deer.costume = Costume::Beast(Beast::Deer);

@@ -9,9 +9,7 @@
 use std::path::PathBuf;
 
 use client::draw;
-use client::gait::Gaits;
-use engine::figure::Pose;
-use engine::{Offscreen, OrbitCamera, write_png};
+use client::gait::{self, Gaits};
 use game::geom::yaw_toward;
 use game::rules::Tuning;
 use game::{
@@ -19,6 +17,8 @@ use game::{
     SceneKind, Status, Weapon, World,
 };
 use glam::Vec3;
+use lightrender::figure::Pose;
+use lightrender::{Offscreen, OrbitCamera, write_png};
 
 const SIZE: [u32; 2] = [960, 600];
 const SEED: u64 = 11;
@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::args()
         .nth(1)
         .map_or_else(|| PathBuf::from("target"), PathBuf::from);
-    let mut off = Offscreen::new(SIZE)?;
+    let mut off = Offscreen::new(art::installed(), SIZE)?;
     for kind in SceneKind::ALL {
         let world = World::generate(kind, SEED);
         let avatars = place(&world);
@@ -207,7 +207,7 @@ fn archers(off: &mut Offscreen, yaw: f32) -> Vec<u8> {
         })
         .collect();
     let full = Pose {
-        aim: 1.0,
+        hands: gait::drawing(1.0),
         ..Pose::default()
     };
     let gaits: Gaits = avatars

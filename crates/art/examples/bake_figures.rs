@@ -1,9 +1,9 @@
 //! Bakes the player figures into the compact `assets/figures.bin` that
-//! `engine::figure` reads.
+//! `lightrender::figure` reads.
 //!
-//! cargo run -p engine --example bake_figures -- \
+//! cargo run -p art --example bake_figures -- \
 //!     UAL1_Standard.glb UAL1_Standard_RM.glb Elf_Male.glb Elf_Female.glb \
-//!     crates/engine/assets/elves.bin
+//!     crates/art/assets/elves.bin
 //!
 //! The Quaternius Universal Animation Library supplies the clips: the
 //! in-place file the poses, the root-motion (`_RM`) file how far each loop
@@ -57,7 +57,7 @@ fn main() -> Result<()> {
         .find(|n| n.mesh().is_some() && n.skin().is_some())
         .ok_or("no skinned mesh")?;
     let scale =
-        engine::AVATAR_HEIGHT / height(&read_mesh(&in_place, &rig, &[(mannequin, WHOLE)])?.0);
+        lightrender::AVATAR_HEIGHT / height(&read_mesh(&in_place, &rig, &[(mannequin, WHOLE)])?.0);
     let mut clips = Vec::new();
     for name in CLIPS {
         let mut clip = rig.sample(&in_place, name)?;
@@ -90,7 +90,7 @@ fn main() -> Result<()> {
             return Err(format!("{} is not rigged like the clips", path.display()).into());
         }
         let (mesh, image) = read_character(&doc, &own)?;
-        let own_scale = engine::AVATAR_HEIGHT / height(&mesh.0);
+        let own_scale = lightrender::AVATAR_HEIGHT / height(&mesh.0);
         // Hips higher or lower than the clips' take longer or shorter strides.
         let stride =
             own.rest[pelvis].1.length() * own_scale / (rig.rest[pelvis].1.length() * scale);
@@ -907,7 +907,7 @@ fn name(b: &mut Vec<u8>, s: &str) -> Result<()> {
     Ok(())
 }
 
-/// The clips a beast plays, in `engine::figure`'s order: idle, walk, the
+/// The clips a beast plays, in `lightrender::figure`'s order: idle, walk, the
 /// two faster gaits (one gallop serves both), and the airborne loop.
 const BEAST_CLIPS: [&str; 4] = ["Idle", "Walk", "Gallop", "Gallop_Jump"];
 /// The lower leg joints the feet hang from, front then back.

@@ -7,9 +7,9 @@
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use engine::{Instance, Material, Shape};
 use game::{Dish, Potion, Weapon};
 use glam::{Mat4, Quat, Vec3};
+use lightrender::{Instance, Material, Shape};
 
 const GUNMETAL: [f32; 3] = [0.2, 0.21, 0.23];
 const POLYMER: [f32; 3] = [0.1, 0.1, 0.11];

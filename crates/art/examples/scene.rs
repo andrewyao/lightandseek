@@ -2,21 +2,23 @@
 //! of both characters standing, walking, sprinting, and in the air, in a
 //! hider's blue and a seeker's red.
 //!
-//! cargo run -p engine --example scene -- [out.png]
+//! cargo run -p art --example scene -- [out.png]
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_6, PI};
 use std::path::PathBuf;
 
-use engine::figure::{Character, Figure, Pose};
-use engine::{Environment, Instance, Offscreen, OrbitCamera, SceneDraw, Shape, Wedge, write_png};
 use glam::Vec3;
+use lightrender::figure::{Character, Figure, Outfit, Paint, Pose};
+use lightrender::{
+    Environment, Instance, Offscreen, OrbitCamera, SceneDraw, Shape, Wedge, write_png,
+};
 
 const SIZE: [u32; 2] = [960, 600];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = std::env::args()
         .nth(1)
-        .map_or_else(|| PathBuf::from("target/engine-scene.png"), PathBuf::from);
+        .map_or_else(|| PathBuf::from("target/art-scene.png"), PathBuf::from);
 
     let block = |x, z, size: Vec3, color| {
         Instance::new(Shape::Box, Vec3::new(x, size.y / 2.0, z), size, 0.0, color)
@@ -51,22 +53,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             character: Character::Man,
             feet: seeker.0,
             yaw: seeker.1,
-            color: [0.9, 0.2, 0.18],
+            outfit: Outfit::Bare,
+            paint: Paint::suit([0.9, 0.2, 0.18]),
             pose: Pose::default(),
+            scale: 1.0,
         },
         Figure {
             character: Character::Woman,
             feet: Vec3::new(2.4, 0.0, 0.2),
             yaw: FRAC_PI_2,
-            color: [0.25, 0.45, 0.95],
+            outfit: Outfit::Bare,
+            paint: Paint::suit([0.25, 0.45, 0.95]),
             pose: moving(0.25, 4.0),
+            scale: 1.0,
         },
         Figure {
             character: Character::Man,
             feet: Vec3::new(-0.8, 0.0, 2.5),
             yaw: PI,
-            color: [0.95, 0.8, 0.2],
+            outfit: Outfit::Bare,
+            paint: Paint::suit([0.95, 0.8, 0.2]),
             pose: moving(0.6, 0.6),
+            scale: 1.0,
         },
     ];
     let wedges = [Wedge {
@@ -77,7 +85,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         color: [0.95, 0.05, 0.05, 0.8],
     }];
 
-    let mut off = Offscreen::new(SIZE)?;
+    let mut off = Offscreen::new(art::installed(), SIZE)?;
     let mut cam = OrbitCamera::new(Vec3::new(0.6, 0.4, 0.8));
     cam.yaw = PI + 0.35;
     cam.pitch = 0.42;
@@ -89,6 +97,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             models: &[],
             figures: &figures,
             wedges: &wedges,
+            veils: &[],
+            lights: &[],
             env: Environment::default(),
             seconds: 0.0,
         },
@@ -118,8 +128,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 character,
                 feet: Vec3::new(1.5 - i as f32, 0.0, z),
                 yaw: -FRAC_PI_2 + 0.5,
-                color,
+                outfit: Outfit::Bare,
+                paint: Paint::suit(color),
                 pose,
+                scale: 1.0,
             })
         })
         .collect();
@@ -134,6 +146,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             models: &[],
             figures: &lineup,
             wedges: &[],
+            veils: &[],
+            lights: &[],
             env: Environment::default(),
             seconds: 0.0,
         },
@@ -154,8 +168,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 character,
                 feet: Vec3::new(3.0 - 2.0 * i as f32, 0.0, 1.5 - 1.6 * row as f32),
                 yaw: -FRAC_PI_2 + 0.5,
-                color: [0.8, 0.8, 0.8],
+                outfit: Outfit::Bare,
+                paint: Paint::suit([0.8, 0.8, 0.8]),
                 pose,
+                scale: 1.0,
             })
         })
         .collect();
@@ -170,6 +186,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             models: &[],
             figures: &herd,
             wedges: &[],
+            veils: &[],
+            lights: &[],
             env: Environment::default(),
             seconds: 0.0,
         },

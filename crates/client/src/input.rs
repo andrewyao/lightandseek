@@ -168,7 +168,7 @@ impl Controls {
     pub fn turn(&mut self, dx_px: f64, dy_px: f64) {
         self.set_yaw(self.yaw - dx_px as f32 * TURN_PER_PX);
         self.look = (self.look - dy_px as f32 * TURN_PER_PX)
-            .clamp(engine::camera::LOOK_DOWN, engine::camera::LOOK_UP);
+            .clamp(lightrender::camera::LOOK_DOWN, lightrender::camera::LOOK_UP);
     }
 
     /// How far up (positive) or down the player looks, for the follow camera.
@@ -326,9 +326,9 @@ mod tests {
         c.turn(0.0, -50.0);
         assert!(c.look() > 0.1);
         c.turn(0.0, -1e6);
-        assert_eq!(c.look(), engine::camera::LOOK_UP);
+        assert_eq!(c.look(), lightrender::camera::LOOK_UP);
         c.turn(0.0, 1e6);
-        assert_eq!(c.look(), engine::camera::LOOK_DOWN);
+        assert_eq!(c.look(), lightrender::camera::LOOK_DOWN);
     }
 
     #[test]

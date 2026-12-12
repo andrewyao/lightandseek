@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads the four animals crates/engine/assets/beasts.bin is baked from,
+# Downloads the four animals crates/art/assets/beasts.bin is baked from,
 # checks them against pinned hashes, and runs the bake.
 #
 # They are from Quaternius's Ultimate Animated Animal Pack, released under
@@ -16,7 +16,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CACHE="$ROOT/target/quaternius-animals"
-OUT="$ROOT/crates/engine/assets/beasts.bin"
+OUT="$ROOT/crates/art/assets/beasts.bin"
 
 # name, poly.pizza file, sha256, metres tall once baked.
 ANIMALS=(
@@ -49,4 +49,4 @@ for animal in "${ANIMALS[@]}"; do
 done
 
 echo "==> Baking $OUT"
-(cd "$ROOT" && cargo run --release -p engine --example bake_figures -- --beasts "${specs[@]}" "$OUT")
+(cd "$ROOT" && cargo run --release -p art --example bake_figures -- --beasts "${specs[@]}" "$OUT")

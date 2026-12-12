@@ -390,7 +390,7 @@ fn RoomView(room: String) -> impl IntoView {
         sh.borrow_mut().canvas = Some(el.clone());
         let gpu_sh = sh.clone();
         spawn_local(async move {
-            let status = match engine::Gpu::from_canvas(el).await {
+            let status = match lightrender::Gpu::from_canvas(el, art::installed()).await {
                 Ok(gpu) => {
                     gpu_sh.borrow_mut().gpu = Some(gpu);
                     "ready".to_string()
