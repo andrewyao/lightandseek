@@ -9,7 +9,8 @@ use std::f32::consts::TAU;
 
 use art::Model;
 use game::{Prop, SceneKind};
-use glam::{Mat4, Quat, Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3};
+use lightrender::scene::along;
 use lightrender::{Instance, Material, Placed, Shape};
 
 /// Seeded jitter: the same prop dresses the same way every frame and on
@@ -47,26 +48,6 @@ impl Dice {
 
 fn shape(shape: Shape, at: Vec3, size: Vec3, yaw: f32, color: [f32; 3], m: Material) -> Instance {
     Instance::new(shape, at, size, yaw, color).with_material(m)
-}
-
-/// `shape` stood along the line from `a` to `b`, `thick` across.
-pub(crate) fn along(
-    shape: Shape,
-    a: Vec3,
-    b: Vec3,
-    thick: f32,
-    color: [f32; 3],
-    m: Material,
-) -> Instance {
-    let d = b - a;
-    Instance {
-        model: Mat4::from_scale_rotation_translation(
-            Vec3::new(thick, d.length().max(1e-4), thick),
-            Quat::from_rotation_arc(Vec3::Y, d.normalize_or(Vec3::Y)),
-            (a + b) / 2.0,
-        ),
-        ..Instance::new(shape, Vec3::ZERO, Vec3::ONE, 0.0, color).with_material(m)
-    }
 }
 
 fn scale(c: [f32; 3], k: f32) -> [f32; 3] {

@@ -804,7 +804,7 @@ pub fn dish(d: Dish) -> Vec<Instance> {
                 let lift = 0.02 * (i % 2) as f32;
                 let mid = Vec3::new(0.02, 0.05 + lift, z * 1.2);
                 let end = Vec3::new(0.15, 0.1 + lift, z * 1.5);
-                parts.push(crate::scenery::along(
+                parts.push(lightrender::scene::along(
                     Capsule,
                     stem,
                     mid,
@@ -812,7 +812,7 @@ pub fn dish(d: Dish) -> Vec<Instance> {
                     peel,
                     Material::Plain,
                 ));
-                parts.push(crate::scenery::along(
+                parts.push(lightrender::scene::along(
                     Capsule,
                     mid,
                     end,

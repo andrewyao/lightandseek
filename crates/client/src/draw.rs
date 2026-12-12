@@ -11,6 +11,7 @@ use game::{
 };
 use glam::{Mat3, Mat4, Quat, Vec3};
 use lightrender::figure::{self, Character, Figure, Joint, Outfit, Paint, Pose};
+use lightrender::scene::{aimed, along, placed, rod};
 use lightrender::{
     Environment, FollowCamera, Grade, Instance, Material, Placed, SceneDraw, Shape, View, Wedge,
     facing,
@@ -100,23 +101,9 @@ const PALETTE: [[f32; 3]; 8] = [
     [0.95, 0.95, 0.95],
 ];
 
-/// A thin box from `a` to `b`, `across` wide (level) and tall.
-fn rod(a: Vec3, b: Vec3, across: [f32; 2], color: [f32; 3]) -> Instance {
-    let d = b - a;
-    Instance {
-        model: Mat4::from_scale_rotation_translation(
-            Vec3::new(across[0], across[1], d.length().max(1e-4)),
-            Quat::from_rotation_arc(Vec3::Z, d.normalize_or(Vec3::Z)),
-            (a + b) / 2.0,
-        ),
-        ..Instance::new(Shape::Box, Vec3::ZERO, Vec3::ONE, 0.0, color)
-    }
-}
-
 /// An arrow `length` long with its tip at `tip`, pointing along `dir`: a
 /// pale shaft, a glowing head, and two crossed fletches at its tail.
 fn arrow(tip: Vec3, dir: Vec3, length: f32) -> Vec<Instance> {
-    use scenery::along;
     let k = length / ARROW_LENGTH;
     let back = |d: f32| tip - dir * d * k;
     let tail = back(ARROW_LENGTH);
@@ -150,12 +137,14 @@ fn arrow(tip: Vec3, dir: Vec3, length: f32) -> Vec<Instance> {
             back(ARROW_LENGTH - 0.12),
             [0.055 * k, 0.006 * k],
             FLETCH,
+            Material::Plain,
         ),
         rod(
             back(ARROW_LENGTH - 0.01),
             back(ARROW_LENGTH - 0.12),
             [0.006 * k, 0.055 * k],
             FLETCH,
+            Material::Plain,
         ),
     ]
 }
@@ -219,10 +208,10 @@ fn strung(place: Mat4, nock: Option<Vec3>, thick: f32) -> Vec<Instance> {
     let [a, b] = bow_tips().map(|t| place.transform_point3(t));
     match nock {
         Some(n) => {
-            out.push(rod(a, n, [thick; 2], BOW_STRING));
-            out.push(rod(n, b, [thick; 2], BOW_STRING));
+            out.push(rod(a, n, [thick; 2], BOW_STRING, Material::Plain));
+            out.push(rod(n, b, [thick; 2], BOW_STRING, Material::Plain));
         }
-        None => out.push(rod(a, b, [thick; 2], BOW_STRING)),
+        None => out.push(rod(a, b, [thick; 2], BOW_STRING, Material::Plain)),
     }
     out
 }
@@ -264,22 +253,6 @@ fn held_bow(figure: &Figure) -> Vec<Instance> {
         out.extend(arrow(nock + dir * ARROW_LENGTH, dir, ARROW_LENGTH));
     }
     out
-}
-
-/// `parts` moved into `place`.
-fn placed(place: Mat4, parts: Vec<Instance>) -> impl Iterator<Item = Instance> {
-    parts.into_iter().map(move |i| Instance {
-        model: place * i.model,
-        ..i
-    })
-}
-
-/// The frame at `at` whose +X points along `dir` and whose +Y is as near
-/// up as that allows.
-fn aimed(at: Vec3, dir: Vec3) -> Mat4 {
-    let dir = dir.normalize_or(Vec3::Z);
-    let side = dir.cross(Vec3::Y).normalize_or(Vec3::X);
-    Mat4::from_translation(at) * Mat4::from_mat3(Mat3::from_cols(dir, side.cross(dir), side))
 }
 
 /// A rack at `at`, turned `turn` about +Y: a stone slab ringed in the
@@ -419,7 +392,7 @@ fn gear(figure: &Figure, costume: Costume) -> Vec<Instance> {
                 CANVAS,
             )
             .with_material(Material::Fabric),
-            scenery::along(
+            along(
                 Shape::Cylinder,
                 chest - ahead * 0.13 + Vec3::Y * 0.09 + left * 0.13,
                 chest - ahead * 0.13 + Vec3::Y * 0.09 - left * 0.13,
@@ -433,7 +406,7 @@ fn gear(figure: &Figure, costume: Costume) -> Vec<Instance> {
             let mut out = vec![
                 Instance::new(Shape::Box, bag, Vec3::new(0.05, 0.17, 0.2), yaw, FIBRE)
                     .with_material(Material::Fabric),
-                scenery::along(
+                along(
                     Shape::Box,
                     chest + left * 0.1 + Vec3::Y * 0.08 + ahead * 0.06,
                     bag + Vec3::Y * 0.08,
@@ -552,7 +525,7 @@ fn crocodile(feet: Vec3, yaw: f32, pose: lightrender::figure::Pose) -> Vec<Insta
         let hip = Vec3::new(x * 0.17, 0.14, z);
         let reach = 0.08 * wave(k);
         let foot = Vec3::new(x * 0.27, 0.03, z + reach);
-        out.push(scenery::along(
+        out.push(along(
             Shape::Capsule,
             at(hip),
             at(foot),
@@ -570,7 +543,7 @@ fn crocodile(feet: Vec3, yaw: f32, pose: lightrender::figure::Pose) -> Vec<Insta
         let dir = Quat::from_rotation_y(heading) * -Vec3::Z;
         let end = joint + dir * length - Vec3::Y * 0.025;
         let thick = 0.2 - 0.035 * k as f32;
-        out.push(scenery::along(
+        out.push(along(
             Shape::Capsule,
             at(joint),
             at(end),
@@ -1092,8 +1065,14 @@ impl Scene {
                 Weapon::Pistol | Weapon::Rifle | Weapon::MachineGun => {
                     let streak = TRACER.min(flown.max(0.05));
                     self.instances.push(
-                        rod(tip - dir * streak, tip, [0.04; 2], models::accent(a.weapon))
-                            .with_material(Material::Glow),
+                        rod(
+                            tip - dir * streak,
+                            tip,
+                            [0.04; 2],
+                            models::accent(a.weapon),
+                            Material::Plain,
+                        )
+                        .with_material(Material::Glow),
                     );
                     streak
                 }
