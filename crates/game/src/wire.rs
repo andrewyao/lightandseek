@@ -271,11 +271,25 @@ mod tests {
             };
             crate::world::MAX_PROPS + 1
         ];
+        let segment = |a: Vec2, b: Vec2, radius: f32| {
+            let mut w = World::open(SceneKind::Park);
+            w.solids.push(crate::world::Solid::ground(
+                crate::geom::Footprint::Segment { a, b, radius },
+                1.0,
+            ));
+            w
+        };
+        let near_segment = segment(Vec2::new(0.0, 0.0), Vec2::new(3.0, 0.0), 0.5);
+        assert!(decode_server(&encode(&round_start(near_segment))).is_ok());
+        let far_segment = segment(Vec2::new(0.0, 0.0), Vec2::new(5e6, 0.0), 0.5);
+        let fat_segment = segment(Vec2::new(0.0, 0.0), Vec2::new(3.0, 0.0), 1e30);
         for (what, world) in [
             ("a huge prop", huge),
             ("a far prop", far),
             ("wide bounds", wide),
             ("too many props", many),
+            ("a far segment", far_segment),
+            ("a huge segment", fat_segment),
         ] {
             assert_eq!(
                 decode_server(&encode(&round_start(world))).err(),

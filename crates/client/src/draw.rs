@@ -929,8 +929,8 @@ impl Scene {
                             let d = 2.0 * (radius + rise);
                             (Shape::Cylinder, center, Vec2::new(d, d))
                         }
-                        game::Footprint::Aabb(a) => {
-                            let a = a.grow(rise);
+                        game::Footprint::Aabb(_) | game::Footprint::Segment { .. } => {
+                            let a = w.bounds().grow(rise);
                             (Shape::Box, a.center(), a.max - a.min)
                         }
                     };

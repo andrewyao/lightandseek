@@ -19,7 +19,7 @@ serve:
 # Build against ../lightrender instead of the pinned rev (not committed).
 link:
     mkdir -p .cargo
-    printf '[patch."https://github.com/andrewyao/lightrender"]\nlightrender = { path = "../lightrender/crates/lightrender" }\nlightrooms = { path = "../lightrender/crates/lightrooms" }\n' > .cargo/config.toml
+    printf '[patch."https://github.com/andrewyao/lightrender"]\nlightrender = { path = "../lightrender/crates/lightrender" }\nlightrooms = { path = "../lightrender/crates/lightrooms" }\nlightmath = { path = "../lightrender/crates/lightmath" }\n' > .cargo/config.toml
 
 # Back to the pinned rev.
 unlink:

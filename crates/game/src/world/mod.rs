@@ -366,6 +366,7 @@ impl World {
         let footprint = |f: &Footprint| match *f {
             Footprint::Aabb(a) => near2(a.min) && near2(a.max),
             Footprint::Circle { center, radius } => near2(center) && size(radius),
+            Footprint::Segment { a, b, radius } => near2(a) && near2(b) && size(radius),
         };
         near2(self.bounds.min)
             && near2(self.bounds.max)

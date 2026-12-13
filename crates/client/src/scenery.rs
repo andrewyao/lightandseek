@@ -959,14 +959,17 @@ pub fn river(kind: SceneKind, water: &[game::Footprint], out: &mut Vec<Instance>
     for w in water.iter().take(game::MAX_WATER) {
         let (center, half) = match *w {
             game::Footprint::Circle { center, radius } => (center, Vec2::new(radius, radius)),
-            game::Footprint::Aabb(a) => (
-                a.center(),
-                Vec2::new(a.max.x - a.min.x, a.max.y - a.min.y) / 2.0,
-            ),
+            game::Footprint::Aabb(_) | game::Footprint::Segment { .. } => {
+                let b = w.bounds();
+                (
+                    b.center(),
+                    Vec2::new(b.max.x - b.min.x, b.max.y - b.min.y) / 2.0,
+                )
+            }
         };
         let shape_of = match w {
             game::Footprint::Circle { .. } => Shape::Cylinder,
-            game::Footprint::Aabb(_) => Shape::Box,
+            game::Footprint::Aabb(_) | game::Footprint::Segment { .. } => Shape::Box,
         };
         out.push(shape(
             shape_of,

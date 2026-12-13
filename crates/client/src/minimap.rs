@@ -171,12 +171,15 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
         .iter()
         .filter(|s| s.shape.distance(cell) <= reach + CELL)
         .map(|s| match s.shape {
-            Footprint::Aabb(b) => Wall::Rect([
-                world_m(b.min),
-                world_m(Vec2::new(b.max.x, b.min.y)),
-                world_m(b.max),
-                world_m(Vec2::new(b.min.x, b.max.y)),
-            ]),
+            Footprint::Aabb(_) | Footprint::Segment { .. } => {
+                let b = s.shape.bounds();
+                Wall::Rect([
+                    world_m(b.min),
+                    world_m(Vec2::new(b.max.x, b.min.y)),
+                    world_m(b.max),
+                    world_m(Vec2::new(b.min.x, b.max.y)),
+                ])
+            }
             Footprint::Circle { center, radius } => {
                 let [x, y] = world_m(center);
                 Wall::Disc {

@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 lightrooms.workspace = true
+lightmath.workspace = true
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 
