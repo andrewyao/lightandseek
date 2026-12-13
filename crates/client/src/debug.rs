@@ -8,7 +8,7 @@
 //!   `shoot` fires one shot from a single-shot weapon (send it falsy, then
 //!   truthy, for another) and a stream from a machine gun.
 //! - `sounds()` the names of the last cues played, oldest first, recorded
-//!   even while muted or before a gesture starts the audio.
+//!   even while sound is off or before a gesture starts the audio.
 //! - `music()` the music's mood, or null.
 //! - `bloom(on)` turns bloom on or off, to compare frames and frame times.
 //! - `sitOut()` leaves the running round for the room's lobby, as the

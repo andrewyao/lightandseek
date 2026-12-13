@@ -66,7 +66,11 @@ fn on_key(sv: Sv, e: &KeyboardEvent, down: bool) {
     }
     if e.code() == "KeyM" {
         if down && !e.repeat() {
-            sv.with_value(|sh| sh.borrow_mut().audio.toggle_mute());
+            sv.with_value(|sh| {
+                let audio = &mut sh.borrow_mut().audio;
+                let on = !audio.music_on();
+                audio.set_music(on);
+            });
         }
         return;
     }
@@ -873,15 +877,36 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
             </button>
             <ToLobby sv ui label="Lobby"/>
         </div>
-        <button
-            class="mute"
-            data-testid="mute"
-            title="Sound (M)"
-            on:mousedown=|e: MouseEvent| e.prevent_default()
-            on:click=move |_| sv.with_value(|sh| sh.borrow_mut().audio.toggle_mute())
-        >
-            {move || if ui.muted.get() { "Sound off" } else { "Sound on" }}
-        </button>
+        <div class="speakers">
+            <button
+                data-testid="sound"
+                title="Sound effects"
+                on:mousedown=|e: MouseEvent| e.prevent_default()
+                on:click=move |_| {
+                    sv.with_value(|sh| {
+                        let audio = &mut sh.borrow_mut().audio;
+                        let on = !audio.sound_on();
+                        audio.set_sound(on);
+                    })
+                }
+            >
+                {move || if ui.sound.get() { "Sound on" } else { "Sound off" }}
+            </button>
+            <button
+                data-testid="music"
+                title="Music (M)"
+                on:mousedown=|e: MouseEvent| e.prevent_default()
+                on:click=move |_| {
+                    sv.with_value(|sh| {
+                        let audio = &mut sh.borrow_mut().audio;
+                        let on = !audio.music_on();
+                        audio.set_music(on);
+                    })
+                }
+            >
+                {move || if ui.music.get() { "Music on" } else { "Music off" }}
+            </button>
+        </div>
         <MinimapPanel ui/>
         {move || {
             hud()
@@ -1005,7 +1030,7 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 }
                             })}
                         <p class="hint mouse-only">
-                            "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · hold E to eat · F or click to shoot a bow · click to look with the mouse · Esc frees it · M for sound"
+                            "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · hold E to eat · F or click to shoot a bow · click to look with the mouse · Esc frees it · M for music"
                         </p>
                         <p class="hint touch-only">
                             "Left thumb to move · drag on the right to look · Jump to jump · hold Eat to eat · Shoot with a bow"

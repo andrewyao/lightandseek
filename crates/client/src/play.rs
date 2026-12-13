@@ -68,7 +68,8 @@ pub struct Ui {
     pub benched: RwSignal<bool>,
     /// The touch stick's centre and knob, in CSS pixels, while held.
     pub stick: RwSignal<Option<([f64; 2], [f64; 2])>>,
-    pub muted: RwSignal<bool>,
+    pub sound: RwSignal<bool>,
+    pub music: RwSignal<bool>,
     pub minimap: RwSignal<Option<Minimap>>,
 }
 
@@ -85,7 +86,8 @@ impl Ui {
             toasts: RwSignal::new(Vec::new()),
             benched: RwSignal::new(false),
             stick: RwSignal::new(None),
-            muted: RwSignal::new(false),
+            sound: RwSignal::new(true),
+            music: RwSignal::new(true),
             minimap: RwSignal::new(None),
         }
     }
@@ -441,7 +443,7 @@ pub fn sync(sh: &Shared) {
     let toasts = p.toasts.clone();
     let gpu = p.gpu_status.clone();
     let camera = p.camera;
-    let muted = p.audio.muted();
+    let (sound, music) = (p.audio.sound_on(), p.audio.music_on());
     let yaw = p.controls.intent().1;
     if p.session
         .replica()
@@ -490,7 +492,8 @@ pub fn sync(sh: &Shared) {
     set(ui.minimap, map);
     set(ui.toasts, toasts);
     set(ui.gpu, gpu);
-    set(ui.muted, muted);
+    set(ui.sound, sound);
+    set(ui.music, music);
     set(ui.benched, benched);
 }
 

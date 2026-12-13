@@ -10,6 +10,7 @@ publish = false
 game = { path = "../game" }
 art = { path = "../art" }
 lightrooms = { workspace = true, features = ["client"] }
+lightaudio = { workspace = true, features = ["web"] }
 lightrender.workspace = true
 glam = "0.34"
 serde = { version = "1", features = ["derive"] }

@@ -4,61 +4,10 @@
 
 use game::rules::Vitals;
 use game::{Body, Event, Phase, PlayerId, Role, Status, Vec2, ViewState};
+use lightaudio::tone;
+pub use lightaudio::{Tone, Wave};
 
 use crate::ui::Camera;
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Wave {
-    Sine,
-    Triangle,
-    Square,
-    Saw,
-    Noise,
-}
-
-/// One synthesized voice: a linear attack to `gain`, then an exponential
-/// fall to silence at `at_s + dur_s`, gliding from `from_hz` to `to_hz`.
-/// Noise ignores the pitch.
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub struct Tone {
-    pub wave: Wave,
-    pub from_hz: f32,
-    pub to_hz: f32,
-    pub at_s: f32,
-    pub attack_s: f32,
-    pub dur_s: f32,
-    pub gain: f32,
-    pub lowpass_hz: Option<f32>,
-}
-
-const fn tone(wave: Wave, from_hz: f32, to_hz: f32, at_s: f32, dur_s: f32, gain: f32) -> Tone {
-    Tone {
-        wave,
-        from_hz,
-        to_hz,
-        at_s,
-        attack_s: 0.005,
-        dur_s,
-        gain,
-        lowpass_hz: None,
-    }
-}
-
-impl Tone {
-    pub const fn lowpass(self, hz: f32) -> Tone {
-        Tone {
-            lowpass_hz: Some(hz),
-            ..self
-        }
-    }
-
-    pub const fn attack(self, s: f32) -> Tone {
-        Tone {
-            attack_s: s,
-            ..self
-        }
-    }
-}
 
 /// Something to hear. `near` is 1 at the listener and falls with distance.
 #[derive(Copy, Clone, Debug, PartialEq)]
