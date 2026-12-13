@@ -347,6 +347,7 @@ dependencies = [
  "js-sys",
  "leptos",
  "lightrender",
+ "lightrooms",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -1514,7 +1515,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 [[package]]
 name = "lightrender"
 version = "0.0.0"
-source = "git+https://github.com/andrewyao/lightrender?rev=734a5418457ca385ebe74bb6513db8d75a1e04b2#734a5418457ca385ebe74bb6513db8d75a1e04b2"
+source = "git+https://github.com/andrewyao/lightrender?rev=e2149cd8b34a8152cbffd77f4310070d9379f861#e2149cd8b34a8152cbffd77f4310070d9379f861"
 dependencies = [
  "bytemuck",
  "glam",
@@ -1527,16 +1528,19 @@ dependencies = [
 [[package]]
 name = "lightrooms"
 version = "0.0.0"
-source = "git+https://github.com/andrewyao/lightrender?rev=734a5418457ca385ebe74bb6513db8d75a1e04b2#734a5418457ca385ebe74bb6513db8d75a1e04b2"
+source = "git+https://github.com/andrewyao/lightrender?rev=e2149cd8b34a8152cbffd77f4310070d9379f861#e2149cd8b34a8152cbffd77f4310070d9379f861"
 dependencies = [
  "axum",
  "futures",
  "futures-util",
+ "js-sys",
  "serde",
  "serde_json",
  "tokio",
  "tower-http",
  "tracing",
+ "wasm-bindgen",
+ "web-sys",
  "worker",
 ]
 

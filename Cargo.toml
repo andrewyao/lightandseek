@@ -8,10 +8,10 @@ rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-# The shared renderer and room shells, at v0.3.0. `just link` builds against a sibling
+# The shared renderer and room shells, at v0.4.0. `just link` builds against a sibling
 # checkout instead, for working on both at once.
-lightrender = { git = "https://github.com/andrewyao/lightrender", rev = "734a5418457ca385ebe74bb6513db8d75a1e04b2" }
-lightrooms = { git = "https://github.com/andrewyao/lightrender", rev = "734a5418457ca385ebe74bb6513db8d75a1e04b2" }
+lightrender = { git = "https://github.com/andrewyao/lightrender", rev = "e2149cd8b34a8152cbffd77f4310070d9379f861" }
+lightrooms = { git = "https://github.com/andrewyao/lightrender", rev = "e2149cd8b34a8152cbffd77f4310070d9379f861" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
