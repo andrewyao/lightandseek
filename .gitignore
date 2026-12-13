@@ -8,3 +8,5 @@ node_modules/
 .wrangler/
 crates/cloudflare/build/
 crates/art/assets/elves.bin
+# `just link`'s local lightrender override.
+.cargo/config.toml

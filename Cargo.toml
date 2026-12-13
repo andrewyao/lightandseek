@@ -8,8 +8,9 @@ rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-# Until lightrender is pushed: then a git rev, with a local path override.
-lightrender = { path = "../lightrender/crates/lightrender" }
+# The shared renderer, at v0.2.0. `just link` builds against a sibling
+# checkout instead, for working on both at once.
+lightrender = { git = "https://github.com/andrewyao/lightrender", rev = "21d972c213178ba0d4e2f91288f8e0202e1e3151" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

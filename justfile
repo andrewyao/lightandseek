@@ -15,3 +15,12 @@ web:
 
 serve:
     cd crates/client && trunk build --release && cd ../.. && cargo run -p server
+
+# Build against ../lightrender instead of the pinned rev (not committed).
+link:
+    mkdir -p .cargo
+    printf '[patch."https://github.com/andrewyao/lightrender"]\nlightrender = { path = "../lightrender/crates/lightrender" }\n' > .cargo/config.toml
+
+# Back to the pinned rev.
+unlink:
+    rm -f .cargo/config.toml
