@@ -25,7 +25,6 @@ Keep game logic in `game`, not in the shells. Logic shared by server, bots, and 
 
 ```sh
 cargo run -p client --example scenes -- [out-dir]   # park, city, kitchen to PNGs, top-down and seeker camera
-cargo run -p art --example scene -- [out.png]       # hand-built sample of the figures
 ```
 
 In the browser, `window.__lightseek.state()` returns the JSON in `client::probe`, and `input(fwd, strafe, yaw)` / `release()` steer without a keyboard (`crates/client/src/debug.rs`). Use them for automated browser checks.

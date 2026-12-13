@@ -594,20 +594,8 @@ fn dropped(figure: &Figure, fallen: f32) -> Mat4 {
         * Mat4::from_translation(-hand)
 }
 
-/// `instances`, each carried by `by`.
-fn moved(instances: Vec<Instance>, by: Mat4) -> impl Iterator<Item = Instance> {
-    instances.into_iter().map(move |i| Instance {
-        model: by * i.model,
-        ..i
-    })
-}
-
-/// Every scene's sunlight: warm white.
-const SUN_COLOR: [f32; 3] = [1.0, 0.94, 0.84];
-/// Every scene's sky pales a quarter of the way to warm white at the
-/// horizon.
-const HAZE: [f32; 4] = [1.0, 0.98, 0.95, 0.25];
-
+/// Each scene's sky, ground, sun, fog, and grade. Sunlight and horizon
+/// haze are lightrender's defaults, the same in every scene.
 pub fn environment(kind: SceneKind) -> Environment {
     let sun = Vec3::new(0.45, 1.0, 0.3);
     match kind {
@@ -616,8 +604,6 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.31, 0.45, 0.22],
             sun,
             ground_material: Material::Grass,
-            sun_color: SUN_COLOR,
-            haze: HAZE,
             fog: [30.0, 95.0],
             // Fresh and green, the shade a touch cool.
             grade: Grade {
@@ -627,14 +613,13 @@ pub fn environment(kind: SceneKind) -> Environment {
                 shadows: [0.94, 0.98, 1.06],
                 ..Grade::NONE
             },
+            ..Environment::default()
         },
         SceneKind::City => Environment {
             sky: [0.72, 0.75, 0.8],
             ground: [0.3, 0.31, 0.34],
             sun: Vec3::new(-0.5, 1.0, 0.25),
             ground_material: Material::Asphalt,
-            sun_color: SUN_COLOR,
-            haze: HAZE,
             fog: [25.0, 85.0],
             // Cool and muted concrete, firm contrast.
             grade: Grade {
@@ -644,6 +629,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 shadows: [0.92, 0.95, 1.05],
                 ..Grade::NONE
             },
+            ..Environment::default()
         },
         SceneKind::Kitchen => Environment {
             // Ambient light mixes sky and ground, so a bright ceiling-cream
@@ -653,8 +639,6 @@ pub fn environment(kind: SceneKind) -> Environment {
             // Near overhead, so 40 u walls do not shade the whole floor.
             sun: Vec3::new(0.1, 1.0, 0.15),
             ground_material: Material::Concrete,
-            sun_color: SUN_COLOR,
-            haze: HAZE,
             fog: [60.0, 140.0],
             // Warm indoor light, soft contrast.
             grade: Grade {
@@ -664,6 +648,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 shadows: [1.0, 0.96, 0.9],
                 ..Grade::NONE
             },
+            ..Environment::default()
         },
         SceneKind::Carnival => Environment {
             // A warm, late afternoon.
@@ -671,8 +656,6 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.34, 0.47, 0.22],
             sun: Vec3::new(-0.6, 0.75, 0.4),
             ground_material: Material::Grass,
-            sun_color: SUN_COLOR,
-            haze: HAZE,
             fog: [35.0, 110.0],
             // Golden light, rich colour, violet shade.
             grade: Grade {
@@ -682,6 +665,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 shadows: [0.94, 0.9, 1.06],
                 ..Grade::NONE
             },
+            ..Environment::default()
         },
         SceneKind::Forest => Environment {
             // Cool mountain air, clear enough to see the peaks.
@@ -689,8 +673,6 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.22, 0.3, 0.16],
             sun: Vec3::new(0.55, 0.85, -0.3),
             ground_material: Material::Grass,
-            sun_color: SUN_COLOR,
-            haze: HAZE,
             fog: [30.0, 150.0],
             // Crisp alpine air, blue in the shade.
             grade: Grade {
@@ -700,6 +682,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 shadows: [0.9, 0.97, 1.06],
                 ..Grade::NONE
             },
+            ..Environment::default()
         },
         SceneKind::River => Environment {
             // Humid jungle haze under a high sun.
@@ -707,8 +690,6 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.26, 0.36, 0.16],
             sun: Vec3::new(0.3, 1.0, 0.45),
             ground_material: Material::Grass,
-            sun_color: SUN_COLOR,
-            haze: HAZE,
             fog: [28.0, 105.0],
             // Humid: soft contrast, green-tinged shade.
             grade: Grade {
@@ -718,6 +699,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 shadows: [0.95, 1.02, 0.97],
                 ..Grade::NONE
             },
+            ..Environment::default()
         },
         SceneKind::Arena => Environment {
             // Floodlit dusk over dark slate.
@@ -725,8 +707,6 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.36, 0.36, 0.38],
             sun: Vec3::new(-0.35, 0.9, -0.5),
             ground_material: Material::Concrete,
-            sun_color: SUN_COLOR,
-            haze: HAZE,
             fog: [40.0, 120.0],
             // Hard floodlit dusk, cold shade.
             grade: Grade {
@@ -736,6 +716,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 shadows: [0.88, 0.9, 1.08],
                 ..Grade::NONE
             },
+            ..Environment::default()
         },
         SceneKind::Royale => Environment {
             // A bright island morning with a sea breeze clearing the haze.
@@ -743,8 +724,6 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.36, 0.5, 0.24],
             sun: Vec3::new(0.5, 0.9, 0.2),
             ground_material: Material::Grass,
-            sun_color: SUN_COLOR,
-            haze: HAZE,
             fog: [38.0, 120.0],
             // Clear morning, bright and vivid.
             grade: Grade {
@@ -754,6 +733,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 shadows: [0.95, 0.99, 1.05],
                 ..Grade::NONE
             },
+            ..Environment::default()
         },
         SceneKind::Warfront => Environment {
             // Overcast, smoky, over churned ground.
@@ -761,8 +741,6 @@ pub fn environment(kind: SceneKind) -> Environment {
             ground: [0.36, 0.38, 0.24],
             sun: Vec3::new(-0.4, 0.8, 0.35),
             ground_material: Material::Grass,
-            sun_color: SUN_COLOR,
-            haze: HAZE,
             fog: [40.0, 125.0],
             // Washed out, olive and grim, but not so grey that the danger
             // line loses its red.
@@ -773,14 +751,13 @@ pub fn environment(kind: SceneKind) -> Environment {
                 shadows: [0.95, 0.94, 0.88],
                 ..Grade::NONE
             },
+            ..Environment::default()
         },
         SceneKind::Cornucopia => Environment {
             sky: [0.56, 0.74, 0.94],
             ground: [0.3, 0.44, 0.2],
             sun: Vec3::new(0.25, 1.0, -0.35),
             ground_material: Material::Grass,
-            sun_color: SUN_COLOR,
-            haze: HAZE,
             fog: [42.0, 130.0],
             // Summer gold over the meadow.
             grade: Grade {
@@ -790,6 +767,7 @@ pub fn environment(kind: SceneKind) -> Environment {
                 shadows: [0.94, 0.97, 1.05],
                 ..Grade::NONE
             },
+            ..Environment::default()
         },
     }
 }
@@ -1149,7 +1127,7 @@ pub fn scene(
             };
             let at = feet - Vec3::Y * sunk;
             let roll = belly_up(at, a.body.yaw, pose.fallen);
-            instances.extend(moved(crocodile(at, a.body.yaw, pose), roll));
+            instances.extend(placed(roll, crocodile(at, a.body.yaw, pose)));
         } else if hidden != Some(a.id) {
             let figure = Figure {
                 character: character(a.id, a.costume),
@@ -1175,9 +1153,9 @@ pub fn scene(
             let fall = Mat4::from(figure::toppled(&figure));
             if let Some(weapon) = a.armed {
                 let drop = dropped(&upright, pose.fallen);
-                instances.extend(moved(held(&upright, weapon), drop));
+                instances.extend(placed(drop, held(&upright, weapon)));
             }
-            instances.extend(moved(gear(&upright, a.costume), fall));
+            instances.extend(placed(fall, gear(&upright, a.costume)));
             figures.push(figure);
         }
         if a.role == Role::Seeker && a.status == Status::Active {
