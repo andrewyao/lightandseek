@@ -8,12 +8,12 @@ rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-# The shared renderer, room shells, geometry, and audio, at v0.6.0. `just link` builds against a sibling
+# The shared renderer, room shells, geometry, and audio, at v0.7.0. `just link` builds against a sibling
 # checkout instead, for working on both at once.
-lightrender = { git = "https://github.com/andrewyao/lightrender", rev = "e951b1c7caf39b42add8cbef53eebbc606b36fc9" }
-lightrooms = { git = "https://github.com/andrewyao/lightrender", rev = "e951b1c7caf39b42add8cbef53eebbc606b36fc9" }
-lightmath = { git = "https://github.com/andrewyao/lightrender", rev = "e951b1c7caf39b42add8cbef53eebbc606b36fc9" }
-lightaudio = { git = "https://github.com/andrewyao/lightrender", rev = "e951b1c7caf39b42add8cbef53eebbc606b36fc9" }
+lightrender = { git = "https://github.com/andrewyao/lightrender", rev = "840e60eb67fe43d7790e0b2c1ba5062560b66a53" }
+lightrooms = { git = "https://github.com/andrewyao/lightrender", rev = "840e60eb67fe43d7790e0b2c1ba5062560b66a53" }
+lightmath = { git = "https://github.com/andrewyao/lightrender", rev = "840e60eb67fe43d7790e0b2c1ba5062560b66a53" }
+lightaudio = { git = "https://github.com/andrewyao/lightrender", rev = "840e60eb67fe43d7790e0b2c1ba5062560b66a53" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

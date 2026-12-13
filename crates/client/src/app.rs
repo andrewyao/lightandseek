@@ -394,12 +394,17 @@ fn RoomView(room: String) -> impl IntoView {
         sh.borrow_mut().canvas = Some(el.clone());
         let gpu_sh = sh.clone();
         spawn_local(async move {
-            let status = match lightrender::Gpu::from_canvas(el, art::installed()).await {
-                Ok(gpu) => {
-                    gpu_sh.borrow_mut().gpu = Some(gpu);
-                    "ready".to_string()
-                }
-                Err(e) => format!("unavailable: {e}"),
+            gpu_sh.borrow_mut().gpu_status = "loading models".into();
+            play::sync(&gpu_sh);
+            let status = match art::ready().await {
+                Err(e) => format!("models unavailable: {e}"),
+                Ok(installed) => match lightrender::Gpu::from_canvas(el, installed).await {
+                    Ok(gpu) => {
+                        gpu_sh.borrow_mut().gpu = Some(gpu);
+                        "ready".to_string()
+                    }
+                    Err(e) => format!("unavailable: {e}"),
+                },
             };
             gpu_sh.borrow_mut().gpu_status = status;
             play::sync(&gpu_sh);

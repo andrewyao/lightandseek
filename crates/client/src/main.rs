@@ -14,6 +14,7 @@ mod play;
 #[cfg(target_arch = "wasm32")]
 fn main() {
     console_error_panic_hook::set_once();
+    art::fetch();
     leptos::mount::mount_to_body(app::App);
 }
 

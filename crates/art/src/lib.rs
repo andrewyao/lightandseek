@@ -1,29 +1,73 @@
 //! lightandseek's art, which it installs into lightrender before it draws:
-//! the people, the animals, and the scenery models. Every build embeds them.
+//! the people, the animals, and the scenery models. Native builds embed
+//! them. The web client fetches them apart from the wasm, so its first page
+//! shows before they arrive, and `install`s them before it makes a `Gpu`.
 //!
 //! `assets/props.bin` is baked by `examples/bake_props.rs` from
 //! Quaternius's Stylized Nature MegaKit (CC0; see `assets/README.md`).
 
 use glam::Vec3;
 use lightrender::assets::{self, Assets, Installed};
+use lightrender::figure::BadAsset;
 use lightrender::{ModelId, ModelInfo};
 
-/// The figures (the elves if they were baked here, else the public-domain
-/// people), the animals, and the props.
-const FIGURES: &[u8] = include_bytes!(env!("LIGHTSEEK_FIGURES"));
-const BEASTS: &[u8] = include_bytes!("../assets/beasts.bin");
-const PROPS: &[u8] = include_bytes!("../assets/props.bin");
+/// One of each asset: the figures (the elves if they were baked here, else
+/// the public-domain people), the animals, and the props.
+#[derive(Clone, Copy, Debug)]
+pub struct Files<T> {
+    pub figures: T,
+    pub beasts: T,
+    pub props: T,
+}
 
-/// The embedded assets, installed on the first call. Everything that
-/// draws, or asks after a model or a figure, calls this first.
-pub fn installed() -> Installed {
+/// Where the web client fetches each asset, relative to the page.
+pub const URLS: Files<&str> = Files {
+    figures: env!("LIGHTSEEK_URL_FIGURES"),
+    beasts: env!("LIGHTSEEK_URL_BEASTS"),
+    props: env!("LIGHTSEEK_URL_PROPS"),
+};
+
+/// The web client's downloads, in `ready`'s order.
+#[cfg(target_arch = "wasm32")]
+const ORDER: [&str; 3] = [URLS.figures, URLS.beasts, URLS.props];
+
+/// Starts the web client's downloads, as the page opens.
+#[cfg(target_arch = "wasm32")]
+pub fn fetch() {
+    lightrender::web::start(&ORDER);
+}
+
+/// The fetched assets, installed: what a web `Gpu` waits on.
+#[cfg(target_arch = "wasm32")]
+pub async fn ready() -> Result<Installed, lightrender::web::LoadError> {
+    lightrender::web::ready(ORDER, |[figures, beasts, props]| {
+        install(Files { figures, beasts, props })
+    })
+    .await
+}
+
+/// Parses the assets into lightrender, once.
+pub fn install(files: Files<&[u8]>) -> Result<Installed, BadAsset> {
     assets::install(Assets {
-        figures: FIGURES,
-        beasts: BEASTS,
-        models: &[PROPS],
+        figures: files.figures,
+        beasts: files.beasts,
+        models: &[files.props],
         info: &Model::ALL.map(|m| ModelInfo::plain(m.name())),
     })
-    .expect("the embedded assets parse: `the_embedded_props_parse` checks them")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub const EMBEDDED: Files<&[u8]> = Files {
+    figures: include_bytes!(env!("LIGHTSEEK_FIGURES")),
+    beasts: include_bytes!("../assets/beasts.bin"),
+    props: include_bytes!("../assets/props.bin"),
+};
+
+/// The embedded assets, installed on the first call. Native code calls
+/// this before it draws or asks after a model or a figure.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn installed() -> Installed {
+    install(EMBEDDED).expect("the embedded assets parse: `the_embedded_props_parse` checks them")
 }
 
 /// A scenery model, in `assets/props.bin` order.
