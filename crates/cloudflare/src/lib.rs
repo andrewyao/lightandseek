@@ -4,26 +4,50 @@
 //! Object per room. `/seek/rooms` is the room list, from the one `Directory`
 //! object every room reports to.
 
-mod directory;
-mod room;
-
-use worker::{Context, Env, Request, Response, Result, event};
+use lightrooms::worker::{DirectoryObject, RoomObject};
+use worker::{
+    Context, DurableObject, Env, Request, Response, Result, State, durable_object, event,
+};
 
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    let path = req.path();
-    if path == "/seek/rooms" {
-        return directory::list(&env).await;
+    lightrooms::worker::route(req, &env, "/seek").await
+}
+
+#[durable_object(fetch)]
+pub struct Room(RoomObject<game::Room>);
+
+impl std::fmt::Debug for Room {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
     }
-    let Some(name) = path.strip_prefix("/seek/ws/") else {
-        return Response::error("not found", 404);
-    };
-    if !room::valid(name) {
-        return Response::error("room must match ^[a-z0-9-]{1,64}$", 400);
+}
+
+impl DurableObject for Room {
+    fn new(state: State, env: Env) -> Self {
+        Room(RoomObject::new(state, env))
     }
-    if req.headers().get("Upgrade")?.as_deref() != Some("websocket") {
-        return Response::error("expected a WebSocket upgrade", 426);
+
+    async fn fetch(&self, req: Request) -> Result<Response> {
+        self.0.fetch(req).await
     }
-    let stub = env.durable_object("ROOMS")?.get_by_name(name)?;
-    stub.fetch_with_request(req).await
+}
+
+#[durable_object(fetch)]
+pub struct Directory(DirectoryObject);
+
+impl std::fmt::Debug for Directory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl DurableObject for Directory {
+    fn new(state: State, env: Env) -> Self {
+        Directory(DirectoryObject::new(state, env))
+    }
+
+    async fn fetch(&self, req: Request) -> Result<Response> {
+        self.0.fetch(req).await
+    }
 }

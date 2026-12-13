@@ -37,22 +37,18 @@ use crate::world::nav::NavGrid;
 /// Queued inputs beyond this drop the oldest, so a burst cannot build lag.
 const MAX_QUEUED: usize = 4;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum To {
-    One(ConnId),
-    /// Every connection that currently has a player.
-    All,
-}
+pub use lightrooms::To;
 
 /// What the shell must do after one call: send each frame, then close each
 /// listed connection (a resume took its player over).
-#[derive(Debug, Default)]
-pub struct Step {
-    pub send: Vec<(To, Frame)>,
-    pub close: Vec<ConnId>,
+pub type Step = lightrooms::Step<Frame>;
+
+/// `Step`'s frame builders. A trait, since `Step` is lightrooms'.
+trait Emit {
+    fn push(&mut self, to: To, msg: &ServerMsg);
 }
 
-impl Step {
+impl Emit for Step {
     fn push(&mut self, to: To, msg: &ServerMsg) {
         self.send.push((to, wire::frame(msg)));
     }
@@ -1699,3 +1695,41 @@ fn clean_name(raw: &str, id: PlayerId) -> String {
 
 #[cfg(test)]
 mod tests;
+
+impl lightrooms::Game for Room {
+    type Frame = Frame;
+    type Error = WireError;
+    const MAX_CLIENT_FRAME: usize = crate::wire::MAX_CLIENT_FRAME;
+
+    fn new(seed: u64) -> Room {
+        Room::new(seed)
+    }
+
+    fn join(&mut self, conn: ConnId, hello: &[u8]) -> Result<Step, WireError> {
+        Room::join(self, conn, hello)
+    }
+
+    fn frame(&mut self, conn: ConnId, bytes: &[u8]) -> Result<Step, WireError> {
+        Room::frame(self, conn, bytes)
+    }
+
+    fn leave(&mut self, conn: ConnId) -> Step {
+        Room::leave(self, conn)
+    }
+
+    fn tick(&mut self) -> Step {
+        Room::tick(self)
+    }
+
+    fn summary(&self) -> lightrooms::rooms::Summary {
+        Room::summary(self)
+    }
+
+    fn is_empty(&self) -> bool {
+        Room::is_empty(self)
+    }
+
+    fn full() -> Frame {
+        crate::rooms::full()
+    }
+}

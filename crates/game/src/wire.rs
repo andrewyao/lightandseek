@@ -19,6 +19,10 @@ use crate::rules::{Vitals, Zone};
 use crate::weapon::Arms;
 use crate::world::World;
 
+/// The largest frame a client may send; the server closes a socket that
+/// sends more. A hello with the longest name is far below it.
+pub const MAX_CLIENT_FRAME: usize = 64 * 1024;
+
 pub(crate) const VERSION: u8 = 17;
 
 /// One WebSocket binary message. Opaque to shells.
@@ -27,6 +31,12 @@ pub struct Frame(pub(crate) Vec<u8>);
 
 impl Frame {
     pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8]> for Frame {
+    fn as_ref(&self) -> &[u8] {
         &self.0
     }
 }

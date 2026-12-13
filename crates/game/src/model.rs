@@ -9,10 +9,7 @@ use crate::weapon::Weapon;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PlayerId(pub u32);
 
-/// One socket, minted by the shell. A reconnect is a new `ConnId` that
-/// resumes the same `PlayerId`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ConnId(pub u64);
+pub use lightrooms::ConnId;
 
 /// One fixed 50 ms step. Every deadline is a `Tick`.
 #[derive(

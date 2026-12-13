@@ -4,6 +4,8 @@ The Cloudflare port of `crates/server`: a Worker routed at
 `andrewyao.app/seek/ws/*` and `andrewyao.app/seek/rooms`, with one Durable
 Object per room and one `Directory` object holding the room list. The client
 is served as static files by the andrewyao.app site.
+The shell itself is `lightrooms::worker`, from the lightrender repo; this
+crate exports its two objects and the URL prefix.
 
 A room lives in the object's memory from its first join until its last
 player leaves, or until it has had no socket for 15 seconds, the same rules

@@ -358,9 +358,8 @@ dependencies = [
 name = "cloudflare"
 version = "0.0.0"
 dependencies = [
- "futures",
  "game",
- "serde_json",
+ "lightrooms",
  "wasm-bindgen",
  "worker",
 ]
@@ -823,6 +822,7 @@ dependencies = [
 name = "game"
 version = "0.0.0"
 dependencies = [
+ "lightrooms",
  "postcard",
  "serde",
 ]
@@ -1514,7 +1514,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 [[package]]
 name = "lightrender"
 version = "0.0.0"
-source = "git+https://github.com/andrewyao/lightrender?rev=21d972c213178ba0d4e2f91288f8e0202e1e3151#21d972c213178ba0d4e2f91288f8e0202e1e3151"
+source = "git+https://github.com/andrewyao/lightrender?rev=734a5418457ca385ebe74bb6513db8d75a1e04b2#734a5418457ca385ebe74bb6513db8d75a1e04b2"
 dependencies = [
  "bytemuck",
  "glam",
@@ -1522,6 +1522,22 @@ dependencies = [
  "pollster",
  "web-sys",
  "wgpu",
+]
+
+[[package]]
+name = "lightrooms"
+version = "0.0.0"
+source = "git+https://github.com/andrewyao/lightrender?rev=734a5418457ca385ebe74bb6513db8d75a1e04b2#734a5418457ca385ebe74bb6513db8d75a1e04b2"
+dependencies = [
+ "axum",
+ "futures",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower-http",
+ "tracing",
+ "worker",
 ]
 
 [[package]]
@@ -2416,10 +2432,10 @@ dependencies = [
  "axum",
  "futures-util",
  "game",
+ "lightrooms",
  "serde_json",
  "tokio",
  "tokio-tungstenite 0.30.0",
- "tower-http",
  "tracing",
  "tracing-subscriber",
 ]

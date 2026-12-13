@@ -16,7 +16,7 @@ Run `just check` before committing. `trunk` must be installed for the `web` gate
 
 - `game`: the rules, worlds, bots, and the whole sync protocol, with no I/O. No tokio, no wasm-bindgen, no clock, no OS randomness. `rng` (seeded PCG32) is the only randomness, and time comes in as arguments, so a whole round runs headless in a test. `authority::Room` is the server half, `replica::Replica` the client half, and `wire` is the byte format. Shells treat `Frame` as opaque.
 - `art`: the figures, animals, and scenery models, and their bakers. It embeds them and installs them into lightrender (`art::installed()`), the renderer shared with lightandexplore and lightlifesim, pinned in the root `Cargo.toml`. lightrender knows nothing about the game; callers describe a frame as lit shapes and wedges seen through a `View`, and it renders headless PNGs natively.
-- `server`: a thin tokio + axum shell around `game::Room`. `GET /ws/{room}` upgrades; everything else serves `crates/client/dist`.
+- `server` and `cloudflare`: thin wrappers that run `game::Room` in lightrooms' shells (tokio + axum, and Cloudflare Durable Objects), from the lightrender repo; `game::Room` implements `lightrooms::Game`. `GET /ws/{room}` upgrades; everything else serves `crates/client/dist`. The server's integration tests in `crates/server/tests` stay here.
 - `client`: `lib.rs` holds the pure parts, built for the host too so `cargo test` covers them; `main.rs` is the wasm shell.
 
 Keep game logic in `game`, not in the shells. Logic shared by server, bots, and prediction (such as `physics`) has one implementation.
