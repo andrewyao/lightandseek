@@ -8,8 +8,8 @@
 # Client and Worker share the wire format, so ship both from one revision:
 # push the site right after this deploys the Worker.
 #
-# Needs trunk, the wasm32-unknown-unknown target, Node, and worker-build:
-#   cargo install worker-build --version 0.9.0 --locked --root .tools
+# Needs trunk, the wasm32-unknown-unknown target, and Node. Installs the
+# pinned worker-build into .tools/ itself (a no-op once it's there).
 
 set -euo pipefail
 
@@ -25,12 +25,18 @@ if [[ ! -f "$SITE_DIR/wrangler.toml" ]]; then
 fi
 command -v trunk >/dev/null 2>&1 || { echo "error: trunk not found" >&2; exit 1; }
 # Without it the build quietly falls back to the placeholder figures.
-if [[ ! -f "$ROOT/crates/engine/assets/elves.bin" ]]; then
-  echo "error: no crates/engine/assets/elves.bin; run scripts/fetch-elves.sh to download and bake it" >&2
+if [[ ! -f "$ROOT/crates/art/assets/elves.bin" ]]; then
+  echo "error: no crates/art/assets/elves.bin; run scripts/fetch-elves.sh to download and bake it" >&2
   exit 1
 fi
-command -v worker-build >/dev/null 2>&1 \
-  || { echo "error: worker-build not found; see the top of $0" >&2; exit 1; }
+# Checks the binary itself: cargo install skips a crate its records say is
+# installed even when the binary is gone.
+WORKER_BUILD_VERSION=0.9.0
+if [[ "$(worker-build --version 2>/dev/null)" != "$WORKER_BUILD_VERSION" ]]; then
+  echo "==> Installing worker-build $WORKER_BUILD_VERSION into .tools/"
+  cargo install worker-build --version "$WORKER_BUILD_VERSION" --locked --force \
+    --root "$ROOT/.tools" --quiet
+fi
 
 # Built aside and swapped in, so a failed build leaves the old client in place.
 DIST="$(mktemp -d)"
