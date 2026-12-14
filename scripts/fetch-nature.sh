@@ -13,7 +13,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CACHE="$ROOT/target/quaternius-nature"
+CACHE="${LIGHTGLTS:-$HOME/lightglts}/quaternius-nature"
 OUT="$ROOT/crates/art/assets/props.bin"
 
 # file, poly.pizza id, sha256.

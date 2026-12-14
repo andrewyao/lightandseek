@@ -15,7 +15,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CACHE="$ROOT/target/quaternius-animals"
+CACHE="${LIGHTGLTS:-$HOME/lightglts}/quaternius-animals"
 OUT="$ROOT/crates/art/assets/beasts.bin"
 
 # name, poly.pizza file, sha256, metres tall once baked.

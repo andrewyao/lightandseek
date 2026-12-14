@@ -5,7 +5,7 @@
 # The packs are "name your own price" on itch.io; this takes the free
 # "No thanks, just take me to the downloads" path, the same requests the
 # page's own buttons make. The Quaternius Asset License forbids
-# redistributing the assets, so the zips stay in target/quaternius (cached
+# redistributing the assets, so the zips stay in ~/lightglts/quaternius (cached
 # across runs) and elves.bin stays gitignored.
 #
 # Needs curl, unzip, and shasum.
@@ -13,7 +13,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CACHE="$ROOT/target/quaternius"
+CACHE="${LIGHTGLTS:-$HOME/lightglts}/quaternius"
 OUT="$ROOT/crates/art/assets/elves.bin"
 UA="Mozilla/5.0 (lightandseek asset fetch)"
 
