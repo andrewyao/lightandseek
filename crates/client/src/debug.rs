@@ -2,9 +2,9 @@
 //!
 //! - `state()` plain JSON, shaped by `client::probe`, computed at call time
 //!   so a background tab answers with the room's latest frame.
-//! - `input(fwd, strafe, yaw, jump, eat, shoot)` steers in place of the
+//! - `input(fwd, strafe, yaw, jump, shoot)` steers in place of the
 //!   keyboard and mouse until `release()`. Values are as `game::Input`
-//!   reads them; a truthy `jump`, `eat`, or `shoot` holds it down. Holding
+//!   reads them; a truthy `jump` or `shoot` holds it down. Holding
 //!   `shoot` fires one shot from a single-shot weapon (send it falsy, then
 //!   truthy, for another) and a stream from a machine gun.
 //! - `sounds()` the names of the last cues played, oldest first, recorded
@@ -48,14 +48,13 @@ pub fn install(sh: &Shared) {
     c.forget();
 
     let s = sh.clone();
-    let c = Closure::<dyn Fn(f64, f64, f64, JsValue, JsValue, JsValue)>::new(
-        move |fwd: f64, strafe: f64, yaw: f64, jump: JsValue, eat: JsValue, shoot: JsValue| {
+    let c = Closure::<dyn Fn(f64, f64, f64, JsValue, JsValue)>::new(
+        move |fwd: f64, strafe: f64, yaw: f64, jump: JsValue, shoot: JsValue| {
             let mv = Vec2::new(fwd as f32, strafe as f32);
             s.borrow_mut().controls.script(Some(Script {
                 mv,
                 yaw: yaw as f32,
                 jump: jump.is_truthy(),
-                eat: eat.is_truthy(),
                 shoot: shoot.is_truthy(),
             }));
         },

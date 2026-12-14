@@ -856,10 +856,7 @@ impl Brain {
                 .get(i)
                 .is_some_and(|f| ground(f.at).distance(me.body.pos) < FOOD_REACH / 2.0)
         {
-            return Input {
-                eat: true,
-                ..still(me.body.yaw)
-            };
+            return still(me.body.yaw);
         }
         let walk = self.follow(me.body.pos, me.body.yaw);
         match self.mind {
@@ -988,7 +985,6 @@ fn still(yaw: f32) -> Input {
         mv: Vec2::ZERO,
         yaw,
         jump: false,
-        eat: false,
         shoot: false,
     }
 }
@@ -999,7 +995,6 @@ fn toward(from: Vec2, to: Vec2) -> Input {
         mv: Vec2::new(1.0, 0.0),
         yaw: yaw_toward(to - from),
         jump: false,
-        eat: false,
         shoot: false,
     }
 }
@@ -2468,7 +2463,7 @@ mod tests {
                 intel: NO_INTEL,
             };
             let input = brain.think(&senses, &mut rng);
-            if input.eat {
+            if input.mv == Vec2::ZERO {
                 ate = true;
                 break;
             }

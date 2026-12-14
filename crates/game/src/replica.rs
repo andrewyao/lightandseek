@@ -350,17 +350,10 @@ impl Replica {
     }
 
     /// One client tick of intent: `mv.x` forward, `mv.y` strafe-right, both
-    /// clamped to unit length, and whether Jump was pressed and Eat and
-    /// Shoot are held. Moves the prediction and returns the frame to send,
+    /// clamped to unit length, and whether Jump was pressed and Shoot is
+    /// held. Moves the prediction and returns the frame to send,
     /// or `None` when you have no avatar. Shots are not predicted.
-    pub fn input(
-        &mut self,
-        mv: Vec2,
-        yaw: f32,
-        jump: bool,
-        eat: bool,
-        shoot: bool,
-    ) -> Option<Frame> {
+    pub fn input(&mut self, mv: Vec2, yaw: f32, jump: bool, shoot: bool) -> Option<Frame> {
         let me = self.predicted?;
         let world = &self.round.as_ref()?.world;
         let input = Input {
@@ -368,7 +361,6 @@ impl Replica {
             mv,
             yaw,
             jump,
-            eat,
             shoot,
         }
         .clamped();

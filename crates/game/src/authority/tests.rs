@@ -383,7 +383,6 @@ fn a_seeker_who_resumes_within_grace_keeps_the_round_going() {
             mv: Vec2::new(1.0, 0.0),
             yaw: 0.0,
             jump: false,
-            eat: false,
             shoot: false,
         }),
     );
@@ -484,7 +483,6 @@ fn walk(per_tick: u32) -> Vec<Vec2> {
                 mv: Vec2::new(1.0, 0.0),
                 yaw,
                 jump: false,
-                eat: false,
                 shoot: false,
             };
             net.send(1, &ClientMsg::Input(input));
@@ -557,7 +555,6 @@ fn oversized_moves_are_clamped_to_unit_speed() {
         mv: Vec2::new(30.0, 40.0),
         yaw: 1.0,
         jump: false,
-        eat: false,
         shoot: false,
     };
     net.send(1, &ClientMsg::Input(input));
@@ -887,33 +884,19 @@ fn water_runs_out_after_its_full_span() {
     assert_eq!(status(&net, hider), Status::Died(Cause::Thirst));
 }
 
-/// Sends one input that holds Eat or lets it go. The room repeats it.
-fn hold_eat(net: &mut Net, conn: u64, tick: u32, eat: bool) {
-    let input = Input {
-        tick: Tick(tick),
-        eat,
-        ..Input::default()
-    };
-    net.send(conn, &ClientMsg::Input(input));
-}
-
 #[test]
-fn holding_eat_on_food_eats_it_in_its_time_and_an_empty_stomach_only_slows() {
-    let (mut net, hider, conn) = survival_conn(3);
+fn standing_on_food_eats_it_in_its_time_and_an_empty_stomach_only_slows() {
+    let (mut net, hider) = survival(3);
     let spot = round(&mut net).world.food[0];
-    put(&mut net, hider, Vec2::new(spot.at.x, spot.at.z));
     hider_mut(&mut net, hider).vitals.food = 0.2;
-    net.ticks(10);
-    assert_eq!(round(&mut net).food & 1, 1, "standing on it eats nothing");
-
-    hold_eat(&mut net, conn, 1, true);
+    put(&mut net, hider, Vec2::new(spot.at.x, spot.at.z));
     net.ticks(spot.dish.eat_ticks() - 1);
     assert_eq!(round(&mut net).food & 1, 1, "not yet");
     assert!(hider_mut(&mut net, hider).vitals.chew > 0.5);
     net.tick();
-    assert_eq!(round(&mut net).food & 1, 0, "eaten");
+    assert_eq!(round(&mut net).food & 1, 0, "eaten with no key held");
     let v = hider_mut(&mut net, hider).vitals;
-    let drained = (10 + spot.dish.eat_ticks()) as f32 / secs(FOOD_SECS) as f32;
+    let drained = spot.dish.eat_ticks() as f32 / secs(FOOD_SECS) as f32;
     let want = 0.2 + spot.dish.fill() - drained;
     assert!((v.food - want).abs() < 0.01, "food {} not {want}", v.food);
     assert_eq!(v.chew, 0.0);
@@ -927,19 +910,31 @@ fn holding_eat_on_food_eats_it_in_its_time_and_an_empty_stomach_only_slows() {
 }
 
 #[test]
-fn letting_go_of_eat_starts_the_food_over() {
-    let (mut net, hider, conn) = survival_conn(4);
+fn stepping_off_food_starts_it_over() {
+    let (mut net, hider) = survival(4);
     let spot = round(&mut net).world.food[0];
-    put(&mut net, hider, Vec2::new(spot.at.x, spot.at.z));
+    let meal = Vec2::new(spot.at.x, spot.at.z);
+    let off = cell_where(&mut net, |p| p.distance(meal) > 4.0 && p.x.abs() < 15.0);
+    hider_mut(&mut net, hider).vitals.food = 0.2;
     let half = spot.dish.eat_ticks() / 2 + 1;
-    hold_eat(&mut net, conn, 1, true);
+    put(&mut net, hider, meal);
     net.ticks(half);
-    hold_eat(&mut net, conn, 2, false);
+    put(&mut net, hider, off);
     net.tick();
     assert_eq!(hider_mut(&mut net, hider).vitals.chew, 0.0);
-    hold_eat(&mut net, conn, 3, true);
+    put(&mut net, hider, meal);
     net.ticks(half);
     assert_eq!(round(&mut net).food & 1, 1, "two half meals are not a meal");
+}
+
+#[test]
+fn a_full_stomach_leaves_the_food_for_someone_else() {
+    let (mut net, hider) = survival(3);
+    let spot = round(&mut net).world.food[0];
+    put(&mut net, hider, Vec2::new(spot.at.x, spot.at.z));
+    hider_mut(&mut net, hider).vitals.food = 1.0;
+    net.ticks(spot.dish.eat_ticks() + 5);
+    assert_eq!(round(&mut net).food & 1, 1, "left alone while full");
 }
 
 #[test]
@@ -975,7 +970,6 @@ fn walked(food: f32) -> f32 {
             mv: Vec2::new(1.0, 0.0),
             yaw,
             jump: false,
-            eat: false,
             shoot: false,
         };
         net.send(conn, &ClientMsg::Input(input));
@@ -1191,12 +1185,10 @@ fn a_seeker_eats_drinks_and_takes_potions_but_never_dies_of_thirst_or_the_zone()
     round(&mut net).food |= 1;
     put(&mut net, seeker, Vec2::new(spot.at.x, spot.at.z));
     hider_mut(&mut net, seeker).vitals.food = 0.2;
-    hold_eat(&mut net, conn, 1, true);
     net.ticks(spot.dish.eat_ticks());
     assert_eq!(round(&mut net).food & 1, 0, "eaten");
     let food = hider_mut(&mut net, seeker).vitals.food;
     assert!(food > 0.2 + spot.dish.fill() - 0.05, "fed: {food}");
-    hold_eat(&mut net, conn, 2, false);
 
     drink(&mut net, seeker, Potion::Swift);
     let effect = hider_mut(&mut net, seeker).vitals.effect;

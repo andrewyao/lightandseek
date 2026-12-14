@@ -1,13 +1,19 @@
-//! Fingers on a touch screen. The first finger down on the left half of
-//! the screen is a joystick centred where it landed; any other finger looks
-//! around by dragging. Each finger keeps its role until it lifts.
+//! Fingers on a touch screen. A finger that lands on the joystick in the
+//! bottom-left corner steers; any other finger looks around by dragging.
+//! Each finger keeps its role until it lifts.
 
 use std::collections::BTreeMap;
 
 use game::Vec2;
 
-/// How far, in CSS pixels, the stick finger travels for full speed.
+/// How far, in CSS pixels, the stick finger travels for full speed: the
+/// radius of the ring `.stick` draws.
 pub const STICK_PX: f64 = 60.0;
+/// The ring's gap from the screen's left and bottom edges, as `.stick`
+/// places it.
+pub const STICK_MARGIN: f64 = 24.0;
+/// A finger this far from the stick's centre still grabs it.
+const GRAB_PX: f64 = STICK_PX * 1.6;
 /// Under this share of full travel the stick reads as centred.
 const DEAD_ZONE: f32 = 0.12;
 
@@ -22,14 +28,13 @@ enum Finger {
 pub struct Touches(BTreeMap<i32, Finger>);
 
 impl Touches {
-    /// A finger at `(x, y)` on a screen `width` wide.
-    pub fn down(&mut self, id: i32, x: f64, y: f64, width: f64) {
+    /// A finger at `(x, y)` on a screen `height` tall.
+    pub fn down(&mut self, id: i32, x: f64, y: f64, height: f64) {
         let has_stick = self.0.values().any(|f| matches!(f, Finger::Stick { .. }));
-        let finger = if x < width / 2.0 && !has_stick {
-            Finger::Stick {
-                origin: [x, y],
-                at: [x, y],
-            }
+        let origin = centre(height);
+        let on_stick = (x - origin[0]).hypot(y - origin[1]) <= GRAB_PX;
+        let finger = if on_stick && !has_stick {
+            Finger::Stick { origin, at: [x, y] }
         } else {
             Finger::Look { at: [x, y] }
         };
@@ -73,14 +78,16 @@ impl Touches {
         })
     }
 
-    /// Where to draw the stick: its centre and its knob, the knob kept
-    /// within full travel. In CSS pixels.
-    pub fn knob(&self) -> Option<([f64; 2], [f64; 2])> {
-        let (origin, at) = self.stick_finger()?;
+    /// Where to draw the knob, from the stick's centre, kept within full
+    /// travel. In CSS pixels; centred with no stick finger down.
+    pub fn knob(&self) -> [f64; 2] {
+        let Some((origin, at)) = self.stick_finger() else {
+            return [0.0, 0.0];
+        };
         let (dx, dy) = (at[0] - origin[0], at[1] - origin[1]);
         let len = dx.hypot(dy);
         let k = if len > STICK_PX { STICK_PX / len } else { 1.0 };
-        Some((origin, [origin[0] + dx * k, origin[1] + dy * k]))
+        [dx * k, dy * k]
     }
 
     fn stick_finger(&self) -> Option<([f64; 2], [f64; 2])> {
@@ -91,44 +98,54 @@ impl Touches {
     }
 }
 
+/// The stick's centre on a screen `height` tall, in CSS pixels.
+fn centre(height: f64) -> [f64; 2] {
+    let r = STICK_MARGIN + STICK_PX;
+    [r, height - r]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const W: f64 = 1000.0;
+    const H: f64 = 600.0;
+    /// The stick's centre on an `H` tall screen.
+    const C: [f64; 2] = [84.0, 516.0];
 
     #[test]
-    fn a_left_thumb_pushed_up_walks_forward_and_a_long_push_is_full_speed() {
+    fn a_thumb_on_the_corner_stick_pushed_up_walks_forward_and_a_long_push_is_full_speed() {
+        assert_eq!(centre(H), C);
         let mut t = Touches::default();
-        t.down(1, 200.0, 500.0, W);
-        assert_eq!(t.stick(), Some(Vec2::ZERO), "centred where it landed");
-        t.moved(1, 200.0, 470.0);
+        t.down(1, C[0], C[1], H);
+        assert_eq!(t.stick(), Some(Vec2::ZERO), "centred");
+        assert_eq!(t.knob(), [0.0, 0.0]);
+        t.moved(1, C[0], C[1] - 30.0);
         let half = t.stick().unwrap();
         assert!((half.x - 0.5).abs() < 1e-5 && half.y == 0.0, "{half:?}");
-        t.moved(1, 200.0, 100.0);
+        t.moved(1, C[0], C[1] - 400.0);
         assert_eq!(t.stick(), Some(Vec2::new(1.0, 0.0)), "clamped");
-        let (origin, knob) = t.knob().unwrap();
-        assert_eq!(origin, [200.0, 500.0]);
+        assert_eq!(t.knob(), [0.0, -STICK_PX], "knob stays on its ring");
+    }
+
+    #[test]
+    fn a_thumb_landing_off_centre_on_the_stick_moves_at_once() {
+        let mut t = Touches::default();
+        t.down(1, C[0] + 60.0, C[1], H);
+        assert_eq!(t.stick(), Some(Vec2::new(0.0, 1.0)), "strafes right");
+        t.moved(1, C[0] + 200.0, C[1] - 200.0);
         assert!(
-            (knob[1] - (500.0 - STICK_PX)).abs() < 1e-9,
-            "knob stays on its ring"
+            (t.stick().unwrap().length() - 1.0).abs() < 1e-5,
+            "a diagonal is no faster"
         );
     }
 
     #[test]
-    fn pushing_right_strafes_right_and_a_diagonal_is_no_faster() {
+    fn a_finger_away_from_the_stick_looks_and_leaves_the_stick_alone() {
         let mut t = Touches::default();
-        t.down(1, 200.0, 500.0, W);
-        t.moved(1, 260.0, 500.0);
-        assert_eq!(t.stick(), Some(Vec2::new(0.0, 1.0)));
-        t.moved(1, 400.0, 300.0);
-        assert!((t.stick().unwrap().length() - 1.0).abs() < 1e-5);
-    }
-
-    #[test]
-    fn a_right_side_drag_looks_and_leaves_the_stick_alone() {
+        t.down(6, C[0], C[1] - 200.0, H);
+        assert_eq!(t.stick(), None, "above the stick, on the left");
         let mut t = Touches::default();
-        t.down(7, 800.0, 400.0, W);
+        t.down(7, 800.0, 400.0, H);
         assert_eq!(t.stick(), None);
         assert_eq!(t.moved(7, 830.0, 390.0), Some((30.0, -10.0)));
         assert_eq!(
@@ -142,8 +159,8 @@ mod tests {
     #[test]
     fn lifting_the_stick_finger_stops_the_avatar() {
         let mut t = Touches::default();
-        t.down(1, 200.0, 500.0, W);
-        t.moved(1, 200.0, 400.0);
+        t.down(1, C[0], C[1], H);
+        t.moved(1, C[0], C[1] - 100.0);
         t.up(1);
         assert_eq!(t.stick(), None);
         assert_eq!(t.moved(1, 0.0, 0.0), None, "a lifted finger is forgotten");
@@ -152,9 +169,9 @@ mod tests {
     #[test]
     fn stick_and_look_fingers_work_at_once() {
         let mut t = Touches::default();
-        t.down(1, 200.0, 500.0, W);
-        t.down(2, 700.0, 500.0, W);
-        t.moved(1, 200.0, 440.0);
+        t.down(1, C[0], C[1], H);
+        t.down(2, 700.0, 500.0, H);
+        t.moved(1, C[0], C[1] - 60.0);
         assert_eq!(t.moved(2, 720.0, 500.0), Some((20.0, 0.0)));
         assert_eq!(t.stick(), Some(Vec2::new(1.0, 0.0)));
         t.up(2);
@@ -166,11 +183,11 @@ mod tests {
     }
 
     #[test]
-    fn a_second_left_finger_looks_instead_of_taking_the_stick() {
+    fn a_second_finger_on_the_stick_looks_instead_of_taking_it() {
         let mut t = Touches::default();
-        t.down(1, 200.0, 500.0, W);
-        t.down(2, 100.0, 300.0, W);
-        assert_eq!(t.moved(2, 110.0, 300.0), Some((10.0, 0.0)));
-        assert_eq!(t.knob().unwrap().0, [200.0, 500.0]);
+        t.down(1, C[0], C[1], H);
+        t.down(2, C[0] + 10.0, C[1], H);
+        assert_eq!(t.moved(2, C[0] + 20.0, C[1]), Some((10.0, 0.0)));
+        assert_eq!(t.knob(), [0.0, 0.0], "the first finger still holds it");
     }
 }

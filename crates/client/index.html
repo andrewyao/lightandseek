@@ -62,12 +62,12 @@
         .touch-only { display: block; }
       }
       .minimap { position: absolute; left: 12px; bottom: 44px; width: 168px; height: 168px; pointer-events: none; z-index: 1; }
-      @media (pointer: coarse) { .minimap { bottom: auto; top: 128px; width: 112px; height: 112px; } .speakers { bottom: auto; top: 248px; } }
-      .stick { position: absolute; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.45); background: rgba(14, 18, 24, 0.25); pointer-events: none; }
-      .stick .knob { position: absolute; width: 56px; height: 56px; margin: 32px 0 0 32px; border-radius: 50%; background: rgba(243, 239, 230, 0.7); pointer-events: none; }
-      .jump { position: absolute; right: 28px; bottom: 44px; width: 92px; height: 92px; border-radius: 50%; font-size: 18px; font-weight: 700; background: rgba(80, 230, 255, 0.28); border: 2px solid rgba(80, 230, 255, 0.8); touch-action: none; }
-      .eat { position: absolute; right: 136px; bottom: 44px; width: 76px; height: 76px; border-radius: 50%; font-size: 16px; font-weight: 700; background: rgba(255, 170, 60, 0.28); border: 2px solid rgba(255, 170, 60, 0.85); touch-action: none; }
-      .shoot { position: absolute; right: 44px; bottom: 150px; width: 76px; height: 76px; border-radius: 50%; font-size: 16px; font-weight: 700; background: rgba(255, 220, 90, 0.28); border: 2px solid rgba(255, 220, 90, 0.85); touch-action: none; }
+      @media (pointer: coarse) { .minimap { bottom: auto; top: 128px; width: 112px; height: 112px; } }
+      .stick { position: absolute; left: 24px; bottom: 24px; width: 120px; height: 120px; box-sizing: border-box; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.45); background: rgba(14, 18, 24, 0.25); pointer-events: none; z-index: 1; }
+      .stick .knob { position: absolute; width: 56px; height: 56px; margin: 30px 0 0 30px; border-radius: 50%; background: rgba(243, 239, 230, 0.7); pointer-events: none; }
+      .pads { position: absolute; right: 24px; bottom: 24px; display: flex; flex-direction: column-reverse; align-items: center; gap: 14px; z-index: 1; }
+      .jump { width: 76px; height: 76px; border-radius: 50%; font-size: 16px; font-weight: 700; background: rgba(80, 230, 255, 0.28); border: 2px solid rgba(80, 230, 255, 0.8); touch-action: none; }
+      .shoot { width: 96px; height: 96px; border-radius: 50%; font-size: 18px; font-weight: 700; background: rgba(226, 72, 59, 0.4); border: 2px solid rgba(255, 120, 100, 0.9); touch-action: none; }
       .weapon { position: absolute; top: 120px; right: 12px; background: rgba(60, 40, 20, 0.82); border: 1px solid rgba(255, 220, 90, 0.7); padding: 6px 12px; border-radius: 10px; z-index: 1; }
       .potion { position: absolute; top: 56px; right: 12px; display: flex; flex-direction: column; gap: 2px; background: rgba(60, 30, 90, 0.82); border: 1px solid rgba(200, 160, 255, 0.7); padding: 8px 12px; border-radius: 10px; z-index: 1; }
       .potion .note { font-size: 12px; opacity: 0.85; }
@@ -83,13 +83,28 @@
       .rooms .note { flex: 1; margin: 0; }
       .rooms .join { color: inherit; border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 6px; padding: 3px 10px; text-decoration: none; }
       .rooms .join:hover { border-color: rgba(255, 255, 255, 0.7); }
-      .speakers { position: absolute; left: 12px; bottom: 8px; z-index: 2; display: flex; gap: 6px; }
+      .speakers { position: absolute; left: 12px; top: 12px; z-index: 2; display: flex; gap: 6px; }
       .speakers button { padding: 4px 10px; font-size: 12px; background: rgba(14, 18, 24, 0.78); }
       .hint { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); margin: 0; font-size: 12px; opacity: 0.7; text-shadow: 0 1px 2px #000; }
       .toasts { position: absolute; top: 96px; left: 50%; transform: translateX(-50%); list-style: none; margin: 0; padding: 0; z-index: 2; }
       .toasts li { background: rgba(226, 72, 59, 0.92); color: #fff; padding: 6px 14px; border-radius: 8px; margin-bottom: 6px; text-align: center; }
       .status { position: absolute; right: 10px; bottom: 8px; font-size: 11px; opacity: 0.5; }
+      .status .perf { font-variant-numeric: tabular-nums; color: #fff; }
       .results h1 { font-size: 28px; }
+      @media (max-width: 640px) {
+        .hud { top: 50px; gap: 10px; padding: 6px 12px; }
+        .meters, .potion, .watching { top: 94px; }
+        .meters { padding: 6px 10px; }
+        .meter .track { width: 90px; }
+        .weapon { top: 150px; }
+        .toasts { top: 150px; width: calc(100% - 24px); }
+        .minimap { top: 160px; }
+        .corner button, .speakers button { padding: 4px 8px; font-size: 12px; }
+      }
+      @media (pointer: coarse) {
+        .hint { left: 24px; transform: none; bottom: 160px; width: calc(50% - 24px); text-align: left; }
+        .status { right: auto; left: 50%; transform: translateX(-50%); bottom: 4px; text-align: center; }
+      }
     </style>
   </head>
   <body></body>

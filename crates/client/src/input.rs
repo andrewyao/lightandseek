@@ -1,6 +1,6 @@
 //! What the player wants each tick: W/S and Up/Down make `mv`, the mouse
-//! and A/D or Left/Right turn `yaw`, Space jumps, F or a locked left click shoots, and a fixed 50 ms
-//! clock says how many ticks are due.
+//! and A/D or Left/Right turn `yaw`, Space jumps, F or a locked left click shoots, and a fixed
+//! 50 ms clock says how many ticks are due.
 //!
 //! `mv.x` is forward and `mv.y` strafe-right, as `game::Input` reads them.
 
@@ -47,7 +47,6 @@ pub struct Script {
     pub mv: Vec2,
     pub yaw: f32,
     pub jump: bool,
-    pub eat: bool,
     /// Held: one shot per press, or a stream from an automatic weapon.
     pub shoot: bool,
 }
@@ -60,7 +59,6 @@ pub struct Controls {
     jump_held: bool,
     /// A press not yet sent, so a tap shorter than a tick still jumps.
     jump_queued: bool,
-    eat_held: bool,
     shoot_held: bool,
     /// A press not yet sent, so a tap shorter than a tick still shoots.
     shoot_queued: bool,
@@ -84,20 +82,9 @@ impl Controls {
         self.held = [false; 4];
         self.jump_held = false;
         self.jump_queued = false;
-        self.eat_held = false;
         self.shoot_held = false;
         self.shoot_queued = false;
         self.stick = None;
-    }
-
-    /// The eat key or button went down or up.
-    pub fn eat(&mut self, down: bool) {
-        self.eat_held = down;
-    }
-
-    /// Whether this tick holds Eat.
-    pub fn eating(&self) -> bool {
-        self.script.map_or(self.eat_held, |s| s.eat)
     }
 
     /// The jump key or button went down or up.
@@ -416,7 +403,6 @@ mod tests {
             mv,
             yaw: 1.0,
             jump: false,
-            eat: false,
             shoot: false,
         }));
         assert_eq!(c.intent(), (mv, 1.0));

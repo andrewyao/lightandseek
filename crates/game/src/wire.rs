@@ -23,7 +23,7 @@ use crate::world::World;
 /// sends more. A hello with the longest name is far below it.
 pub const MAX_CLIENT_FRAME: usize = 64 * 1024;
 
-pub(crate) const VERSION: u8 = 17;
+pub(crate) const VERSION: u8 = 18;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,7 +222,6 @@ mod tests {
             mv,
             yaw,
             jump: true,
-            eat: false,
             shoot: true,
         })
     }

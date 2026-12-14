@@ -359,6 +359,12 @@ impl Dish {
         self.meal().0
     }
 
+    /// Whether a stomach at `food` eats it: only with room for at least half
+    /// of it, so one walking past full does not waste it.
+    pub fn wanted(self, food: f32) -> bool {
+        food + self.fill() / 2.0 <= 1.0
+    }
+
     /// Ticks of eating it takes, at least one.
     pub fn eat_ticks(self) -> u32 {
         ((self.meal().1 * TICK_HZ as f32).round() as u32).max(1)

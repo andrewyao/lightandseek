@@ -130,6 +130,8 @@ pub struct Snack {
     pub name: &'static str,
     /// Whole percent eaten so far.
     pub chew: u8,
+    /// Too full to eat it.
+    pub full: bool,
 }
 
 pub fn dish_name(dish: Dish) -> &'static str {
@@ -346,6 +348,7 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
             Some(Snack {
                 name: dish_name(f.dish),
                 chew: (v.chew.clamp(0.0, 1.0) * 100.0) as u8,
+                full: !f.dish.wanted(v.food),
             })
         }),
     }
@@ -856,28 +859,35 @@ mod tests {
         v.food = vec![apple(5.0)];
         assert_eq!(hud(&v, Camera::Follow).snack, None, "too far");
         v.food = vec![apple(5.0), apple(1.2)];
-        let snack = |chew| {
+        let snack = |chew, full| {
             Some(Snack {
                 name: "apple",
                 chew,
+                full,
             })
         };
-        assert_eq!(hud(&v, Camera::Follow).snack, snack(0));
+        assert_eq!(hud(&v, Camera::Follow).snack, snack(0, true), "too full");
+        let peckish = game::Vitals {
+            food: 0.5,
+            ..game::Vitals::FULL
+        };
+        v.vitals = Some(peckish);
+        assert_eq!(hud(&v, Camera::Follow).snack, snack(0, false));
         v.vitals = Some(game::Vitals {
             chew: 0.4,
-            ..game::Vitals::FULL
+            ..peckish
         });
-        assert_eq!(hud(&v, Camera::Follow).snack, snack(40));
+        assert_eq!(hud(&v, Camera::Follow).snack, snack(40, false));
         v.vitals = None;
         assert_eq!(
             hud(&v, Camera::Follow).snack,
             None,
             "out of play, nothing to eat"
         );
-        v.vitals = Some(game::Vitals::FULL);
+        v.vitals = Some(peckish);
         v.me = Some(avatar(1, Role::Seeker, Status::Active));
         let h = hud(&v, Camera::Follow);
-        assert_eq!(h.snack, snack(0), "a seeker eats too");
+        assert_eq!(h.snack, snack(0, false), "a seeker eats too");
         assert!(h.meters.is_some(), "and watches its meters");
     }
 

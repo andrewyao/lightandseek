@@ -6,6 +6,7 @@
 //! room and keeps sending input. rAF only draws.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -30,6 +31,8 @@ const TOAST_MS: f64 = 3000.0;
 /// What the arena announces stays up longer: it says what to do.
 const NOTICE_MS: f64 = 6000.0;
 const MAX_DPR: f64 = 2.0;
+/// How often the frame-rate readout refreshes.
+const PERF_EVERY_MS: f64 = 250.0;
 
 pub fn now_ms() -> f64 {
     web_sys::window()
@@ -66,11 +69,13 @@ pub struct Ui {
     pub toasts: RwSignal<Vec<Toast>>,
     /// You left the running round and wait in the lobby for the next one.
     pub benched: RwSignal<bool>,
-    /// The touch stick's centre and knob, in CSS pixels, while held.
-    pub stick: RwSignal<Option<([f64; 2], [f64; 2])>>,
+    /// The touch stick's knob from its centre, in CSS pixels.
+    pub stick: RwSignal<[f64; 2]>,
     pub sound: RwSignal<bool>,
     pub music: RwSignal<bool>,
     pub minimap: RwSignal<Option<Minimap>>,
+    /// Frames a second and triangles a frame, for the corner readout.
+    pub perf: RwSignal<String>,
 }
 
 impl Ui {
@@ -85,10 +90,11 @@ impl Ui {
             winner: RwSignal::new(None),
             toasts: RwSignal::new(Vec::new()),
             benched: RwSignal::new(false),
-            stick: RwSignal::new(None),
+            stick: RwSignal::new([0.0, 0.0]),
             sound: RwSignal::new(true),
             music: RwSignal::new(true),
             minimap: RwSignal::new(None),
+            perf: RwSignal::new(String::new()),
         }
     }
 }
@@ -126,6 +132,12 @@ pub struct Play {
     ears: Ears,
     /// Left the running round: shown the lobby until the next round starts.
     pub benched: bool,
+    /// When `ui.perf` last changed.
+    perf_at: f64,
+    /// When each frame of the last second was drawn.
+    frames: VecDeque<f64>,
+    /// Triangles in the last frame drawn.
+    triangles: u64,
 }
 
 impl Play {
@@ -150,6 +162,9 @@ impl Play {
             audio: Audio::new(),
             ears: Ears::default(),
             benched: false,
+            perf_at: f64::NEG_INFINITY,
+            frames: VecDeque::new(),
+            triangles: 0,
         }
     }
 
@@ -287,7 +302,6 @@ impl Play {
                 self.align = false;
             }
             let (mv, yaw) = self.controls.intent();
-            let eat = self.controls.eating();
             let view = r.view(now);
             let auto = view.arms.is_some_and(|a| a.weapon.spec().auto.is_some());
             let (jump, shoot) = (self.controls.take_jump(), self.controls.take_shoot(auto));
@@ -297,7 +311,7 @@ impl Play {
             if let Some(me) = archer.filter(|_| shoot) {
                 self.gaits.draws.press(me.id, now);
             }
-            if let Some(f) = r.input(mv, yaw, jump, eat, shoot) {
+            if let Some(f) = r.input(mv, yaw, jump, shoot) {
                 self.session.send(&f);
             }
         }
@@ -326,6 +340,8 @@ impl Play {
                 seconds: 0.0,
             };
             gpu.draw(&cam.view(aspect), &empty);
+            let triangles = gpu.triangles();
+            self.drew(now, triangles);
             return;
         };
         if view.blind() {
@@ -362,6 +378,17 @@ impl Play {
             scene = scene.with_aim(me.body, arms.weapon, view.tuning);
         }
         gpu.draw(&camera, &scene.draw());
+        let triangles = gpu.triangles();
+        self.drew(now, triangles);
+    }
+
+    /// Counts a drawn frame for the readout.
+    fn drew(&mut self, now: f64, triangles: u64) {
+        self.triangles = triangles;
+        self.frames.push_back(now);
+        while self.frames.front().is_some_and(|t| now - t > 1000.0) {
+            self.frames.pop_front();
+        }
     }
 
     fn fit_canvas(&mut self) {
@@ -434,6 +461,16 @@ pub fn leave_room(sh: &Shared) {
     }
 }
 
+/// `fps` frames a second, drawing `triangles` each, as the corner shows it.
+fn perf_line(fps: usize, triangles: u64) -> String {
+    let tris = match triangles {
+        0..1_000 => triangles.to_string(),
+        1_000..1_000_000 => format!("{:.1}k", triangles as f64 / 1e3),
+        _ => format!("{:.2}M", triangles as f64 / 1e6),
+    };
+    format!("{fps} fps · {tris} triangles")
+}
+
 /// Copies app state into the chrome's signals. Call with no borrow held.
 pub fn sync(sh: &Shared) {
     let now = now_ms();
@@ -452,6 +489,10 @@ pub fn sync(sh: &Shared) {
         p.benched = false;
     }
     let benched = p.benched;
+    let perf = (now - p.perf_at >= PERF_EVERY_MS).then(|| perf_line(p.frames.len(), p.triangles));
+    if perf.is_some() {
+        p.perf_at = now;
+    }
     let (screen, lobby, hud, winner, camera, map) = match p.session.replica() {
         None => (Screen::Connecting, None, None, None, camera, None),
         Some(r) => {
@@ -495,6 +536,9 @@ pub fn sync(sh: &Shared) {
     set(ui.sound, sound);
     set(ui.music, music);
     set(ui.benched, benched);
+    if let Some(perf) = perf {
+        set(ui.perf, perf);
+    }
 }
 
 /// Opens a socket to the room and keeps reopening it with backoff.

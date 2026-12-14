@@ -237,8 +237,6 @@ pub struct Input {
     pub yaw: f32,
     /// Jump if standing. Holding it hops again on landing.
     pub jump: bool,
-    /// Eat the ripe food underfoot. Held, unlike `jump`: eating takes time.
-    pub eat: bool,
     /// Shoot held. A single-shot weapon fires once each time this goes from
     /// up to down, however long it is held; an automatic one keeps firing
     /// while it stays down.

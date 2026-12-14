@@ -157,8 +157,6 @@ struct Avatar {
     state: AvatarState,
     driver: Driver,
     vitals: Vitals,
-    /// Whether this tick's input holds Eat.
-    eating: bool,
     meal: Option<Meal>,
     arms: Option<Arms>,
     /// Whether the latest input holds Shoot.
@@ -667,7 +665,6 @@ impl Room {
                     state,
                     driver,
                     vitals: Vitals::FULL,
-                    eating: false,
                     meal: None,
                     arms: None,
                     drew: false,
@@ -1397,8 +1394,8 @@ impl Round {
                 .enumerate()
                 .take(MAX_FOOD)
                 .find(|(i, f)| *food & (1u64 << i) != 0 && within_reach(body, f));
-            a.meal = match (a.eating && free, underfoot) {
-                (true, Some((spot, f))) => {
+            a.meal = match underfoot {
+                Some((spot, f)) if free && f.dish.wanted(v.food) => {
                     let ticks = match a.meal {
                         Some(m) if m.spot == spot => m.ticks + 1,
                         _ => 1,
@@ -1411,7 +1408,7 @@ impl Round {
                         Some(Meal { spot, ticks })
                     }
                 }
-                _ => None,
+                Some(_) | None => None,
             };
             v.chew = match (a.meal, underfoot) {
                 (Some(m), Some((_, f))) => m.ticks as f32 / f.dish.eat_ticks() as f32,
@@ -1520,7 +1517,6 @@ impl Round {
                     input
                 }
             };
-            a.eating = input.eat;
             a.pressed = input.shoot && !a.drew;
             a.drew = input.shoot;
             let s = &mut a.state;

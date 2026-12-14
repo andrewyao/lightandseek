@@ -41,7 +41,11 @@ pub fn fetch() {
 #[cfg(target_arch = "wasm32")]
 pub async fn ready() -> Result<Installed, lightrender::web::LoadError> {
     lightrender::web::ready(ORDER, |[figures, beasts, props]| {
-        install(Files { figures, beasts, props })
+        install(Files {
+            figures,
+            beasts,
+            props,
+        })
     })
     .await
 }

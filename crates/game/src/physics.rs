@@ -180,7 +180,6 @@ mod tests {
             mv,
             yaw,
             jump: false,
-            eat: false,
             shoot: false,
         }
     }

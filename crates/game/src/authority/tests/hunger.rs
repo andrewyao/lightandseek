@@ -379,15 +379,7 @@ fn a_full_meter_starves_after_its_whole_span_and_a_meal_puts_it_off() {
     let (left, rounding) = (100, 3);
     net.ticks(secs(FOOD_SECS) - left);
     place(&mut net, b, meal);
-    for t in 1..=food.dish.eat_ticks() {
-        let input = Input {
-            tick: Tick(t),
-            eat: true,
-            ..Input::default()
-        };
-        net.send(2, &ClientMsg::Input(input));
-        net.tick();
-    }
+    net.ticks(food.dish.eat_ticks());
     hider_mut(&mut net, b).vitals.water = 1.0;
     assert_eq!(
         status(&net, a),

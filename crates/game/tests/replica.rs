@@ -156,7 +156,7 @@ fn predicts_exactly(balance: i8) {
         let (mv, yaw, jump) = steer(k);
         let frame = link
             .client()
-            .input(mv, yaw, jump, false, false)
+            .input(mv, yaw, jump, false)
             .expect("an avatar to drive");
         link.send(frame.as_bytes().to_vec());
         predicted_after.push((link.now, link.predicted()));
@@ -191,10 +191,7 @@ fn predicts_exactly(balance: i8) {
     );
 
     for _ in 0..latency * 2 + 1 {
-        let frame = link
-            .client()
-            .input(Vec2::ZERO, 0.0, false, false, false)
-            .unwrap();
+        let frame = link.client().input(Vec2::ZERO, 0.0, false, false).unwrap();
         link.send(frame.as_bytes().to_vec());
         link.tick();
     }
@@ -207,17 +204,14 @@ fn prediction_reconverges_after_a_lost_input() {
     let (mut link, me) = seeking(latency);
     for k in 0..60 {
         let (mv, yaw, jump) = steer(k);
-        let frame = link.client().input(mv, yaw, jump, false, false).unwrap();
+        let frame = link.client().input(mv, yaw, jump, false).unwrap();
         if k != 20 {
             link.send(frame.as_bytes().to_vec());
         }
         link.tick();
     }
     for _ in 0..10 {
-        let frame = link
-            .client()
-            .input(Vec2::ZERO, 0.0, false, false, false)
-            .unwrap();
+        let frame = link.client().input(Vec2::ZERO, 0.0, false, false).unwrap();
         link.send(frame.as_bytes().to_vec());
         link.tick();
     }
@@ -292,7 +286,7 @@ fn a_hider_sees_its_meters_the_food_and_the_danger_zone_closing_in() {
             if !matches!(link.client().view(now).phase, Phase::Seeking { .. }) {
                 break;
             }
-            let frame = link.client().input(Vec2::ZERO, 0.0, false, false, false);
+            let frame = link.client().input(Vec2::ZERO, 0.0, false, false);
             if let Some(frame) = frame {
                 link.send(frame.as_bytes().to_vec());
             }
