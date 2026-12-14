@@ -270,8 +270,7 @@ mod tests {
                 .unwrap(),
         );
         let config = LobbyConfig {
-            humans: 1,
-            bots: 1,
+            players: 2,
             scene: Some(SceneKind::City),
             balance: 25,
             ..LobbyConfig::default()

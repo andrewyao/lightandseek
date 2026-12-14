@@ -36,7 +36,8 @@ pub const EYE_Y: f32 = 0.6;
 pub const GRACE_TICKS: u32 = 10 * TICK_HZ;
 pub const RESULTS_TICKS: u32 = 10 * TICK_HZ;
 
-pub const MAX_HUMANS: u8 = 8;
+/// The fewest players a round seats, bots included.
+pub const MIN_PLAYERS: u8 = 2;
 pub const MAX_BOTS: u8 = 8;
 pub const MAX_BIG_BOTS: u8 = 32;
 pub const MAX_NAME: usize = 24;
@@ -657,6 +658,12 @@ pub fn max_bots(scene: Option<SceneKind>) -> u8 {
     } else {
         MAX_BOTS
     }
+}
+
+/// The most players a lobby may seat on `scene`: one human and the most
+/// bots it takes.
+pub fn max_players(scene: Option<SceneKind>) -> u8 {
+    max_bots(scene) + 1
 }
 
 /// How many seekers a classic round of `players` on `kind` starts with:

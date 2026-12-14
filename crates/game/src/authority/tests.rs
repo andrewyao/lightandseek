@@ -121,10 +121,10 @@ impl Net {
     }
 }
 
+/// A park round for `humans` humans with `bots` more seats for bots.
 fn config(humans: u8, bots: u8) -> LobbyConfig {
     LobbyConfig {
-        humans,
-        bots,
+        players: humans + bots,
         scene: Some(SceneKind::Park),
         seed: Some(7),
         hide_secs: 3,
@@ -214,24 +214,31 @@ fn only_the_host_may_configure_and_start() {
 }
 
 #[test]
-fn start_is_refused_under_two_players_or_missing_humans() {
+fn a_round_under_two_players_or_over_the_scenes_seats_is_refused() {
     let mut net = Net::new(1);
     net.join(1, None);
     net.configure(1, config(1, 0));
-    net.send(1, &ClientMsg::Start);
-    assert_eq!(refusals(&net.take(1)), [Refusal::TooFewPlayers]);
-
-    net.configure(1, config(2, 0));
-    net.send(1, &ClientMsg::Start);
-    assert_eq!(
-        refusals(&net.take(1)),
-        [Refusal::HumansMissing { have: 1, want: 2 }]
-    );
-
-    net.configure(1, config(0, 3));
     assert_eq!(refusals(&net.take(1)), [Refusal::BadConfig]);
+    net.configure(1, config(1, max_bots(Some(SceneKind::Park)) + 1));
+    assert_eq!(refusals(&net.take(1)), [Refusal::BadConfig]);
+    net.configure(1, config(1, max_bots(Some(SceneKind::Park))));
+    assert_eq!(refusals(&net.take(1)), []);
+}
+
+#[test]
+fn start_seats_every_human_and_bots_fill_the_seats_left() {
+    let mut net = Net::new(1);
+    let a = net.join(1, None);
+    let b = net.join(2, None);
+    net.configure(1, config(1, 3));
+    net.send(1, &ClientMsg::Start);
     net.tick();
-    assert_eq!(net.room.phase(), Phase::Lobby);
+    let avatars = net.room.avatars();
+    assert_eq!(avatars.len(), 4);
+    let humans = avatars.iter().filter(|s| s.id == a || s.id == b).count();
+    assert_eq!(humans, 2, "both humans play");
+    let seekers = avatars.iter().filter(|s| s.role == Role::Seeker).count();
+    assert_eq!(seekers, 1, "the room picks the seeker");
 }
 
 #[test]
@@ -660,14 +667,24 @@ fn a_full_lobby_seats_the_earliest_and_spectates_the_rest() {
     let mut net = Net::new(1);
     let a = net.join(1, None);
     let b = net.join(2, None);
-    let (_, roster) = last_roster(&net.take(2));
+    let c = net.join(3, None);
+    net.configure(1, config(2, 0));
+    let (_, roster) = last_roster(&net.take(3));
     let seats: Vec<(PlayerId, Seat)> = roster.iter().map(|m| (m.id, m.seat)).collect();
-    assert_eq!(seats, [(a, Seat::Playing), (b, Seat::Spectating)]);
+    assert_eq!(
+        seats,
+        [
+            (a, Seat::Playing),
+            (b, Seat::Playing),
+            (c, Seat::Spectating)
+        ]
+    );
 }
 
 #[test]
 fn idle_players_start_the_seek_spread_out_and_out_of_the_seekers_reach() {
-    let n = u64::from(MAX_HUMANS);
+    const HUMANS: u8 = 8;
+    let n = u64::from(HUMANS);
     for kind in SceneKind::ALL {
         for seed in 0..40 {
             let mut net = Net::new(seed);
@@ -677,7 +694,7 @@ fn idle_players_start_the_seek_spread_out_and_out_of_the_seekers_reach() {
             let config = LobbyConfig {
                 scene: Some(kind),
                 seed: Some(seed),
-                ..config(MAX_HUMANS, 0)
+                ..config(HUMANS, 0)
             };
             net.configure(1, config);
             net.send(1, &ClientMsg::Start);
@@ -685,7 +702,7 @@ fn idle_players_start_the_seek_spread_out_and_out_of_the_seekers_reach() {
             net.tick();
 
             let avatars = net.room.avatars();
-            assert_eq!(avatars.len(), MAX_HUMANS as usize);
+            assert_eq!(avatars.len(), HUMANS as usize);
             let seeker = net.seeker();
             let at = |id| avatars.iter().find(|a| a.id == id).unwrap().body.pos;
             for (i, a) in avatars.iter().enumerate() {

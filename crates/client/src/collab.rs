@@ -48,6 +48,12 @@ pub struct Session {
     pub leaving: bool,
 }
 
+/// Whether this tab holds a seat in `room` to resume, so a reload of a room
+/// goes straight back in without asking for a name.
+pub fn has_resume(room: &str) -> bool {
+    Resume::new(APP, room).load().is_some()
+}
+
 impl Session {
     pub fn new(room: String, name: String) -> Session {
         Session {

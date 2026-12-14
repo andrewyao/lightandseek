@@ -2,12 +2,13 @@
 //! screen, the camera mode, the HUD, and the lobby rules.
 
 use game::rules::{
-    BALANCE_STEP, DOWN_SECS, HUNGRY, MAX_BALANCE, MAX_HUMANS, TICK_HZ, max_bots, within_reach,
+    BALANCE_STEP, DOWN_SECS, HUNGRY, MAX_BALANCE, MIN_PLAYERS, TICK_HZ, max_players, seekers,
+    within_reach,
 };
 use game::{
     Arms, AvatarView, Beast, Cause, Control, Costume, Difficulty, Dish, Edge, Link, LobbyConfig,
-    Member, Mode, Notice, Phase, PlayerId, Potion, Refusal, Role, Status, Threat, ViewState,
-    Vitals, Weapon,
+    Member, Mode, Notice, Phase, PlayerId, Potion, Refusal, Role, SceneKind, Status, Threat,
+    ViewState, Vitals, Weapon,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -500,53 +501,74 @@ pub fn refusal(why: Refusal) -> String {
         Refusal::NotHost => "Only the host can change the game.".into(),
         Refusal::NotInLobby => "A round is already running.".into(),
         Refusal::BadConfig => "Those settings are out of range.".into(),
-        Refusal::HumansMissing { have, want } => {
-            format!("Waiting for players: {have} of {want} humans are here.")
-        }
-        Refusal::TooFewPlayers => "A game needs at least 2 players.".into(),
         Refusal::NotInRound => "You are not in a round.".into(),
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Count {
-    Humans,
-    Bots,
-}
-
-/// `config` with no more bots than the scene its rounds are on seats.
+/// `config` with no more players than the scene its rounds are on seats.
 /// Applied after changing the scene or the mode.
 pub fn fitted(config: LobbyConfig) -> LobbyConfig {
     LobbyConfig {
-        bots: config.bots.min(max_bots(config.map())),
+        players: config.players.min(max_players(config.map())),
         ..config
     }
 }
 
-/// `config` with one more or one fewer of `count`, or `None` when the
-/// rules forbid it: 1 to `MAX_HUMANS` humans, 0 to the scene's
-/// `max_bots` bots, and at least 2 players in all.
-pub fn stepped(config: LobbyConfig, count: Count, up: bool) -> Option<LobbyConfig> {
-    let (value, max) = match count {
-        Count::Humans => (config.humans, MAX_HUMANS),
-        Count::Bots => (config.bots, max_bots(config.map())),
-    };
-    let value = if up {
-        value.checked_add(1).filter(|v| *v <= max)?
+/// `config` with one more or one fewer player, or `None` outside
+/// `MIN_PLAYERS` to the scene's `max_players`.
+pub fn players_stepped(config: LobbyConfig, up: bool) -> Option<LobbyConfig> {
+    let players = if up {
+        config.players.checked_add(1)?
     } else {
-        value.checked_sub(1)?
+        config.players.checked_sub(1)?
     };
-    let next = match count {
-        Count::Humans => LobbyConfig {
-            humans: value,
-            ..config
-        },
-        Count::Bots => LobbyConfig {
-            bots: value,
-            ..config
-        },
+    (MIN_PLAYERS..=max_players(config.map()))
+        .contains(&players)
+        .then_some(LobbyConfig { players, ..config })
+}
+
+/// How the room will split `config`'s players, for the host: the seekers it
+/// draws, or the sides.
+pub fn split(config: LobbyConfig) -> String {
+    let n = config.players;
+    let sides = match config.mode {
+        Mode::Arena | Mode::Royale => "everyone for themselves".to_owned(),
+        Mode::Hunger => "allies in pairs".to_owned(),
+        Mode::Warfront => {
+            let red = n.div_ceil(2);
+            format!("{red} red against {} blue", n - red)
+        }
+        Mode::Classic | Mode::Freeze | Mode::Zombie => {
+            // `authority::seat` draws one seeker, more on a big world, and
+            // leaves someone to hide.
+            let drawn =
+                |kind| seekers(kind, n as usize).clamp(1, (n as usize).saturating_sub(1).max(1));
+            let (lo, hi) = match config.map() {
+                Some(kind) => (drawn(kind), drawn(kind)),
+                None => SceneKind::ALL
+                    .into_iter()
+                    .map(drawn)
+                    .fold((usize::MAX, 0), |(lo, hi), k| (lo.min(k), hi.max(k))),
+            };
+            let s = if hi == 1 { "" } else { "s" };
+            if lo == hi {
+                format!("{hi} seeker{s}, picked at random")
+            } else {
+                format!("{lo}–{hi} seekers, picked at random")
+            }
+        }
     };
-    (next.humans >= 1 && next.humans + next.bots >= 2).then_some(next)
+    format!("{n} players · {sides}")
+}
+
+/// The roster's heading: humans here out of the round's players.
+pub fn roster_heading(humans: u8, players: u8) -> String {
+    let fill = if humans < players {
+        " (bots fill the rest)"
+    } else {
+        ""
+    };
+    format!("Players · {humans} of {players}{fill}")
 }
 
 /// `config` with the balance slider at `value`, snapped to its steps and
@@ -579,21 +601,6 @@ pub fn humans_here(roster: &[Member]) -> u8 {
     n.min(u8::MAX as usize) as u8
 }
 
-/// Why Start would be refused, judged from what this client knows.
-pub fn start_blocked(config: LobbyConfig, roster: &[Member]) -> Option<Refusal> {
-    let have = humans_here(roster);
-    if have < config.humans {
-        Some(Refusal::HumansMissing {
-            have,
-            want: config.humans,
-        })
-    } else if config.humans + config.bots < 2 {
-        Some(Refusal::TooFewPlayers)
-    } else {
-        None
-    }
-}
-
 /// A roster line: the name and what is special about the member.
 pub fn roster_line(m: &Member, you: PlayerId, host: Option<PlayerId>) -> String {
     let mut tags = Vec::new();
@@ -622,7 +629,7 @@ pub fn roster_line(m: &Member, you: PlayerId, host: Option<PlayerId>) -> String 
 #[cfg(test)]
 mod tests {
     use game::rules::{MAX_BIG_BOTS, MAX_BOTS};
-    use game::{AvatarView, Body, SceneKind, Seat, Tick, Vec2};
+    use game::{AvatarView, Body, Seat, Tick, Vec2};
 
     use super::*;
 
@@ -993,66 +1000,92 @@ mod tests {
     }
 
     #[test]
-    fn steppers_keep_one_human_and_two_players() {
-        let c = |humans, bots| LobbyConfig {
-            humans,
-            bots,
+    fn the_players_stepper_keeps_two_to_the_scenes_seats() {
+        let c = |players| LobbyConfig {
+            players,
+            scene: Some(SceneKind::Warfront),
             ..LobbyConfig::default()
         };
-        assert_eq!(stepped(c(1, 1), Count::Humans, false), None);
-        assert_eq!(stepped(c(1, 1), Count::Bots, false), None);
-        assert_eq!(stepped(c(2, 0), Count::Humans, false), None);
-        assert_eq!(stepped(c(2, 1), Count::Humans, false), Some(c(1, 1)));
-        assert_eq!(stepped(c(1, 1), Count::Bots, true), Some(c(1, 2)));
-        assert_eq!(stepped(c(MAX_HUMANS, 0), Count::Humans, true), None);
-        assert_eq!(stepped(c(1, MAX_BOTS), Count::Bots, true), None);
-        let river = |bots| LobbyConfig {
+        assert_eq!(players_stepped(c(2), false), None);
+        assert_eq!(players_stepped(c(2), true), Some(c(3)));
+        assert_eq!(players_stepped(c(MAX_BOTS + 1), true), None);
+        let river = |players| LobbyConfig {
             scene: Some(SceneKind::River),
-            ..c(1, bots)
+            ..c(players)
         };
         assert_eq!(
-            stepped(river(MAX_BOTS), Count::Bots, true),
-            Some(river(MAX_BOTS + 1))
+            players_stepped(river(MAX_BOTS + 1), true),
+            Some(river(MAX_BOTS + 2))
         );
-        assert_eq!(stepped(river(MAX_BIG_BOTS), Count::Bots, true), None);
+        assert_eq!(players_stepped(river(MAX_BIG_BOTS + 1), true), None);
         assert_eq!(
             fitted(LobbyConfig {
                 scene: Some(SceneKind::Warfront),
-                ..river(MAX_BIG_BOTS)
+                ..river(MAX_BIG_BOTS + 1)
             })
-            .bots,
-            MAX_BOTS
+            .players,
+            MAX_BOTS + 1
         );
-        assert_eq!(fitted(river(5)).bots, 5);
-        let island = fitted(LobbyConfig {
-            scene: Some(SceneKind::Royale),
-            ..river(MAX_BIG_BOTS)
-        });
-        assert_eq!(island.bots, MAX_BIG_BOTS, "the island seats as many");
-        let royale = |scene, bots| LobbyConfig {
+        assert_eq!(fitted(river(5)).players, 5);
+        let royale = |scene, players| LobbyConfig {
             scene,
             mode: Mode::Royale,
-            ..c(1, bots)
+            ..c(players)
         };
         assert_eq!(
-            stepped(royale(None, MAX_BOTS), Count::Bots, true),
-            Some(royale(None, MAX_BOTS + 1)),
+            players_stepped(royale(None, MAX_BOTS + 1), true),
+            Some(royale(None, MAX_BOTS + 2)),
             "a royale on no chosen scene plays the island"
         );
         assert_eq!(
             fitted(LobbyConfig {
                 mode: Mode::Classic,
-                ..royale(None, MAX_BIG_BOTS)
+                ..royale(None, MAX_BIG_BOTS + 1)
             })
-            .bots,
-            MAX_BOTS,
+            .players,
+            MAX_BOTS + 1,
             "leaving the royale for a random scene seats fewer"
         );
+    }
+
+    #[test]
+    fn the_split_says_how_the_room_will_pick_sides() {
+        let c = |players, mode, scene| LobbyConfig {
+            players,
+            mode,
+            scene,
+            ..LobbyConfig::default()
+        };
+        let park = Some(SceneKind::Park);
         assert_eq!(
-            fitted(royale(Some(SceneKind::Warfront), MAX_BIG_BOTS)).bots,
-            MAX_BOTS
+            split(c(4, Mode::Classic, park)),
+            "4 players · 1 seeker, picked at random"
         );
-        assert_eq!(stepped(c(2, 0), Count::Bots, false), None);
+        assert_eq!(
+            split(c(18, Mode::Zombie, Some(SceneKind::River))),
+            "18 players · 3 seekers, picked at random"
+        );
+        assert_eq!(
+            split(c(2, Mode::Classic, Some(SceneKind::River))),
+            "2 players · 1 seeker, picked at random"
+        );
+        assert_eq!(
+            split(c(18, Mode::Classic, None)),
+            "18 players · 1–3 seekers, picked at random"
+        );
+        assert_eq!(
+            split(c(5, Mode::Warfront, park)),
+            "5 players · 3 red against 2 blue"
+        );
+        assert_eq!(
+            split(c(6, Mode::Arena, park)),
+            "6 players · everyone for themselves"
+        );
+        assert_eq!(
+            roster_heading(1, 4),
+            "Players · 1 of 4 (bots fill the rest)"
+        );
+        assert_eq!(roster_heading(4, 4), "Players · 4 of 4");
     }
 
     #[test]
@@ -1066,30 +1099,6 @@ mod tests {
         assert_eq!(balance_label(0), "Even");
         assert_eq!(balance_label(30), "Seekers +30%");
         assert_eq!(balance_label(-100), "Hiders +100%");
-    }
-
-    #[test]
-    fn start_waits_for_every_human_seat() {
-        let roster = [
-            member(1, Control::Human, Link::Online),
-            member(2, Control::Human, Link::Away),
-            member(3, Control::Bot, Link::Online),
-        ];
-        let config = LobbyConfig {
-            humans: 2,
-            bots: 2,
-            ..LobbyConfig::default()
-        };
-        assert_eq!(
-            start_blocked(config, &roster),
-            Some(Refusal::HumansMissing { have: 1, want: 2 })
-        );
-        let one = LobbyConfig {
-            humans: 1,
-            ..config
-        };
-        assert_eq!(start_blocked(one, &roster), None);
-        assert!(refusal(Refusal::HumansMissing { have: 1, want: 2 }).contains("1 of 2"));
     }
 
     #[test]

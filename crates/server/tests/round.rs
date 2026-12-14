@@ -10,8 +10,7 @@ const FORWARD: Vec2 = Vec2::new(1.0, 0.0);
 
 fn config(humans: u8, bots: u8, hide_secs: u8, seek_secs: u16) -> LobbyConfig {
     LobbyConfig {
-        humans,
-        bots,
+        players: humans + bots,
         scene: Some(SceneKind::Park),
         seed: Some(7),
         hide_secs,

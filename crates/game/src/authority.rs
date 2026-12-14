@@ -24,9 +24,9 @@ use crate::rng::Rng;
 use crate::rooms;
 use crate::rules::{
     self as rules, Aim, Allegiance, COMBAT_HITS, Closing, DANGER_SECS, DOWN_SECS, DRINK_SECS,
-    Effect, FLASK_REFILL_SECS, FOOD_SECS, GRACE_TICKS, Landing, MAX_FLASKS, MAX_FOOD, MAX_HUMANS,
-    MAX_NAME, MAX_RACKS, RESPAWN_SECS, RESULTS_TICKS, TURN_SECS, Tuning, Vitals, WATER_SECS, Zone,
-    can_catch, can_thaw, closing_at, costume, eye, hostile, mobility, on_pedestal, picks_up,
+    Effect, FLASK_REFILL_SECS, FOOD_SECS, GRACE_TICKS, Landing, MAX_FLASKS, MAX_FOOD, MAX_NAME,
+    MAX_RACKS, MIN_PLAYERS, RESPAWN_SECS, RESULTS_TICKS, TURN_SECS, Tuning, Vitals, WATER_SECS,
+    Zone, can_catch, can_thaw, closing_at, costume, eye, hostile, mobility, on_pedestal, picks_up,
     reaches, rivals, secs, valid_balance, wields, within_reach,
 };
 use crate::weapon::Arms;
@@ -276,7 +276,7 @@ pub struct Room {
     config: LobbyConfig,
     host: Option<PlayerId>,
     humans: BTreeMap<PlayerId, Human>,
-    /// Stable bot ids, grown as `config.bots` asks for more.
+    /// Stable bot ids, grown as rounds need more.
     bots: Vec<PlayerId>,
     stage: Stage,
 }
@@ -380,7 +380,7 @@ impl Room {
                     self.push_roster(&mut step);
                 }
             },
-            ClientMsg::Start => match self.lobby_gate(from).and_then(|()| self.startable()) {
+            ClientMsg::Start => match self.lobby_gate(from) {
                 Err(why) => step.push(To::One(conn), &ServerMsg::Refused(why)),
                 Ok(()) => {
                     if let Some(seed) = self.config.seed {
@@ -507,7 +507,7 @@ impl Room {
             Stage::Round(r) => Some(r),
             Stage::Lobby => None,
         };
-        let mut lobby_seats = self.config.humans as usize;
+        let mut lobby_seats = self.config.players as usize;
         let mut out: Vec<Member> = self
             .humans
             .iter()
@@ -590,32 +590,19 @@ impl Room {
         }
     }
 
-    fn startable(&self) -> Result<(), Refusal> {
-        let have = self.connected().count().min(u8::MAX as usize) as u8;
-        let want = self.config.humans;
-        if have < want {
-            Err(Refusal::HumansMissing { have, want })
-        } else if u32::from(want) + u32::from(self.config.bots) < 2 {
-            Err(Refusal::TooFewPlayers)
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Seats the first `config.humans` connected humans and `config.bots`
-    /// bots on a fresh world. Falls back to the lobby when that is not a game.
+    /// Seats the first `config.players` connected humans and fills the
+    /// seats left with bots, on a fresh world. Falls back to the lobby when
+    /// no human is connected to play.
     fn start_round(&mut self, step: &mut Step) {
-        let humans: Vec<PlayerId> = self
-            .connected()
-            .map(|(id, _)| id)
-            .take(self.config.humans as usize)
-            .collect();
-        while self.bots.len() < self.config.bots as usize {
+        let players = self.config.players as usize;
+        let humans: Vec<PlayerId> = self.connected().map(|(id, _)| id).take(players).collect();
+        let wanted = players.saturating_sub(humans.len());
+        while self.bots.len() < wanted {
             let id = self.mint();
             self.bots.push(id);
         }
-        let bots = &self.bots[..self.config.bots as usize];
-        if humans.is_empty() || humans.len() + bots.len() < 2 {
+        let bots = &self.bots[..wanted];
+        if humans.is_empty() || humans.len() + bots.len() < MIN_PLAYERS as usize {
             self.stage = Stage::Lobby;
             self.push_roster(step);
             return;
@@ -1668,8 +1655,7 @@ fn all_ripe(n: usize) -> u64 {
 }
 
 fn valid(c: &LobbyConfig) -> bool {
-    (1..=MAX_HUMANS).contains(&c.humans)
-        && c.bots <= rules::max_bots(c.map())
+    (MIN_PLAYERS..=rules::max_players(c.map())).contains(&c.players)
         && c.hide_secs >= 1
         && c.seek_secs >= 1
         && valid_balance(c.balance)

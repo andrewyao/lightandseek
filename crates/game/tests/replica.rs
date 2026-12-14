@@ -104,8 +104,7 @@ fn seeking_at(latency: u32, balance: i8) -> (Link, PlayerId) {
             link.tick();
         }
         let config = LobbyConfig {
-            humans: 1,
-            bots: 1,
+            players: 2,
             scene: Some(SceneKind::Kitchen),
             seed: Some(seed),
             hide_secs: 1,
@@ -251,8 +250,7 @@ fn a_hider_sees_its_meters_the_food_and_the_danger_zone_closing_in() {
             link.tick();
         }
         let config = LobbyConfig {
-            humans: 1,
-            bots: 1,
+            players: 2,
             scene: Some(SceneKind::Park),
             seed: Some(seed),
             hide_secs: 1,

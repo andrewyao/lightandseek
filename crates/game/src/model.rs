@@ -378,8 +378,9 @@ impl Difficulty {
 /// also test knobs.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LobbyConfig {
-    pub humans: u8,
-    pub bots: u8,
+    /// The round's size, host included. Every connected human plays, up to
+    /// this many, and bots take the seats left over.
+    pub players: u8,
     /// `None` plays the mode's home scene, if it has one, else a random
     /// scene each round.
     pub scene: Option<SceneKind>,
@@ -407,8 +408,7 @@ impl LobbyConfig {
 impl Default for LobbyConfig {
     fn default() -> LobbyConfig {
         LobbyConfig {
-            humans: 1,
-            bots: 3,
+            players: 4,
             scene: None,
             seed: None,
             hide_secs: 15,
@@ -482,13 +482,6 @@ pub enum Refusal {
     NotInLobby,
     /// Outside the limits in `rules`.
     BadConfig,
-    /// `Start` needs exactly `want` connected humans.
-    HumansMissing {
-        have: u8,
-        want: u8,
-    },
-    /// `Start` needs at least 2 players.
-    TooFewPlayers,
     /// `SitOut` needs a round that has you in it.
     NotInRound,
 }

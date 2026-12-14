@@ -45,8 +45,8 @@ pub struct Lobby {
     pub is_host: bool,
     pub config: LobbyConfig,
     pub roster: Vec<String>,
-    /// Why Start would be refused right now.
-    pub blocked: Option<String>,
+    /// Humans connected now.
+    pub humans: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,7 +60,6 @@ pub struct Toast {
 pub struct Ui {
     pub screen: RwSignal<Screen>,
     pub gpu: RwSignal<String>,
-    pub name: RwSignal<String>,
     pub lobby: RwSignal<Option<Lobby>>,
     /// The room's last refusal, cleared by the next roster change.
     pub refused: RwSignal<Option<String>>,
@@ -79,11 +78,10 @@ pub struct Ui {
 }
 
 impl Ui {
-    pub fn new(name: String) -> Ui {
+    pub fn new() -> Ui {
         Ui {
             screen: RwSignal::new(Screen::Connecting),
             gpu: RwSignal::new("starting GPU".into()),
-            name: RwSignal::new(name),
             lobby: RwSignal::new(None),
             refused: RwSignal::new(None),
             hud: RwSignal::new(None),
@@ -506,7 +504,7 @@ pub fn sync(sh: &Shared) {
                     .iter()
                     .map(|m| ui::roster_line(m, view.you, view.host))
                     .collect(),
-                blocked: ui::start_blocked(view.config, view.roster).map(ui::refusal),
+                humans: ui::humans_here(view.roster),
             };
             let winner = match view.phase {
                 Phase::Results {
@@ -583,12 +581,6 @@ fn lost(sh: &Shared) {
     sync(sh);
     let sh = sh.clone();
     set_timeout(move || connect(&sh), Duration::from_millis(u64::from(wait)));
-}
-
-/// Changes the name by reconnecting as the same player.
-pub fn rename(sh: &Shared, name: String) {
-    sh.borrow_mut().session.name = name;
-    connect(sh);
 }
 
 /// Draws every animation frame for the life of the page.
