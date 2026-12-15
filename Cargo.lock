@@ -1517,7 +1517,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 [[package]]
 name = "lightaudio"
 version = "0.0.0"
-source = "git+https://github.com/andrewyao/lightrender?rev=840e60eb67fe43d7790e0b2c1ba5062560b66a53#840e60eb67fe43d7790e0b2c1ba5062560b66a53"
+source = "git+https://github.com/andrewyao/lightrender?rev=fd8b13ce7e9e8059d5c64305084294bd317ca244#fd8b13ce7e9e8059d5c64305084294bd317ca244"
 dependencies = [
  "wasm-bindgen",
  "web-sys",
@@ -1526,7 +1526,7 @@ dependencies = [
 [[package]]
 name = "lightmath"
 version = "0.0.0"
-source = "git+https://github.com/andrewyao/lightrender?rev=840e60eb67fe43d7790e0b2c1ba5062560b66a53#840e60eb67fe43d7790e0b2c1ba5062560b66a53"
+source = "git+https://github.com/andrewyao/lightrender?rev=fd8b13ce7e9e8059d5c64305084294bd317ca244#fd8b13ce7e9e8059d5c64305084294bd317ca244"
 dependencies = [
  "serde",
 ]
@@ -1534,11 +1534,12 @@ dependencies = [
 [[package]]
 name = "lightrender"
 version = "0.0.0"
-source = "git+https://github.com/andrewyao/lightrender?rev=840e60eb67fe43d7790e0b2c1ba5062560b66a53#840e60eb67fe43d7790e0b2c1ba5062560b66a53"
+source = "git+https://github.com/andrewyao/lightrender?rev=fd8b13ce7e9e8059d5c64305084294bd317ca244#fd8b13ce7e9e8059d5c64305084294bd317ca244"
 dependencies = [
  "bytemuck",
  "glam",
  "js-sys",
+ "naga",
  "png",
  "pollster",
  "wasm-bindgen",
@@ -1550,7 +1551,7 @@ dependencies = [
 [[package]]
 name = "lightrooms"
 version = "0.0.0"
-source = "git+https://github.com/andrewyao/lightrender?rev=840e60eb67fe43d7790e0b2c1ba5062560b66a53#840e60eb67fe43d7790e0b2c1ba5062560b66a53"
+source = "git+https://github.com/andrewyao/lightrender?rev=fd8b13ce7e9e8059d5c64305084294bd317ca244#fd8b13ce7e9e8059d5c64305084294bd317ca244"
 dependencies = [
  "axum",
  "futures",

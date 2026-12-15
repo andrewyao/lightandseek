@@ -57,6 +57,7 @@ pub fn install(files: Files<&[u8]>) -> Result<Installed, BadAsset> {
         beasts: files.beasts,
         models: &[files.props],
         info: &Model::ALL.map(|m| ModelInfo::plain(m.name())),
+        surfaces: None,
     })
 }
 
