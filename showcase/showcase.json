@@ -1,0 +1,10 @@
+{
+  "title": "Light & Seek",
+  "built": "November 2026",
+  "description": "Multiplayer hide-and-seek in the browser. Share a room link, pick a map, and hide from the seeker or hunt everyone down.",
+  "github": "https://github.com/andrewyao/lightandseek",
+  "open": {
+    "href": "/seek/",
+    "label": "Open lightandseek"
+  }
+}
