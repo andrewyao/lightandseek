@@ -778,7 +778,10 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 <button
                     class="start"
                     data-testid="start"
-                    on:click=move |_| sv.with_value(|sh| sh.borrow().start())
+                    on:click=move |_| {
+                        crate::usage::track("game_started");
+                        sv.with_value(|sh| sh.borrow().start());
+                    }
                 >
                     "Start"
                 </button>

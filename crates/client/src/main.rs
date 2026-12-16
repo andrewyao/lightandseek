@@ -10,6 +10,8 @@ mod collab;
 mod debug;
 #[cfg(target_arch = "wasm32")]
 mod play;
+#[cfg(target_arch = "wasm32")]
+mod usage;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
