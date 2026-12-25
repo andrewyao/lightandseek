@@ -471,6 +471,7 @@ impl Room {
     pub fn summary(&self) -> rooms::Summary {
         rooms::Summary {
             players: self.humans.len().min(u8::MAX as usize) as u8,
+            capacity: Some(self.config.players),
             host: self
                 .host
                 .and_then(|h| self.humans.get(&h))

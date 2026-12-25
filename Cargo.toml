@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/game", "crates/server", "crates/art", "crates/client", "crates/cloudflare"]
+members = ["crates/game", "crates/server", "crates/art", "crates/client", "crates/cloudflare", "crates/lightrooms"]
 
 [workspace.package]
 edition = "2024"
@@ -8,10 +8,11 @@ rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-# The shared renderer, room shells, geometry, and audio, at v0.7.0. `just link` builds against a sibling
+# The shared renderer, geometry, and audio, at v0.7.0. `just link` builds against a sibling
 # checkout instead, for working on both at once.
 lightrender = { git = "https://github.com/andrewyao/lightrender", rev = "fd8b13ce7e9e8059d5c64305084294bd317ca244" }
-lightrooms = { git = "https://github.com/andrewyao/lightrender", rev = "fd8b13ce7e9e8059d5c64305084294bd317ca244" }
+# Copied from lightrender at the same rev, plus `Summary::capacity`.
+lightrooms = { path = "crates/lightrooms" }
 lightmath = { git = "https://github.com/andrewyao/lightrender", rev = "fd8b13ce7e9e8059d5c64305084294bd317ca244" }
 lightaudio = { git = "https://github.com/andrewyao/lightrender", rev = "fd8b13ce7e9e8059d5c64305084294bd317ca244" }
 
