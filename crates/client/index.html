@@ -73,10 +73,12 @@
       .snack p { margin: 0 0 4px; }
       .snack .track { display: block; width: 180px; height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
       .snack .fill { display: block; height: 100%; background: #ffb347; }
-      .corner { position: absolute; top: 12px; right: 12px; z-index: 2; display: flex; gap: 6px; }
-      .corner button { background: rgba(14, 18, 24, 0.78); }
-      .speakers { position: absolute; left: 12px; top: 12px; z-index: 2; display: flex; gap: 6px; }
-      .speakers button { padding: 4px 10px; font-size: 12px; background: rgba(14, 18, 24, 0.78); }
+      .menu { position: absolute; top: 12px; right: 12px; z-index: 2; }
+      .menu .icon { display: block; width: 36px; height: 36px; margin-left: auto; padding: 0; font-size: 16px; line-height: 1; background: rgba(14, 18, 24, 0.78); }
+      .menu .icon.open { background: #f3efe6; color: #10141a; }
+      .menu-list { display: flex; flex-direction: column; gap: 4px; min-width: 150px; margin-top: 6px; padding: 6px; background: rgba(14, 18, 24, 0.92); border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 10px; }
+      .menu-list .audio-switches { flex-direction: column; }
+      .menu-list button { text-align: left; background: transparent; border-color: transparent; white-space: nowrap; }
       .hint { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); margin: 0; font-size: 12px; opacity: 0.7; text-shadow: 0 1px 2px #000; }
       .toasts { position: absolute; top: 96px; left: 50%; transform: translateX(-50%); list-style: none; margin: 0; padding: 0; z-index: 2; }
       .toasts li { background: rgba(226, 72, 59, 0.92); color: #fff; padding: 6px 14px; border-radius: 8px; margin-bottom: 6px; text-align: center; }
@@ -95,7 +97,7 @@
         box-shadow: inset 0 1px #ffffff1f, 0 22px 72px #0006;
         scrollbar-width: thin; scrollbar-color: #e2483b66 transparent;
       }
-      .lobby .eyebrow, .tile small {
+      .lobby .eyebrow {
         margin: 0 0 4px; color: #ff8a7a; text-transform: uppercase;
         font-size: 11px; font-weight: 750; letter-spacing: .16em;
       }
@@ -103,33 +105,26 @@
       .lobby h1 { font: 700 34px/1.12 Georgia, serif; letter-spacing: -.02em; color: #fff8ee; overflow-wrap: anywhere; }
       .lobby h2 { font-size: 11px; letter-spacing: .1em; color: #b8c4d4; opacity: 1; }
       .availability { margin: 8px 0 18px; color: #c4cedb; }
-      .browser { width: min(800px, 94%); }
-      .browser:has(.tile:nth-child(3):last-child) { width: min(614px, 94%); }
-      .browser:has(.tile:nth-child(2):last-child), .browser:has(.tile:only-child) { width: min(454px, 94%); }
-      .browser h1 { font-size: clamp(32px, 5vw, 44px); }
-      .rooms { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(156px, 100%), 1fr)); gap: 14px; }
+      .pitch { margin: 10px 0 0; max-width: 46ch; color: #c4cedb; font-size: 15px; line-height: 1.45; }
+      .browser { width: min(560px, 94%); text-align: center; }
+      .browser .pitch { margin: 14px auto 22px; }
+      .browser .refused { margin: 0 0 22px; }
+      .lobby h1.title { font-size: clamp(40px, 9vw, 68px); line-height: 1.02; }
+      .actions { display: flex; flex-wrap: wrap; gap: 12px; }
+      .actions .join { flex: 1 1 150px; }
+      .lobby .actions .start { flex: 1 1 100%; margin-top: 0; }
+      .browser .actions .start:only-child { font-size: 26px; padding-block: 20px; }
+      .lobby .join, .lobby .copy-invite { border-color: #ff8a7a99; background: #e2483b1a; color: #ffb3a8; font-weight: 650; }
+      .lobby .join { padding: 12px; font-size: 17px; }
+      .lobby :is(.join, .copy-invite, .name-chip):hover { background: #e2483b33; }
       .lobby button, .lobby input { border-radius: 10px; min-height: 38px; box-sizing: border-box; }
       .lobby :focus-visible { outline: 3px solid #ff8a7a; outline-offset: 3px; }
-      .lobby .tile {
-        aspect-ratio: 1; width: 100%; min-width: 0; display: flex; flex-direction: column;
-        justify-content: center; align-items: center; gap: 6px; padding: 10px;
-        background: linear-gradient(150deg, #ffffff10, #ffffff04); border: 1px solid #b8c4d444;
-        border-radius: 18px; transition: background .15s, border-color .15s;
-      }
-      .tile strong { font-size: 21px; }
-      .tile strong, .tile .host { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-      .tile .host { font-size: 12px; color: #b8c4d4; }
-      .tile small { padding: 4px 9px; border-radius: 99px; color: #9cf2c2; background: #16644677; font-size: 10px; }
-      .lobby .create { color: #ff8a7a; border: 2px dashed #ff8a7a99; background: #e2483b0d; font-weight: 650; }
-      .create span { font-size: 56px; font-weight: 300; line-height: 1; }
-      .lobby .tile:hover:enabled { border-color: #ff8a7a; background: #e2483b1f; }
       .lobby .label { opacity: 1; font-weight: 550; }
       .lobby input { background: #0b0e1399; font-size: 16px; border-color: #b8c4d43d; }
       .player-name { margin: 16px 0; }
       .player-name input { flex: 1; min-width: 0; }
       .controls { border: 0; border-block: 1px solid #b8c4d429; margin: 0; min-width: 0; padding: 4px 0; }
       .split { margin: 10px 0 0; color: #ffb3a8; font-weight: 650; }
-      .stepper .label { flex: 1; }
       .stepper button { width: 40px; font-size: 19px; }
       .stepper output { font-size: 17px; min-width: 34px; }
       .balance { margin-top: 14px; }
@@ -141,7 +136,7 @@
       .lobby details { margin-top: 8px; }
       .lobby summary { cursor: pointer; padding: 12px 0; color: #ffb3a8; font-weight: 600; }
       .lobby details .row:not(.choice) { justify-content: space-between; }
-      .lobby .roster { display: flex; flex-wrap: wrap; gap: 5px; }
+      .lobby .roster { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
       .lobby .roster li { background: #ffffff0e; padding: 6px 10px; border-radius: 8px; overflow-wrap: anywhere; }
       .lobby .start {
         width: 100%; padding: 14px; margin-top: 16px; border: 1px solid #ff8a7a;
@@ -152,11 +147,17 @@
       .lobby .start:disabled { opacity: .55; }
       .lobby .refused:empty { display: none; }
       .room-footer { display: flex; gap: 14px; align-items: center; justify-content: space-between; margin-top: 10px; }
+      .room-footer.centered { justify-content: center; }
+      .audio-switches { display: flex; gap: 4px; }
+      .invite { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 14px; }
+      .invite .copy-invite { flex: none; }
+      .invite .share { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      .players-head { display: flex; align-items: center; gap: 10px; min-height: 40px; margin-top: 10px; }
+      .players-head .label { flex: 1; font-size: 15px; }
+      .players-head .stepper { margin: 0; }
       .lobby .quiet { background: transparent; flex-shrink: 0; border-color: transparent; color: #d0d8e2; }
+      .lobby .name-chip { border-color: #ff8a7a66; background: #e2483b14; border-radius: 999px; padding-inline: 16px; }
       @media (max-width: 440px) {
-        .rooms { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-        .tile strong { font-size: 18px; }
-        .lobby .tile { font-size: 13px; gap: 4px; }
         .choice { gap: 4px; font-size: 13px; }
       }
       @media (max-height: 810px) {
@@ -173,7 +174,6 @@
         .weapon { top: 150px; }
         .toasts { top: 150px; width: calc(100% - 24px); }
         .minimap { top: 160px; }
-        .corner button, .speakers button { padding: 4px 8px; font-size: 12px; }
       }
       @media (pointer: coarse) {
         .hint { left: 24px; transform: none; bottom: 160px; width: calc(50% - 24px); text-align: left; }

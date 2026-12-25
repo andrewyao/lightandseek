@@ -12,10 +12,12 @@ use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use lightaudio::web::Mixer;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Element, KeyboardEvent, MouseEvent, PointerEvent};
 
+use crate::audio;
 use crate::collab::{self, Session};
 use crate::debug;
 use crate::play::{self, Play, Shared, Ui};
@@ -239,8 +241,9 @@ fn NameForm(name: RwSignal<String>, done: Callback<String>) -> impl IntoView {
                     }
                 }
             >
-                <p class="eyebrow">"Light & Seek"</p>
+                <p class="eyebrow">"Light & Seek · Multiplayer"</p>
                 <h1>"What's your name?"</h1>
+                <Pitch/>
                 <label class="row player-name">
                     <span class="label">"Name"</span>
                     <input
@@ -255,9 +258,98 @@ fn NameForm(name: RwSignal<String>, done: Callback<String>) -> impl IntoView {
                 <button class="start" data-testid="continue" disabled=blank>
                     "Continue"
                 </button>
+                <div class="room-footer centered">
+                    <HomeAudio/>
+                </div>
             </form>
         </main>
     }
+}
+
+/// What the game is, for someone arriving.
+#[component]
+fn Pitch() -> impl IntoView {
+    view! {
+        <p class="pitch" data-testid="pitch">
+            "A multiplayer game of hide and seek. Seekers hunt, hiders run, and "
+            "every mode changes what a catch means. Bots fill the empty seats."
+        </p>
+    }
+}
+
+/// The sound and music switches.
+#[component]
+fn AudioSwitches(
+    sound: Signal<bool>,
+    music: Signal<bool>,
+    flip_sound: Callback<()>,
+    flip_music: Callback<()>,
+) -> impl IntoView {
+    // On the name page they sit in its form, which a plain button submits.
+    view! {
+        <div class="audio-switches">
+            <button
+                type="button"
+                class="quiet"
+                data-testid="sound"
+                aria-pressed=move || sound.get().to_string()
+                on:mousedown=|e: MouseEvent| e.prevent_default()
+                on:click=move |_| flip_sound.run(())
+            >
+                {move || if sound.get() { "🔊 Sound on" } else { "🔇 Sound off" }}
+            </button>
+            <button
+                type="button"
+                class="quiet"
+                data-testid="music"
+                aria-pressed=move || music.get().to_string()
+                on:mousedown=|e: MouseEvent| e.prevent_default()
+                on:click=move |_| flip_music.run(())
+            >
+                {move || if music.get() { "♪ Music on" } else { "♪ Music off" }}
+            </button>
+        </div>
+    }
+}
+
+/// The switches before any room. Nothing plays yet, so they only keep the
+/// choice in `localStorage`, where the room's speakers read it.
+#[component]
+fn HomeAudio() -> impl IntoView {
+    let mixer = StoredValue::new_local(Mixer::new(audio::APP));
+    let sound = RwSignal::new(mixer.with_value(Mixer::sound_on));
+    let music = RwSignal::new(mixer.with_value(Mixer::music_on));
+    let flip_sound = Callback::new(move |()| {
+        let on = !sound.get_untracked();
+        mixer.update_value(|m| m.set_sound(on));
+        sound.set(on);
+    });
+    let flip_music = Callback::new(move |()| {
+        let on = !music.get_untracked();
+        mixer.update_value(|m| m.set_music(on));
+        music.set(on);
+    });
+    view! { <AudioSwitches sound=sound.into() music=music.into() flip_sound flip_music/> }
+}
+
+/// The switches in a room, on its own speakers.
+#[component]
+fn RoomAudio(sv: Sv, ui: Ui) -> impl IntoView {
+    let flip_sound = Callback::new(move |()| {
+        sv.with_value(|sh| {
+            let audio = &mut sh.borrow_mut().audio;
+            let on = !audio.sound_on();
+            audio.set_sound(on);
+        })
+    });
+    let flip_music = Callback::new(move |()| {
+        sv.with_value(|sh| {
+            let audio = &mut sh.borrow_mut().audio;
+            let on = !audio.music_on();
+            audio.set_music(on);
+        })
+    });
+    view! { <AudioSwitches sound=ui.sound.into() music=ui.music.into() flip_sound flip_music/> }
 }
 
 /// How often the home page asks for the room list.
@@ -277,9 +369,9 @@ async fn fetch_listing() -> Option<Listing> {
     serde_json::from_str(&text).ok()
 }
 
-/// The room list. Browsing does not open a game socket or take a seat;
-/// picking a room, or a new one, enters it under the player's name. The
-/// first one into a room hosts it.
+/// A new game, or a room to join. Looking does not open a game socket or
+/// take a seat; pressing a button enters the room under the player's name.
+/// The first one into a room hosts it.
 #[component]
 fn Home(
     name: RwSignal<String>,
@@ -315,7 +407,6 @@ fn Home(
             "Cannot reach the server. Retrying…"
         }
     };
-    let next = move || listing.get().and_then(|l| rooms::next_room(&l));
     // Pushes the room's shareable URL without reloading, then enters it.
     let enter = move |room: String| {
         if web_sys::window()
@@ -330,69 +421,78 @@ fn Home(
             notice.set(Some("Could not open the room. Please try again.".into()));
         }
     };
+    let actions = move || {
+        let Some(l) = listing.get() else {
+            return view! {
+                <p class="availability" data-testid="room-count">{status}</p>
+            }
+            .into_any();
+        };
+        let (new, open) = rooms::choices(&l);
+        let note = (new.is_none() && open.is_empty())
+            .then_some("Every room is busy. Check back in a moment.");
+        let label = if open.is_empty() {
+            "Start Game"
+        } else {
+            "Start new Game"
+        };
+        let joins = open
+            .into_iter()
+            .map(|room| {
+                let room = room.to_owned();
+                let title = rooms::title(&room);
+                view! {
+                    <button
+                        class="join"
+                        data-testid=format!("room-{room}")
+                        on:click=move |_| enter(room.clone())
+                    >
+                        {format!("Join {title}")}
+                    </button>
+                }
+            })
+            .collect_view();
+        view! {
+            <div class="actions" data-testid="rooms">
+                {new
+                    .map(|room| {
+                        view! {
+                            <button
+                                class="start"
+                                data-testid="create"
+                                on:click=move |_| enter(room.clone())
+                            >
+                                {label}
+                            </button>
+                        }
+                    })}
+                {joins}
+            </div>
+            {note.map(|n| view! { <p class="availability" data-testid="room-count">{n}</p> })}
+        }
+        .into_any()
+    };
     view! {
         <main class="app home">
             <section class="card lobby browser" data-testid="home">
-                <p class="eyebrow">"Light & Seek"</p>
-                <h1>"Choose a room"</h1>
-                <p class="availability" data-testid="room-count">
-                    {move || match listing.get() {
-                        None => status().to_owned(),
-                        Some(l) => rooms::availability(&l),
-                    }}
-                </p>
+                <h1 class="title">"Light & Seek"</h1>
+                <Pitch/>
                 <p class="refused" role="status" data-testid="home-refused">
                     {move || notice.get()}
                 </p>
-                <div class="rooms" data-testid="rooms">
+                {actions}
+                <div class="room-footer centered">
                     <button
-                        class="tile create"
-                        aria-label="Create room"
-                        data-testid="create"
-                        disabled=move || next().is_none()
-                        on:click=move |_| {
-                            if let Some(room) = next() {
-                                enter(room)
-                            }
-                        }
+                        class="quiet name-chip"
+                        data-testid="change-name"
+                        title="Change name"
+                        on:click=move |_| naming.set(true)
                     >
-                        <span aria-hidden="true">"+"</span>
-                        "New room"
-                    </button>
-                    {move || {
-                        listing
-                            .get()
-                            .map(|l| {
-                                l.rooms
-                                    .into_iter()
-                                    .map(|r| {
-                                        let room = r.name.clone();
-                                        view! {
-                                            <button
-                                                class="tile"
-                                                data-testid=format!("room-{}", r.name)
-                                                on:click=move |_| enter(room.clone())
-                                            >
-                                                <small>{rooms::stage(&r.summary)}</small>
-                                                <strong>{rooms::title(&r.name)}</strong>
-                                                <span>{rooms::occupancy(&r.summary)}</span>
-                                                <span class="host">
-                                                    {r.summary.host.map(|h| format!("Host · {h}"))}
-                                                </span>
-                                            </button>
-                                        }
-                                    })
-                                    .collect_view()
-                            })
-                    }}
-                </div>
-                <div class="room-footer">
-                    <span class="note" data-testid="playing-as">
                         {move || format!("Playing as {}", name.get())}
-                    </span>
-                    <button class="quiet" data-testid="change-name" on:click=move |_| naming.set(true)>
-                        "Change name"
                     </button>
+                </div>
+                <div class="room-footer centered">
+                    <HomeAudio/>
                 </div>
             </section>
         </main>
@@ -541,7 +641,6 @@ fn PlayersStepper(config: Signal<LobbyConfig>, send: Callback<LobbyConfig>) -> i
     let step = move |up: bool| ui::players_stepped(config.get(), up);
     view! {
         <div class="stepper">
-            <span class="label">"Players"</span>
             <button
                 aria-label="Decrease Players"
                 data-testid="players-minus"
@@ -632,11 +731,11 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
     let share = web_sys::window()
         .and_then(|w| w.location().href().ok())
         .unwrap_or_default();
+    let copied = RwSignal::new(None);
 
     let host_controls = move || {
         view! {
             <fieldset class="controls" data-testid="host-controls">
-                <PlayersStepper config send/>
                 <div class="row choice">
                     <span class="label">"Mode"</span>
                     {Mode::ALL
@@ -806,12 +905,21 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
 
     view! {
         <section class="card lobby" data-testid="lobby">
-            <p class="eyebrow">{move || if is_host() { "Host a game" } else { "Game lobby" }}</p>
-            <h1>{rooms::title(&room)}</h1>
-            <Show when=move || is_host() && !ui.benched.get()>{host_controls}</Show>
-            <h2 data-testid="roster-heading">
-                {move || ui.lobby.get().map(|l| ui::roster_heading(l.humans, config.get().players))}
-            </h2>
+            <h1>
+                {move || if is_host() { "Host a game in " } else { "Playing in " }}
+                {rooms::title(&room)}
+            </h1>
+            <div class="players-head">
+                <span class="label" data-testid="roster-heading">
+                    {move || {
+                        let joined = ui.lobby.get().map_or(0, |l| l.humans);
+                        ui::players_label(joined, config.get().players)
+                    }}
+                </span>
+                <Show when=move || is_host() && !ui.benched.get()>
+                    <PlayersStepper config send/>
+                </Show>
+            </div>
             <ul class="roster" data-testid="roster">
                 {move || {
                     ui.lobby
@@ -823,6 +931,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         .collect_view()
                 }}
             </ul>
+            <Show when=move || is_host() && !ui.benched.get()>{host_controls}</Show>
             {move || {
                 if ui.benched.get() {
                     benched().into_any()
@@ -833,8 +942,25 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 }
             }}
             <p class="refused" data-testid="refused">{move || ui.refused.get()}</p>
-            <div class="room-footer">
+            <div class="invite" data-testid="invite">
+                <button
+                    class="copy-invite"
+                    data-testid="copy-invite"
+                    on:click={
+                        let link = share.clone();
+                        move |_| copy_link(&link, copied)
+                    }
+                >
+                    {move || match copied.get() {
+                        None => "Copy invite link",
+                        Some(true) => "Link copied! Send it to friends",
+                        Some(false) => "Copy the address bar to invite friends",
+                    }}
+                </button>
                 <span class="share">{share}</span>
+            </div>
+            <div class="room-footer">
+                <RoomAudio sv ui/>
                 <button
                     class="quiet"
                     data-testid="leave-room"
@@ -848,71 +974,81 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
     }
 }
 
-fn clock(seconds: u32) -> String {
-    format!("{}:{:02}", seconds / 60, seconds % 60)
+/// Puts the room's link on the clipboard and says for two seconds that it
+/// did. A page served over plain http on a LAN has no clipboard, so there the
+/// button points at the address bar instead of claiming a copy.
+fn copy_link(link: &str, copied: RwSignal<Option<bool>>) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let navigator = window.navigator();
+    let has_clipboard =
+        js_sys::Reflect::get(&navigator, &"clipboard".into()).is_ok_and(|c| !c.is_undefined());
+    if !has_clipboard {
+        copied.set(Some(false));
+        return;
+    }
+    let written = navigator.clipboard().write_text(link);
+    spawn_local(async move {
+        copied.try_set(Some(JsFuture::from(written).await.is_ok()));
+        set_timeout(
+            move || {
+                copied.try_set(None);
+            },
+            Duration::from_secs(2),
+        );
+    });
 }
 
-/// The host's way out of a round, back to the lobby's settings.
-#[component]
-fn ToLobby(sv: Sv, ui: Ui, label: &'static str) -> impl IntoView {
-    let is_host = move || ui.lobby.get().is_some_and(|l| l.is_host);
-    view! {
-        <Show when=is_host>
-            <button
-                class="to-lobby"
-                data-testid="to-lobby"
-                title="End the round for everyone and change settings"
-                on:click=move |_| sv.with_value(|sh| sh.borrow().to_lobby())
-            >
-                {label}
-            </button>
-        </Show>
-    }
+fn clock(seconds: u32) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 #[component]
 fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
     let hud = move || ui.hud.get();
+    let is_host = move || ui.lobby.get().is_some_and(|l| l.is_host);
+    let menu = RwSignal::new(false);
     view! {
-        <div class="corner">
+        <div class="menu">
             <button
-                data-testid="leave-round"
-                title="Leave this round and wait in the room's lobby"
-                on:click=move |_| sv.with_value(|sh| sh.borrow_mut().sit_out())
-            >
-                "Leave round"
-            </button>
-            <ToLobby sv ui label="Lobby"/>
-        </div>
-        <div class="speakers">
-            <button
-                data-testid="sound"
-                title="Sound effects"
+                class="icon"
+                class:open=menu
+                data-testid="menu"
+                title="Menu"
+                aria-label="Menu"
+                aria-expanded=move || menu.get().to_string()
                 on:mousedown=|e: MouseEvent| e.prevent_default()
-                on:click=move |_| {
-                    sv.with_value(|sh| {
-                        let audio = &mut sh.borrow_mut().audio;
-                        let on = !audio.sound_on();
-                        audio.set_sound(on);
-                    })
-                }
+                on:click=move |_| menu.update(|m| *m = !*m)
             >
-                {move || if ui.sound.get() { "Sound on" } else { "Sound off" }}
+                "☰"
             </button>
-            <button
-                data-testid="music"
-                title="Music (M)"
-                on:mousedown=|e: MouseEvent| e.prevent_default()
-                on:click=move |_| {
-                    sv.with_value(|sh| {
-                        let audio = &mut sh.borrow_mut().audio;
-                        let on = !audio.music_on();
-                        audio.set_music(on);
-                    })
-                }
-            >
-                {move || if ui.music.get() { "Music on" } else { "Music off" }}
-            </button>
+            <Show when=move || menu.get()>
+                <div class="menu-list" data-testid="menu-list">
+                    <RoomAudio sv ui/>
+                    <button
+                        data-testid="leave-round"
+                        title=move || {
+                            if is_host() {
+                                "End the round for everyone and change settings"
+                            } else {
+                                "Leave this round and wait in the room's lobby"
+                            }
+                        }
+                        on:click=move |_| {
+                            sv.with_value(|sh| {
+                                if is_host() {
+                                    sh.borrow().to_lobby()
+                                } else {
+                                    sh.borrow_mut().sit_out()
+                                }
+                            })
+                        }
+                    >
+                        "Leave"
+                    </button>
+                </div>
+            </Show>
         </div>
         <MinimapPanel ui/>
         {move || {
@@ -1129,6 +1265,7 @@ fn TouchControls(sv: Sv, ui: Ui) -> impl IntoView {
 
 #[component]
 fn ResultsPanel(sv: Sv, ui: Ui) -> impl IntoView {
+    let is_host = move || ui.lobby.get().is_some_and(|l| l.is_host);
     view! {
         <section class="card center results" data-testid="results">
             <h1 data-testid="winner">{move || ui.winner.get().unwrap_or_default()}</h1>
@@ -1152,7 +1289,15 @@ fn ResultsPanel(sv: Sv, ui: Ui) -> impl IntoView {
                 }}
             </ul>
             <div class="row">
-                <ToLobby sv ui label="Back to lobby"/>
+                <Show when=is_host>
+                    <button
+                        data-testid="to-lobby"
+                        title="End the round for everyone and change settings"
+                        on:click=move |_| sv.with_value(|sh| sh.borrow().to_lobby())
+                    >
+                        "Back to lobby"
+                    </button>
+                </Show>
                 <button
                     data-testid="leave-room"
                     on:click=move |_| play::leave_room(&sv.get_value())

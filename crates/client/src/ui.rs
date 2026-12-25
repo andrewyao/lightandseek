@@ -561,14 +561,9 @@ pub fn split(config: LobbyConfig) -> String {
     format!("{n} players · {sides}")
 }
 
-/// The roster's heading: humans here out of the round's players.
-pub fn roster_heading(humans: u8, players: u8) -> String {
-    let fill = if humans < players {
-        " (bots fill the rest)"
-    } else {
-        ""
-    };
-    format!("Players · {humans} of {players}{fill}")
+/// The lobby's player count: humans here out of the round's players.
+pub fn players_label(humans: u8, players: u8) -> String {
+    format!("Players ({humans}/{players})")
 }
 
 /// `config` with the balance slider at `value`, snapped to its steps and
@@ -1081,11 +1076,7 @@ mod tests {
             split(c(6, Mode::Arena, park)),
             "6 players · everyone for themselves"
         );
-        assert_eq!(
-            roster_heading(1, 4),
-            "Players · 1 of 4 (bots fill the rest)"
-        );
-        assert_eq!(roster_heading(4, 4), "Players · 4 of 4");
+        assert_eq!(players_label(1, 4), "Players (1/4)");
     }
 
     #[test]
