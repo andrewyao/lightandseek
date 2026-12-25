@@ -66,8 +66,8 @@ pub struct Ui {
     pub hud: RwSignal<Option<Hud>>,
     pub winner: RwSignal<Option<String>>,
     pub toasts: RwSignal<Vec<Toast>>,
-    /// You left the running round and wait in the lobby for the next one.
-    pub benched: RwSignal<bool>,
+    /// You left the round and wait in the lobby for the next one.
+    pub bench: RwSignal<Option<ui::Bench>>,
     /// The touch stick's knob from its centre, in CSS pixels.
     pub stick: RwSignal<[f64; 2]>,
     pub sound: RwSignal<bool>,
@@ -87,7 +87,7 @@ impl Ui {
             hud: RwSignal::new(None),
             winner: RwSignal::new(None),
             toasts: RwSignal::new(Vec::new()),
-            benched: RwSignal::new(false),
+            bench: RwSignal::new(None),
             stick: RwSignal::new([0.0, 0.0]),
             sound: RwSignal::new(true),
             music: RwSignal::new(true),
@@ -491,8 +491,8 @@ pub fn sync(sh: &Shared) {
     if perf.is_some() {
         p.perf_at = now;
     }
-    let (screen, lobby, hud, winner, camera, map) = match p.session.replica() {
-        None => (Screen::Connecting, None, None, None, camera, None),
+    let (screen, lobby, bench, hud, winner, camera, map) = match p.session.replica() {
+        None => (Screen::Connecting, None, None, None, None, camera, None),
         Some(r) => {
             let view = r.view(now);
             let camera = camera.resolve(&view);
@@ -515,6 +515,7 @@ pub fn sync(sh: &Shared) {
             (
                 Screen::of(Some(&view)).benched(benched),
                 Some(lobby),
+                benched.then(|| ui::bench(&view)),
                 Some(ui::hud(&view, camera)),
                 winner,
                 camera,
@@ -533,7 +534,7 @@ pub fn sync(sh: &Shared) {
     set(ui.gpu, gpu);
     set(ui.sound, sound);
     set(ui.music, music);
-    set(ui.benched, benched);
+    set(ui.bench, bench);
     if let Some(perf) = perf {
         set(ui.perf, perf);
     }

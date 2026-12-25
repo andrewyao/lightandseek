@@ -191,7 +191,7 @@ fn jump_button(sv: Sv, e: &PointerEvent, down: bool) {
 }
 
 /// A new player names themselves first. A shared room URL then opens that
-/// room straight away; otherwise the room list does.
+/// room straight away; otherwise Home opens.
 #[component]
 pub fn App() -> impl IntoView {
     let hash = web_sys::window()
@@ -887,17 +887,19 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
             </div>
         }
     };
+    // Memoized, so the note's countdown does not rebuild the button under it.
+    let is_benched = Memo::new(move |_| ui.bench.with(Option::is_some));
     let benched = move || {
         view! {
             <p class="note" data-testid="benched">
-                "A round is running. You'll play in the next one."
+                {move || ui.bench.get().map(|b| b.note)}
             </p>
             <div class="row">
                 <button
                     data-testid="watch"
                     on:click=move |_| sv.with_value(|sh| sh.borrow_mut().watch())
                 >
-                    "Watch the round"
+                    {move || ui.bench.get().map(|b| b.watch)}
                 </button>
             </div>
         }
@@ -916,7 +918,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         ui::players_label(joined, config.get().players)
                     }}
                 </span>
-                <Show when=move || is_host() && !ui.benched.get()>
+                <Show when=move || is_host() && !is_benched.get()>
                     <PlayersStepper config send/>
                 </Show>
             </div>
@@ -931,9 +933,9 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         .collect_view()
                 }}
             </ul>
-            <Show when=move || is_host() && !ui.benched.get()>{host_controls}</Show>
+            <Show when=move || is_host() && !is_benched.get()>{host_controls}</Show>
             {move || {
-                if ui.benched.get() {
+                if is_benched.get() {
                     benched().into_any()
                 } else if is_host() {
                     start().into_any()
@@ -964,7 +966,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                 <button
                     class="quiet"
                     data-testid="leave-room"
-                    title="Leave this room for the room list"
+                    title="Leave this room and go back to Home"
                     on:click=move |_| play::leave_room(&sv.get_value())
                 >
                     "Leave room"

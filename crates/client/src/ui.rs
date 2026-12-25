@@ -40,6 +40,50 @@ impl Screen {
     }
 }
 
+/// What the lobby tells a player who left the round, while the round goes on
+/// and while its results show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bench {
+    pub note: String,
+    /// The label of the button back to what the others see.
+    pub watch: &'static str,
+}
+
+pub fn bench(view: &ViewState<'_>) -> Bench {
+    // The room seats its connected humans by id, up to the player count.
+    let ahead = view
+        .roster
+        .iter()
+        .filter(|m| m.control == Control::Human && m.link == Link::Online && m.id < view.you)
+        .count();
+    let seated = ahead < usize::from(view.config.players);
+    match view.phase {
+        Phase::Results { .. } => Bench {
+            note: format!(
+                "The round is over. The next one starts in {} s, and {}.",
+                view.seconds_left.ceil() as u32,
+                if seated {
+                    "you'll play in it"
+                } else {
+                    "it is full, so you'll watch"
+                }
+            ),
+            watch: "See the results",
+        },
+        _ => Bench {
+            note: format!(
+                "A round is running. {}.",
+                if seated {
+                    "You'll play in the next one"
+                } else {
+                    "The next one is full, so you'll watch it"
+                }
+            ),
+            watch: "Watch the round",
+        },
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Camera {
     /// Behind your own avatar.
@@ -710,6 +754,45 @@ mod tests {
         assert_eq!(Screen::Results.benched(true), Screen::Lobby);
         assert_eq!(Screen::Game.benched(false), Screen::Game);
         assert_eq!(Screen::Connecting.benched(true), Screen::Connecting);
+    }
+
+    #[test]
+    fn a_player_who_left_the_round_reads_whether_it_is_over_and_if_they_play_next() {
+        let roster: Vec<Member> = (0..3)
+            .map(|id| member(id, Control::Human, Link::Online))
+            .collect();
+        let results = Phase::Results {
+            until: Tick(9),
+            winner: Role::Hider,
+            champion: None,
+        };
+        let running = bench(&view(&roster, SEEKING, None, Vec::new()));
+        assert_eq!(
+            running.note,
+            "A round is running. You'll play in the next one."
+        );
+        assert_eq!(running.watch, "Watch the round");
+
+        let mut over = view(&roster, results, None, Vec::new());
+        assert_eq!(
+            bench(&over).note,
+            "The round is over. The next one starts in 3 s, and you'll play in it."
+        );
+        assert_eq!(bench(&over).watch, "See the results");
+
+        over.you = PlayerId(2);
+        over.config.players = 2;
+        assert_eq!(
+            bench(&over).note,
+            "The round is over. The next one starts in 3 s, and it is full, so you'll watch."
+        );
+        let one_away = [
+            member(0, Control::Human, Link::Away),
+            member(1, Control::Human, Link::Online),
+            member(2, Control::Human, Link::Online),
+        ];
+        over.roster = &one_away;
+        assert!(bench(&over).note.contains("you'll play in it"));
     }
 
     #[test]
