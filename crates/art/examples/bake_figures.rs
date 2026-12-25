@@ -278,12 +278,16 @@ fn decode_png(bytes: &[u8]) -> Result<Rgba> {
     let pixels = match info.color_type {
         png::ColorType::Rgba => buf[..texels * 4].to_vec(),
         png::ColorType::Rgb => buf[..texels * 3]
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|c| [c[0], c[1], c[2], 255])
             .collect(),
         png::ColorType::Grayscale => buf[..texels].iter().flat_map(|&g| [g, g, g, 255]).collect(),
         png::ColorType::GrayscaleAlpha => buf[..texels * 2]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|c| [c[0], c[0], c[0], c[1]])
             .collect(),
         other => return Err(format!("a {other:?} texture").into()),
@@ -373,7 +377,7 @@ fn underwear(t: [u8; 4]) -> bool {
 /// and scales the dyed texels so their mean luminance is `DYE_LUMA`.
 fn mark_dye(image: &mut Rgba, dye: Dye) {
     let mut dyed = Vec::new();
-    for (i, t) in image.pixels.chunks_exact_mut(4).enumerate() {
+    for (i, t) in image.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let texel = [t[0], t[1], t[2], t[3]];
         let on = match dye {
             Dye::None => false,
