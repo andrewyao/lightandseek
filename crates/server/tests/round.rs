@@ -201,3 +201,41 @@ async fn a_solo_player_who_reloads_mid_round_gets_the_same_round_back() {
     drop(view);
     server.shutdown().await.unwrap();
 }
+
+/// A guest who left the round inherits the room while it still runs. Their
+/// page then sends all three frames at once.
+#[tokio::test]
+async fn a_new_host_starts_a_fresh_round_with_new_settings_while_one_runs() {
+    let server = common::start().await;
+    let mut a = Client::connect(server.addr(), "a").await;
+    let mut b = Client::connect(server.addr(), "b").await;
+    let mut c = Client::connect(server.addr(), "c").await;
+    let idb = b.rep.you();
+    host_starts(&mut a, config(3, 2, 3, 60)).await;
+    play(&mut [&mut b, &mut c], 15, |cs| {
+        cs.iter().all(|c| c.view().me.is_some())
+    })
+    .await;
+    b.send(&Replica::sit_out()).await;
+    a.send(&Replica::leave()).await;
+    a.closed().await;
+    play(&mut [&mut b, &mut c], 15, |cs| {
+        cs.iter().all(|c| c.view().host == Some(idb)) && cs[0].view().me.is_none()
+    })
+    .await;
+    assert_ne!(c.view().phase, Phase::Lobby, "the round is not called off");
+
+    c.events.clear();
+    b.send(&Replica::to_lobby()).await;
+    b.send(&Replica::configure(config(2, 4, 3, 60))).await;
+    b.send(&Replica::start()).await;
+    play(&mut [&mut b, &mut c], 15, |cs| {
+        cs.iter().all(|c| {
+            let v = c.view();
+            v.me.is_some() && v.config.players == 6 && got(c, |e| *e == Event::RoundStart)
+        })
+    })
+    .await;
+    assert!(!got(&b, |e| matches!(e, Event::Refused(_))));
+    server.shutdown().await.unwrap();
+}

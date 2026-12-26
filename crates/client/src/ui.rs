@@ -6,9 +6,9 @@ use game::rules::{
     within_reach,
 };
 use game::{
-    Arms, AvatarView, Beast, Cause, Control, Costume, Difficulty, Dish, Edge, Link, LobbyConfig,
-    Member, Mode, Notice, Phase, PlayerId, Potion, Refusal, Role, SceneKind, Status, Threat,
-    ViewState, Vitals, Weapon,
+    Arms, AvatarView, Beast, Cause, Control, Costume, Difficulty, Dish, Edge, Frame, Link,
+    LobbyConfig, Member, Mode, Notice, Phase, PlayerId, Potion, Refusal, Replica, Role, SceneKind,
+    Status, Threat, ViewState, Vitals, Weapon,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -40,11 +40,17 @@ impl Screen {
     }
 }
 
+/// How long before the next round starts by itself a host's waiting edits go
+/// in. Everyone else keeps the results until then.
+const LAST_CALL_SECS: f32 = 2.0;
+
 /// What the lobby tells a player who left the round, while the round goes on
 /// and while its results show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bench {
     pub note: String,
+    /// The next round is about to start by itself.
+    pub ending: bool,
     /// The label of the button back to what the others see.
     pub watch: &'static str,
 }
@@ -57,18 +63,27 @@ pub fn bench(view: &ViewState<'_>) -> Bench {
         .filter(|m| m.control == Control::Human && m.link == Link::Online && m.id < view.you)
         .count();
     let seated = ahead < usize::from(view.config.players);
+    let hosting = view.host == Some(view.you);
     match view.phase {
         Phase::Results { .. } => Bench {
             note: format!(
-                "The round is over. The next one starts in {} s, and {}.",
+                "The round is over. The next one starts in {} s{}.",
                 view.seconds_left.ceil() as u32,
-                if seated {
-                    "you'll play in it"
+                if hosting {
+                    ". Press Start to begin now with these settings"
+                } else if seated {
+                    ", and you'll play in it"
                 } else {
-                    "it is full, so you'll watch"
+                    ", and it is full, so you'll watch"
                 }
             ),
+            ending: view.seconds_left <= LAST_CALL_SECS,
             watch: "See the results",
+        },
+        _ if hosting => Bench {
+            note: "A round is running. Start ends it for everyone and begins a new one with these settings.".into(),
+            ending: false,
+            watch: "Watch the round",
         },
         _ => Bench {
             note: format!(
@@ -79,9 +94,57 @@ pub fn bench(view: &ViewState<'_>) -> Bench {
                     "The next one is full, so you'll watch it"
                 }
             ),
+            ending: false,
             watch: "Watch the round",
         },
     }
+}
+
+/// What the lobby offers besides the invite and the way out.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Offers {
+    /// The settings and Start.
+    pub hosting: bool,
+    /// The note about the round you left, and the button back to it.
+    pub round: bool,
+    /// "Waiting for the host to start…"
+    pub waiting: bool,
+}
+
+/// The host always gets the settings, even one who left the round as a guest
+/// and was handed the room while it ran.
+pub fn offers(is_host: bool, benched: bool) -> Offers {
+    Offers {
+        hosting: is_host,
+        round: benched,
+        waiting: !is_host && !benched,
+    }
+}
+
+/// The line shown over the round when the room passes from `old` to another
+/// host. In the lobby the title, the player list, and the settings say it.
+pub fn new_host(old: Option<PlayerId>, view: &ViewState<'_>) -> Option<String> {
+    let host = view.host?;
+    if old? == host || view.phase == Phase::Lobby {
+        None
+    } else if host == view.you {
+        Some("You are the host now".into())
+    } else {
+        Some(format!("{} is the host now", name_of(view.roster, host)))
+    }
+}
+
+/// What Start sends. The room takes settings only in its lobby, and going
+/// there ends the round for everyone, so the edits of a host who left the round
+/// wait until now.
+pub fn start_frames(edit: Option<LobbyConfig>, benched: bool) -> Vec<Frame> {
+    let mut frames = Vec::new();
+    if benched {
+        frames.push(Replica::to_lobby());
+        frames.extend(edit.map(Replica::configure));
+    }
+    frames.push(Replica::start());
+    frames
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -766,7 +829,9 @@ mod tests {
             winner: Role::Hider,
             champion: None,
         };
-        let running = bench(&view(&roster, SEEKING, None, Vec::new()));
+        let mut running = view(&roster, SEEKING, None, Vec::new());
+        running.host = Some(PlayerId(0));
+        let running = bench(&running);
         assert_eq!(
             running.note,
             "A round is running. You'll play in the next one."
@@ -774,6 +839,7 @@ mod tests {
         assert_eq!(running.watch, "Watch the round");
 
         let mut over = view(&roster, results, None, Vec::new());
+        over.host = Some(PlayerId(0));
         assert_eq!(
             bench(&over).note,
             "The round is over. The next one starts in 3 s, and you'll play in it."
@@ -793,6 +859,92 @@ mod tests {
         ];
         over.roster = &one_away;
         assert!(bench(&over).note.contains("you'll play in it"));
+    }
+
+    #[test]
+    fn a_guest_who_left_the_round_and_becomes_host_gets_the_settings_and_start() {
+        let offered = |is_host, benched| {
+            let o = offers(is_host, benched);
+            (o.hosting, o.round, o.waiting)
+        };
+        assert_eq!(offered(true, true), (true, true, false));
+        assert_eq!(offered(true, false), (true, false, false));
+        assert_eq!(offered(false, true), (false, true, false));
+        assert_eq!(offered(false, false), (false, false, true));
+
+        let roster = [member(1, Control::Human, Link::Online)];
+        let running = bench(&view(&roster, SEEKING, None, Vec::new()));
+        assert_eq!(
+            running.note,
+            "A round is running. Start ends it for everyone and begins a new one with these settings."
+        );
+        let results = Phase::Results {
+            until: Tick(9),
+            winner: Role::Hider,
+            champion: None,
+        };
+        let over = bench(&view(&roster, results, None, Vec::new()));
+        assert_eq!(
+            over.note,
+            "The round is over. The next one starts in 3 s. Press Start to begin now with these settings."
+        );
+    }
+
+    #[test]
+    fn the_edits_of_a_host_who_left_the_round_go_in_with_start() {
+        let edit = LobbyConfig {
+            players: 3,
+            ..LobbyConfig::default()
+        };
+        assert_eq!(
+            start_frames(Some(edit), true),
+            [
+                Replica::to_lobby(),
+                Replica::configure(edit),
+                Replica::start()
+            ]
+        );
+        assert_eq!(
+            start_frames(None, true),
+            [Replica::to_lobby(), Replica::start()]
+        );
+        assert_eq!(start_frames(Some(edit), false), [Replica::start()]);
+    }
+
+    #[test]
+    fn waiting_edits_go_in_just_before_the_next_round_and_not_over_the_results() {
+        let roster = [member(1, Control::Human, Link::Online)];
+        let results = Phase::Results {
+            until: Tick(9),
+            winner: Role::Hider,
+            champion: None,
+        };
+        let mut v = view(&roster, results, None, Vec::new());
+        let mut ending = |secs| {
+            v.seconds_left = secs;
+            bench(&v).ending
+        };
+        assert!(!ending(9.0));
+        assert!(ending(1.5));
+        let mut running = view(&roster, SEEKING, None, Vec::new());
+        running.seconds_left = 1.0;
+        assert!(!bench(&running).ending);
+    }
+
+    #[test]
+    fn the_round_shows_who_the_new_host_is_and_nothing_when_it_stays() {
+        let roster: Vec<Member> = (1..4)
+            .map(|id| member(id, Control::Human, Link::Online))
+            .collect();
+        let mut v = view(&roster, SEEKING, None, Vec::new());
+        let old = Some(PlayerId(9));
+        assert_eq!(new_host(old, &v).as_deref(), Some("You are the host now"));
+        v.host = Some(PlayerId(2));
+        assert_eq!(new_host(old, &v).as_deref(), Some("p2 is the host now"));
+        assert_eq!(new_host(v.host, &v), None);
+        assert_eq!(new_host(None, &v), None);
+        v.phase = Phase::Lobby;
+        assert_eq!(new_host(old, &v), None);
     }
 
     #[test]
