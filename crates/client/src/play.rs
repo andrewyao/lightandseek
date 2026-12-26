@@ -261,7 +261,6 @@ impl Play {
                 let news = self
                     .session
                     .replica()
-                    .filter(|_| !self.benched)
                     .and_then(|r| ui::new_host(host, &r.view(now)));
                 if let Some(text) = news {
                     self.toasts.push(Toast {
@@ -542,7 +541,14 @@ pub fn sync(sh: &Shared) {
     set(ui.hud, hud);
     set(ui.winner, winner);
     set(ui.minimap, map);
-    set(ui.toasts, toasts);
+    set(
+        ui.toasts,
+        if screen.shows_toasts() {
+            toasts
+        } else {
+            Vec::new()
+        },
+    );
     set(ui.gpu, gpu);
     set(ui.sound, sound);
     set(ui.music, music);

@@ -38,6 +38,12 @@ impl Screen {
             s => s,
         }
     }
+
+    /// Whether the round's messages show. In the lobby they would cover its
+    /// notes and buttons and tell of a round you are not watching.
+    pub fn shows_toasts(self) -> bool {
+        self != Screen::Lobby
+    }
 }
 
 /// How long before the next round starts by itself a host's waiting edits go
@@ -121,11 +127,10 @@ pub fn offers(is_host: bool, benched: bool) -> Offers {
     }
 }
 
-/// The line shown over the round when the room passes from `old` to another
-/// host. In the lobby the title, the player list, and the settings say it.
+/// The message when the room passes from `old` to another host.
 pub fn new_host(old: Option<PlayerId>, view: &ViewState<'_>) -> Option<String> {
     let host = view.host?;
-    if old? == host || view.phase == Phase::Lobby {
+    if old? == host {
         None
     } else if host == view.you {
         Some("You are the host now".into())
@@ -820,6 +825,14 @@ mod tests {
     }
 
     #[test]
+    fn a_rounds_messages_stay_out_of_the_lobby() {
+        assert!(!Screen::Game.benched(true).shows_toasts());
+        assert!(!Screen::Lobby.shows_toasts());
+        assert!(Screen::Game.shows_toasts());
+        assert!(Screen::Results.shows_toasts());
+    }
+
+    #[test]
     fn a_player_who_left_the_round_reads_whether_it_is_over_and_if_they_play_next() {
         let roster: Vec<Member> = (0..3)
             .map(|id| member(id, Control::Human, Link::Online))
@@ -943,8 +956,6 @@ mod tests {
         assert_eq!(new_host(old, &v).as_deref(), Some("p2 is the host now"));
         assert_eq!(new_host(v.host, &v), None);
         assert_eq!(new_host(None, &v), None);
-        v.phase = Phase::Lobby;
-        assert_eq!(new_host(old, &v), None);
     }
 
     #[test]
