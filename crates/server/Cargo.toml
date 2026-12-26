@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 game = { path = "../game" }
+getrandom = "0.4"
 lightrooms = { workspace = true, features = ["server"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time"] }
 tracing = "0.1"

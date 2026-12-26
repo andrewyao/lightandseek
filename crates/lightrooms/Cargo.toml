@@ -1,0 +1,32 @@
+[package]
+name = "lightrooms"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The tokio + axum shell, for a native server.
+server = ["dep:axum", "dep:futures-util", "dep:tokio", "dep:tower-http", "dep:tracing"]
+# The Cloudflare Worker shell: a Durable Object per room and a directory.
+worker = ["dep:worker", "dep:futures", "dep:serde_json"]
+# The browser side: the socket, the server's URL, and sessionStorage.
+client = ["dep:wasm-bindgen", "dep:js-sys", "dep:web-sys"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+axum = { version = "0.8", features = ["ws"], optional = true }
+futures-util = { version = "0.3", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"], optional = true }
+tower-http = { version = "0.6", features = ["fs"], optional = true }
+tracing = { version = "0.1", optional = true }
+worker = { version = "0.9", optional = true }
+futures = { version = "0.3", optional = true }
+serde_json = { version = "1", optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+js-sys = { version = "0.3", optional = true }
+web-sys = { version = "0.3", features = ["BinaryType", "Location", "MessageEvent", "Storage", "WebSocket", "Window"], optional = true }
+
+[lints]
+workspace = true

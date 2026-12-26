@@ -1,5 +1,5 @@
 //! The home page's pure parts: which room the URL names, what a new room is
-//! called, and what each room's tile says.
+//! called, and which rooms it offers to join.
 
 use game::rooms::{Listing, Stage, Summary};
 
@@ -27,66 +27,75 @@ pub fn title(room: &str) -> String {
     }
 }
 
-/// The tile's badge. A player joining mid-round watches until the next.
-pub fn stage(s: &Summary) -> &'static str {
-    match s.stage {
-        Stage::Lobby => "Open",
-        Stage::Playing => "Playing",
-        Stage::Results => "Between rounds",
-    }
-}
-
-pub fn occupancy(s: &Summary) -> String {
-    match s.players {
-        1 => "1 player".into(),
-        n => format!("{n} players"),
-    }
-}
-
-/// The line under the home page's heading.
-pub fn availability(listing: &Listing) -> String {
+/// What the home page offers: a new room, while the server has one to spare,
+/// and the rooms a player can join now.
+pub fn choices(listing: &Listing) -> (Option<String>, Vec<&str>) {
     let open = listing
         .rooms
         .iter()
-        .filter(|r| r.summary.stage == Stage::Lobby)
-        .count();
-    if listing.full {
-        "Room limit reached. Join a game below.".into()
-    } else if listing.rooms.is_empty() {
-        "No rooms yet. Create the first one!".into()
-    } else {
-        format!("{open} open · {} total", listing.rooms.len())
-    }
+        .filter(|r| joinable(&r.summary))
+        .map(|r| r.name.as_str())
+        .collect();
+    (next_room(listing), open)
+}
+
+/// Whether a newcomer would play the next round. A link still opens a room
+/// that is playing or full, to watch. A room of unknown capacity counts as
+/// having a seat.
+fn joinable(s: &Summary) -> bool {
+    s.stage != Stage::Playing && s.capacity.is_none_or(|seats| s.players < seats)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn listing(rooms: &str) -> Listing {
+        serde_json::from_str(&format!(r#"{{"max":20,"full":false,"rooms":[{rooms}]}}"#)).unwrap()
+    }
+
     #[test]
     fn a_new_room_takes_the_first_free_number_under_the_cap() {
-        let mut l: Listing = serde_json::from_str(
-            r#"{"max":20,"full":false,"rooms":[
-            {"name":"room-3","players":2,"host":"Ann","stage":"Playing"},
-            {"name":"room-1","players":1,"host":null,"stage":"Lobby"}]}"#,
-        )
-        .unwrap();
+        let mut l = listing(
+            r#"{"name":"room-3","players":2,"capacity":4,"host":"Ann","stage":"Playing"},
+               {"name":"room-1","players":1,"capacity":4,"host":null,"stage":"Lobby"}"#,
+        );
         assert_eq!(next_room(&l).as_deref(), Some("room-2"));
-        assert_eq!(title("room-2"), "Room 2");
-        assert_eq!(title("den"), "Room #den");
-        assert_eq!(stage(&l.rooms[0].summary), "Playing");
-        assert_eq!(occupancy(&l.rooms[1].summary), "1 player");
-        assert_eq!(availability(&l), "1 open · 2 total");
         l.full = true;
         assert_eq!(next_room(&l), None);
-        assert_eq!(availability(&l), "Room limit reached. Join a game below.");
-        assert_eq!(
-            next_room(&Listing::new(Vec::new())).as_deref(),
-            Some("room-1")
+        assert_eq!(title("room-2"), "Room 2");
+        assert_eq!(title("den"), "Room #den");
+    }
+
+    #[test]
+    fn with_no_room_to_join_home_offers_only_a_new_one() {
+        assert_eq!(choices(&listing("")), (Some("room-1".into()), vec![]));
+        let busy = listing(
+            r#"{"name":"room-1","players":1,"capacity":4,"host":"Ann","stage":"Playing"},
+               {"name":"room-2","players":2,"capacity":2,"host":"Bob","stage":"Lobby"},
+               {"name":"room-3","players":3,"capacity":2,"host":"Cy","stage":"Results"}"#,
         );
-        assert_eq!(
-            availability(&Listing::new(Vec::new())),
-            "No rooms yet. Create the first one!"
+        assert_eq!(choices(&busy), (Some("room-4".into()), vec![]));
+    }
+
+    #[test]
+    fn home_offers_rooms_with_a_seat_in_the_next_round() {
+        let mut l = listing(
+            r#"{"name":"den","players":1,"capacity":2,"host":"Ann","stage":"Lobby"},
+               {"name":"room-1","players":1,"capacity":4,"host":"Bob","stage":"Playing"},
+               {"name":"room-2","players":3,"capacity":4,"host":"Cy","stage":"Results"}"#,
         );
+        assert_eq!(choices(&l), (Some("room-3".into()), vec!["den", "room-2"]));
+        l.full = true;
+        assert_eq!(choices(&l), (None, vec!["den", "room-2"]));
+    }
+
+    #[test]
+    fn a_server_that_sends_no_capacity_makes_no_room_look_full() {
+        let l = listing(
+            r#"{"name":"room-1","players":9,"host":"Ann","stage":"Lobby"},
+               {"name":"room-2","players":1,"host":"Bob","stage":"Playing"}"#,
+        );
+        assert_eq!(choices(&l), (Some("room-3".into()), vec!["room-1"]));
     }
 }

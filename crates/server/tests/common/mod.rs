@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use game::{Event, Frame, PlayerId, Replica, Vec2, ViewState};
+use game::{Event, Frame, Replica, SeatKey, Vec2, ViewState};
 use server::{Config, Server};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
@@ -51,24 +51,22 @@ impl Client {
         Client::connect_as(addr, name, None).await
     }
 
-    /// Connects with `resume`, the id from an earlier socket.
-    pub async fn connect_as(addr: SocketAddr, name: &str, resume: Option<PlayerId>) -> Client {
-        Client::connect_to(addr, ROOM, name, resume).await
+    /// Connects with `seat`, the key from an earlier socket.
+    pub async fn connect_as(addr: SocketAddr, name: &str, seat: Option<SeatKey>) -> Client {
+        Client::connect_to(addr, ROOM, name, seat).await
     }
 
     pub async fn connect_to(
         addr: SocketAddr,
         room: &str,
         name: &str,
-        resume: Option<PlayerId>,
+        seat: Option<SeatKey>,
     ) -> Client {
         let mut ws = connect_async(format!("ws://{addr}/ws/{room}"))
             .await
             .unwrap()
             .0;
-        ws.send(binary(&Replica::hello(name, resume)))
-            .await
-            .unwrap();
+        ws.send(binary(&Replica::hello(name, seat))).await.unwrap();
         let welcome = loop {
             match ws.next().await {
                 Some(Ok(Message::Binary(b))) => break b,

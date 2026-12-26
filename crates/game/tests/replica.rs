@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 
 use game::{
-    Body, ConnId, Event, LobbyConfig, Phase, PlayerId, Replica, Role, Room, SceneKind, Step, To,
-    Vec2,
+    Body, ConnId, Event, LobbyConfig, Phase, PlayerId, Replica, Role, Room, SceneKind, SeatKey,
+    Step, To, Vec2,
 };
 
 const ME: ConnId = ConnId(1);
@@ -49,7 +49,11 @@ impl Link {
     fn connect(&mut self) {
         let step = self
             .room
-            .join(ME, Replica::hello("me", None).as_bytes())
+            .join(
+                ME,
+                Replica::hello("me", None).as_bytes(),
+                SeatKey::from_bytes([1; 16]),
+            )
             .unwrap();
         self.downlink(step);
     }

@@ -25,6 +25,7 @@ use crate::rules::{
     self, Allegiance, MAX_FLASKS, MAX_FOOD, MAX_RACKS, TICK_HZ, Threat, Tuning, Vitals, Zone,
     costume, mobility,
 };
+use crate::seat::SeatKey;
 use crate::weapon::{Arms, Weapon};
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::{Flask, Food, Rack, World};
@@ -178,6 +179,7 @@ struct Round {
 
 #[derive(Debug)]
 pub struct Replica {
+    key: SeatKey,
     you: PlayerId,
     host: Option<PlayerId>,
     config: LobbyConfig,
@@ -203,12 +205,12 @@ pub struct Replica {
 }
 
 impl Replica {
-    /// The first frame on every socket. `resume` is the id from an earlier
+    /// The first frame on every socket. `seat` is the `key` of an earlier
     /// `Replica` of this room, to reclaim its avatar after a reload.
-    pub fn hello(name: &str, resume: Option<PlayerId>) -> Frame {
-        wire::frame(&ClientMsg::Hello {
+    pub fn hello(name: &str, seat: Option<SeatKey>) -> Frame {
+        wire::frame(&ClientMsg::Join {
             name: name.to_owned(),
-            resume,
+            seat,
         })
     }
 
@@ -235,9 +237,10 @@ impl Replica {
         wire::frame(&ClientMsg::SitOut)
     }
 
-    /// Builds a replica from the room's first frame, which is `Welcome`.
+    /// Builds a replica from the room's first frame, which is `Seated`.
     pub fn new(welcome: &[u8]) -> Result<Replica, WireError> {
-        let ServerMsg::Welcome {
+        let ServerMsg::Seated {
+            key,
             you,
             host,
             config,
@@ -247,6 +250,7 @@ impl Replica {
             return Err(WireError::Unexpected);
         };
         Ok(Replica {
+            key,
             you,
             host,
             config,
@@ -272,11 +276,19 @@ impl Replica {
         self.you
     }
 
+    /// Proves this seat is yours to a later socket. Keep it from everyone
+    /// else.
+    pub fn key(&self) -> SeatKey {
+        self.key
+    }
+
     /// Applies one frame from the room. Call it from the socket handler, not
     /// the render loop, so a throttled tab still tracks the room.
     pub fn receive(&mut self, bytes: &[u8], now_ms: f64) -> Result<Option<Event>, WireError> {
         Ok(match wire::decode_server(bytes)? {
-            ServerMsg::Welcome { .. } | ServerMsg::Full => return Err(WireError::Unexpected),
+            ServerMsg::Welcome { .. } | ServerMsg::Seated { .. } | ServerMsg::Full => {
+                return Err(WireError::Unexpected);
+            }
             ServerMsg::Roster {
                 host,
                 config,
@@ -677,7 +689,8 @@ mod tests {
 
     #[test]
     fn arrows_fly_smoothly_between_snapshots_and_land_where_the_room_says() {
-        let welcome = wire::encode(&ServerMsg::Welcome {
+        let welcome = wire::encode(&ServerMsg::Seated {
+            key: SeatKey::from_bytes([7; 16]),
             you: PlayerId(1),
             host: None,
             config: LobbyConfig {

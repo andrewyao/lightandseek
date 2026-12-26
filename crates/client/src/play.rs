@@ -66,8 +66,8 @@ pub struct Ui {
     pub hud: RwSignal<Option<Hud>>,
     pub winner: RwSignal<Option<String>>,
     pub toasts: RwSignal<Vec<Toast>>,
-    /// You left the running round and wait in the lobby for the next one.
-    pub benched: RwSignal<bool>,
+    /// You left the round and wait in the lobby for the next one.
+    pub bench: RwSignal<Option<ui::Bench>>,
     /// The touch stick's knob from its centre, in CSS pixels.
     pub stick: RwSignal<[f64; 2]>,
     pub sound: RwSignal<bool>,
@@ -87,7 +87,7 @@ impl Ui {
             hud: RwSignal::new(None),
             winner: RwSignal::new(None),
             toasts: RwSignal::new(Vec::new()),
-            benched: RwSignal::new(false),
+            bench: RwSignal::new(None),
             stick: RwSignal::new([0.0, 0.0]),
             sound: RwSignal::new(true),
             music: RwSignal::new(true),
@@ -169,6 +169,7 @@ impl Play {
     /// Applies one frame. False means the socket broke the protocol.
     fn on_frame(&mut self, bytes: &[u8]) -> bool {
         let now = now_ms();
+        let host = self.session.replica().and_then(|r| r.view(now).host);
         let event = match self.session.receive(bytes, now) {
             Err(_) => return false,
             Ok(Got::Welcome) => {
@@ -255,7 +256,19 @@ impl Play {
                 until_ms: now + NOTICE_MS,
             }),
             Some(Event::Refused(why)) => self.ui.refused.set(Some(ui::refusal(why))),
-            Some(Event::Roster) => self.ui.refused.set(None),
+            Some(Event::Roster) => {
+                self.ui.refused.set(None);
+                let news = self
+                    .session
+                    .replica()
+                    .and_then(|r| ui::new_host(host, &r.view(now)));
+                if let Some(text) = news {
+                    self.toasts.push(Toast {
+                        text,
+                        until_ms: now + TOAST_MS,
+                    });
+                }
+            }
             Some(Event::RoundEnd { .. } | Event::Replaced) | None => {}
         }
         self.pump(now);
@@ -412,12 +425,10 @@ impl Play {
         }
     }
 
-    pub fn configure(&self, config: LobbyConfig) {
-        self.session.send(&game::Replica::configure(config));
-    }
-
-    pub fn start(&self) {
-        self.session.send(&game::Replica::start());
+    pub fn send_all(&self, frames: &[game::Frame]) {
+        for f in frames {
+            self.session.send(f);
+        }
     }
 
     pub fn to_lobby(&self) {
@@ -491,8 +502,8 @@ pub fn sync(sh: &Shared) {
     if perf.is_some() {
         p.perf_at = now;
     }
-    let (screen, lobby, hud, winner, camera, map) = match p.session.replica() {
-        None => (Screen::Connecting, None, None, None, camera, None),
+    let (screen, lobby, bench, hud, winner, camera, map) = match p.session.replica() {
+        None => (Screen::Connecting, None, None, None, None, camera, None),
         Some(r) => {
             let view = r.view(now);
             let camera = camera.resolve(&view);
@@ -515,6 +526,7 @@ pub fn sync(sh: &Shared) {
             (
                 Screen::of(Some(&view)).benched(benched),
                 Some(lobby),
+                benched.then(|| ui::bench(&view)),
                 Some(ui::hud(&view, camera)),
                 winner,
                 camera,
@@ -529,11 +541,18 @@ pub fn sync(sh: &Shared) {
     set(ui.hud, hud);
     set(ui.winner, winner);
     set(ui.minimap, map);
-    set(ui.toasts, toasts);
+    set(
+        ui.toasts,
+        if screen.shows_toasts() {
+            toasts
+        } else {
+            Vec::new()
+        },
+    );
     set(ui.gpu, gpu);
     set(ui.sound, sound);
     set(ui.music, music);
-    set(ui.benched, benched);
+    set(ui.bench, bench);
     if let Some(perf) = perf {
         set(ui.perf, perf);
     }
