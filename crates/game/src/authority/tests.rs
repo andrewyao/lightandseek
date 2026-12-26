@@ -2824,6 +2824,7 @@ fn the_summary_counts_players_and_names_the_host() {
     assert_eq!(s.host.as_deref(), Some("c1"));
     assert_eq!(s.stage, crate::rooms::Stage::Lobby);
     net.configure(1, config(2, 0));
+    assert_eq!(net.room.summary().capacity, Some(net.room.config().players));
     net.send(1, &ClientMsg::Start);
     assert_eq!(net.room.summary().stage, crate::rooms::Stage::Playing);
 }

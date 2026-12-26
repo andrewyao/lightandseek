@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use common::Client;
 use futures_util::{SinkExt, StreamExt};
-use game::Replica;
 use game::rooms::{Listing, MAX_ROOMS, Stage, is_full};
+use game::{LobbyConfig, Replica};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -107,5 +107,79 @@ async fn the_last_player_to_leave_ends_the_room_at_once() {
     b.send(&Replica::leave()).await;
     b.closed().await;
     common::eventually(|| server.rooms().live_count() == 0).await;
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_room_list_carries_the_host_s_player_count_as_capacity() {
+    let server = common::start().await;
+    let addr = server.addr();
+    let mut a = Client::connect_to(addr, "alpha", "ann", None).await;
+    let players = LobbyConfig::default().players + 1;
+    a.send(&Replica::configure(LobbyConfig {
+        players,
+        ..LobbyConfig::default()
+    }))
+    .await;
+    common::eventually(|| {
+        let l = server.rooms().listing();
+        l.rooms
+            .first()
+            .is_some_and(|r| r.summary.capacity == Some(players))
+    })
+    .await;
+    let l = listing(addr).await;
+    assert_eq!(l.rooms[0].summary.capacity, Some(players));
+    server.shutdown().await.unwrap();
+}
+
+/// The home page hides full and playing rooms, but a shared link to one
+/// still lets its reader in.
+#[tokio::test]
+async fn a_link_opens_a_full_room_and_a_round_in_progress() {
+    let server = common::start().await;
+    let addr = server.addr();
+    let mut ann = Client::connect_to(addr, "room-1", "ann", None).await;
+    ann.send(&Replica::configure(LobbyConfig {
+        players: 2,
+        ..LobbyConfig::default()
+    }))
+    .await;
+    common::eventually(|| {
+        let l = server.rooms().listing();
+        l.rooms
+            .first()
+            .is_some_and(|r| r.summary.capacity == Some(2))
+    })
+    .await;
+    let _bob = Client::connect_to(addr, "room-1", "bob", None).await;
+    let cy = Client::connect_to(addr, "room-1", "cy", None).await;
+    assert_eq!(cy.view().roster.len(), 3);
+
+    ann.send(&Replica::start()).await;
+    common::eventually(|| {
+        let l = server.rooms().listing();
+        l.rooms
+            .first()
+            .is_some_and(|r| r.summary.stage == Stage::Playing)
+    })
+    .await;
+    let mut dee = Client::connect_to(addr, "room-1", "dee", None).await;
+    common::play(&mut [&mut dee], 5, |c| c[0].view().world.is_some()).await;
+    assert!(dee.view().me.is_none(), "a late guest watches");
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_link_to_a_room_everyone_left_opens_it_again_with_you_as_host() {
+    let server = common::start().await;
+    let addr = server.addr();
+    let mut ann = Client::connect_to(addr, "den", "ann", None).await;
+    ann.send(&Replica::leave()).await;
+    ann.closed().await;
+    common::eventually(|| server.rooms().live_count() == 0).await;
+    let bob = Client::connect_to(addr, "den", "bob", None).await;
+    let view = bob.view();
+    assert_eq!(view.host, Some(view.you));
     server.shutdown().await.unwrap();
 }

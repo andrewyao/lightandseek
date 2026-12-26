@@ -7,6 +7,9 @@ use client::music::{self, Mood};
 use client::sound::Cue;
 use lightaudio::web::Mixer;
 
+/// This game's keys in `localStorage`.
+pub const APP: &str = "lightseek";
+
 const HEARD: usize = 32;
 
 #[derive(Debug)]
@@ -19,7 +22,7 @@ pub struct Audio {
 impl Audio {
     pub fn new() -> Audio {
         Audio {
-            mixer: Mixer::new("lightseek"),
+            mixer: Mixer::new(APP),
             mood: None,
             heard: VecDeque::with_capacity(HEARD),
         }
