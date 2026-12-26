@@ -906,16 +906,19 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
     let offers = Memo::new(move |_| ui::offers(is_host(), is_benched.get()));
     let benched = move || {
         view! {
-            <p class="note" data-testid="benched">
-                {move || ui.bench.get().map(|b| b.note)}
-            </p>
-            <div class="row">
-                <button
-                    data-testid="watch"
-                    on:click=move |_| sv.with_value(|sh| sh.borrow_mut().watch())
-                >
-                    {move || ui.bench.get().map(|b| b.watch)}
-                </button>
+            <div class="benched">
+                <p class="note" data-testid="benched">
+                    {move || ui.bench.get().map(|b| b.note)}
+                </p>
+                <Show when=move || offers.get().hosting>{start}</Show>
+                <div class="row">
+                    <button
+                        data-testid="watch"
+                        on:click=move |_| sv.with_value(|sh| sh.borrow_mut().watch())
+                    >
+                        {move || ui.bench.get().map(|b| b.watch)}
+                    </button>
+                </div>
             </div>
         }
     };
@@ -948,9 +951,9 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         .collect_view()
                 }}
             </ul>
-            <Show when=move || offers.get().round>{benched}</Show>
             <Show when=move || offers.get().hosting>{host_controls}</Show>
-            <Show when=move || offers.get().hosting>{start}</Show>
+            <Show when=move || offers.get().round>{benched}</Show>
+            <Show when=move || offers.get().hosting && !offers.get().round>{start}</Show>
             <Show when=move || offers.get().waiting>
                 <p class="availability">"Waiting for the host to start…"</p>
             </Show>

@@ -67,19 +67,21 @@ pub fn bench(view: &ViewState<'_>) -> Bench {
     match view.phase {
         Phase::Results { .. } => Bench {
             note: format!(
-                "The round is over. The next one starts in {} s, and {}.",
+                "The round is over. The next one starts in {} s{}.",
                 view.seconds_left.ceil() as u32,
-                if seated {
-                    "you'll play in it"
+                if hosting {
+                    ". Press Start to begin now with these settings"
+                } else if seated {
+                    ", and you'll play in it"
                 } else {
-                    "it is full, so you'll watch"
+                    ", and it is full, so you'll watch"
                 }
             ),
             ending: view.seconds_left <= LAST_CALL_SECS,
             watch: "See the results",
         },
         _ if hosting => Bench {
-            note: "A round is running. Start ends it and begins a new one for everyone.".into(),
+            note: "A round is running. Start ends it for everyone and begins a new one with these settings.".into(),
             ending: false,
             watch: "Watch the round",
         },
@@ -837,6 +839,7 @@ mod tests {
         assert_eq!(running.watch, "Watch the round");
 
         let mut over = view(&roster, results, None, Vec::new());
+        over.host = Some(PlayerId(0));
         assert_eq!(
             bench(&over).note,
             "The round is over. The next one starts in 3 s, and you'll play in it."
@@ -873,7 +876,17 @@ mod tests {
         let running = bench(&view(&roster, SEEKING, None, Vec::new()));
         assert_eq!(
             running.note,
-            "A round is running. Start ends it and begins a new one for everyone."
+            "A round is running. Start ends it for everyone and begins a new one with these settings."
+        );
+        let results = Phase::Results {
+            until: Tick(9),
+            winner: Role::Hider,
+            champion: None,
+        };
+        let over = bench(&view(&roster, results, None, Vec::new()));
+        assert_eq!(
+            over.note,
+            "The round is over. The next one starts in 3 s. Press Start to begin now with these settings."
         );
     }
 

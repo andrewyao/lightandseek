@@ -166,6 +166,12 @@
         .lobby .stepper { margin-block: 5px; }
         .lobby .start { margin-top: 10px; padding-block: 11px; }
       }
+      @media (max-height: 760px) {
+        /* A host waiting out a round finds Start without scrolling. */
+        .lobby:has(.benched .start) { display: flex; flex-direction: column; }
+        .lobby:has(.benched .start) h1 { order: -2; }
+        .lobby .benched:has(.start) { order: -1; }
+      }
       @media (max-width: 640px) {
         .hud { top: 50px; gap: 10px; padding: 6px 12px; }
         .meters, .potion, .watching { top: 94px; }
