@@ -7,7 +7,7 @@ use client::minimap;
 use client::rooms;
 use client::ui::{self, Camera, Screen};
 use game::rooms::Listing;
-use game::{Difficulty, LobbyConfig, Mode, SceneKind};
+use game::{Difficulty, LobbyConfig, Mode, Replica, SceneKind};
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
@@ -723,9 +723,25 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
     });
     let config = Signal::derive(move || draft.get().unwrap_or_else(|| server.get()));
     let is_host = move || ui.lobby.get().is_some_and(|l| l.is_host);
+    // Memoized, so the note's countdown does not rebuild the button under it.
+    let is_benched = Memo::new(move |_| ui.bench.with(Option::is_some));
     let send = Callback::new(move |c: LobbyConfig| {
         draft.set(Some(c));
-        sv.with_value(|sh| sh.borrow().configure(c));
+        if !is_benched.get_untracked() {
+            sv.with_value(|sh| sh.borrow().send_all(&[Replica::configure(c)]));
+        }
+    });
+    let begin = move || {
+        let frames = ui::start_frames(draft.get_untracked(), is_benched.get_untracked());
+        sv.with_value(|sh| sh.borrow().send_all(&frames));
+    };
+    // Edits still waiting when the room is about to start the next round by
+    // itself start it instead.
+    let ending = Memo::new(move |_| ui.bench.with(|b| b.as_ref().is_some_and(|b| b.ending)));
+    Effect::new(move |_| {
+        if ending.get() && draft.with(Option::is_some) && is_host() {
+            begin();
+        }
     });
     let number = |e: &ev::Event| event_target_value(e).trim().parse::<u64>().ok();
     let share = web_sys::window()
@@ -879,7 +895,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                     data-testid="start"
                     on:click=move |_| {
                         crate::usage::track("game_started");
-                        sv.with_value(|sh| sh.borrow().start());
+                        begin();
                     }
                 >
                     "Start"
@@ -887,8 +903,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
             </div>
         }
     };
-    // Memoized, so the note's countdown does not rebuild the button under it.
-    let is_benched = Memo::new(move |_| ui.bench.with(Option::is_some));
+    let offers = Memo::new(move |_| ui::offers(is_host(), is_benched.get()));
     let benched = move || {
         view! {
             <p class="note" data-testid="benched">
@@ -918,7 +933,7 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         ui::players_label(joined, config.get().players)
                     }}
                 </span>
-                <Show when=move || is_host() && !is_benched.get()>
+                <Show when=move || offers.get().hosting>
                     <PlayersStepper config send/>
                 </Show>
             </div>
@@ -933,16 +948,12 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                         .collect_view()
                 }}
             </ul>
-            <Show when=move || is_host() && !is_benched.get()>{host_controls}</Show>
-            {move || {
-                if is_benched.get() {
-                    benched().into_any()
-                } else if is_host() {
-                    start().into_any()
-                } else {
-                    view! { <p class="availability">"Waiting for the host to start…"</p> }.into_any()
-                }
-            }}
+            <Show when=move || offers.get().round>{benched}</Show>
+            <Show when=move || offers.get().hosting>{host_controls}</Show>
+            <Show when=move || offers.get().hosting>{start}</Show>
+            <Show when=move || offers.get().waiting>
+                <p class="availability">"Waiting for the host to start…"</p>
+            </Show>
             <p class="refused" data-testid="refused">{move || ui.refused.get()}</p>
             <div class="invite" data-testid="invite">
                 <button

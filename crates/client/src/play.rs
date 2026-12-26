@@ -169,6 +169,7 @@ impl Play {
     /// Applies one frame. False means the socket broke the protocol.
     fn on_frame(&mut self, bytes: &[u8]) -> bool {
         let now = now_ms();
+        let host = self.session.replica().and_then(|r| r.view(now).host);
         let event = match self.session.receive(bytes, now) {
             Err(_) => return false,
             Ok(Got::Welcome) => {
@@ -255,7 +256,20 @@ impl Play {
                 until_ms: now + NOTICE_MS,
             }),
             Some(Event::Refused(why)) => self.ui.refused.set(Some(ui::refusal(why))),
-            Some(Event::Roster) => self.ui.refused.set(None),
+            Some(Event::Roster) => {
+                self.ui.refused.set(None);
+                let news = self
+                    .session
+                    .replica()
+                    .filter(|_| !self.benched)
+                    .and_then(|r| ui::new_host(host, &r.view(now)));
+                if let Some(text) = news {
+                    self.toasts.push(Toast {
+                        text,
+                        until_ms: now + TOAST_MS,
+                    });
+                }
+            }
             Some(Event::RoundEnd { .. } | Event::Replaced) | None => {}
         }
         self.pump(now);
@@ -412,12 +426,10 @@ impl Play {
         }
     }
 
-    pub fn configure(&self, config: LobbyConfig) {
-        self.session.send(&game::Replica::configure(config));
-    }
-
-    pub fn start(&self) {
-        self.session.send(&game::Replica::start());
+    pub fn send_all(&self, frames: &[game::Frame]) {
+        for f in frames {
+            self.session.send(f);
+        }
     }
 
     pub fn to_lobby(&self) {
