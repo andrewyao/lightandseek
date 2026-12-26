@@ -37,6 +37,10 @@ mod weapon;
 mod wire;
 mod world;
 
+pub use lightcity::sights;
+/// World units to the metre in `SceneKind::Sydney`.
+pub use lightcity::sydney::SCALE as SYDNEY_SCALE;
+
 pub use authority::{Room, Step, To};
 pub use geom::{Aabb2, Footprint, Vec2, Vec3};
 pub use hazard::Hazard;

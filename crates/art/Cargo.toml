@@ -8,7 +8,11 @@ publish = false
 
 [dependencies]
 lightrender.workspace = true
+cityart.workspace = true
 glam = "0.34"
+
+[build-dependencies]
+cityart.workspace = true
 
 [dev-dependencies]
 gltf = { version = "1.4.1", default-features = false, features = ["names", "utils"] }

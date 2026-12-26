@@ -10,10 +10,12 @@ mod city;
 mod cornucopia;
 mod forest;
 mod kitchen;
+mod living_room;
 pub(crate) mod nav;
 mod park;
 mod river;
 mod royale;
+mod sydney;
 mod warfront;
 
 use serde::{Deserialize, Serialize};
@@ -55,17 +57,38 @@ const WATER: Paint = paint([70, 150, 210], Material::Water);
 /// ground's edge. Scenery far outside the play area still fits.
 pub const MAX_REACH: f32 = 400.0;
 /// Caps on a world's lists, well above any generator's output.
-pub const MAX_SOLIDS: usize = 4096;
+pub const MAX_SOLIDS: usize = 8192;
 pub const MAX_PROPS: usize = 8192;
 pub const MAX_SPAWNS: usize = 256;
 pub const MAX_PADS: usize = 64;
 pub const MAX_SPRINGS: usize = 64;
 pub const MAX_WATER: usize = 512;
+/// The client draws one `Shape::BridgeArch` as several hundred beams.
+pub const MAX_ARCHES: usize = 4;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shape {
     Box,
     Cylinder,
+    /// Its base at the bottom of its size, its tip at the top.
+    Cone,
+    /// An ellipsoid filling its size.
+    Sphere,
+    /// A box with its edges rounded off, filling its size: a cushion, a
+    /// toy, a present.
+    Rounded,
+    /// A lumpy ball filling its size: a sack, a fleece.
+    Blob,
+    /// The Christmas tree, its foot at the bottom of its size and its tip
+    /// at the top, its boughs reaching out across the rest.
+    Fir,
+    /// A wedge: flat across the bottom of its size, rising to a ridge
+    /// along Z at the top. A roof.
+    Prism,
+    /// One vault of an opera house, rising toward its +Z end.
+    Shell,
+    /// The two steel ribs of a bridge along Z.
+    BridgeArch,
 }
 
 /// What a surface is made of. The renderer draws each as a pattern over
@@ -86,6 +109,12 @@ pub enum Material {
     Water,
     /// Rock: boulders, cliffs, climbing walls.
     Stone,
+    /// Rough wood: a trunk, a log.
+    Bark,
+    /// Lit from within: fairy lights, a fire, the night through a window.
+    Glow,
+    /// A low building by the harbour: rows of windows, and a tin roof.
+    Waterfront,
 }
 
 /// One drawable. `center` and `size` are world space with Y up. A cylinder's
@@ -97,6 +126,9 @@ pub struct Prop {
     pub size: Vec3,
     pub color: [u8; 3],
     pub material: Material,
+    /// Turned about Y by this (`geom::facing`).
+    #[serde(deserialize_with = "finite")]
+    pub yaw: f32,
 }
 
 /// A colour on a material: how the generators name a finish.
@@ -206,6 +238,8 @@ impl Dish {
             SceneKind::Royale => &[Dish::Apple, Dish::Bread, Dish::Cheese, Dish::Berries],
             SceneKind::Warfront => &[Dish::Ration, Dish::Bread, Dish::Nuts],
             SceneKind::Cornucopia => &[Dish::Berries, Dish::Nuts, Dish::Mushroom],
+            SceneKind::Sydney => &[Dish::Mango, Dish::Sandwich, Dish::Donut, Dish::Nuts],
+            SceneKind::LivingRoom => &[Dish::Cookie, Dish::Nuts, Dish::CandyApple, Dish::Crumb],
         }
     }
 }
@@ -297,9 +331,110 @@ pub struct World {
     /// them, at most `MAX_SPAWNS`. Empty in a world built without any,
     /// where the spawns serve.
     pub pedestals: Vec<Vec2>,
+    /// Which solids lie near each spot, built when first asked for. Not
+    /// sent: each side builds its own.
+    #[serde(skip)]
+    pub(crate) near: Nearby,
+}
+
+/// How far round a spot `World::solids_near` promises every solid: well past
+/// an avatar and a step's travel.
+pub(crate) const NEAR: f32 = 4.0;
+
+/// A grid over the world, `NEAR` a cell, listing in each cell, in order,
+/// the solids within `NEAR` of it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Nearby(std::sync::OnceLock<Box<NearGrid>>);
+
+/// Two worlds are alike whatever either has worked out about itself.
+impl PartialEq for Nearby {
+    fn eq(&self, _: &Nearby) -> bool {
+        true
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct NearGrid {
+    min: Vec2,
+    w: usize,
+    h: usize,
+    /// The solids it was built over: if they have changed since, it is
+    /// not used.
+    count: usize,
+    cells: Vec<Vec<u32>>,
+}
+
+impl NearGrid {
+    fn new(world: &World) -> NearGrid {
+        let area = world.bounds.grow(NEAR);
+        let cols = |d: f32| ((d / NEAR).ceil().max(1.0) as usize).min(4096);
+        let (w, h) = (cols(area.max.x - area.min.x), cols(area.max.y - area.min.y));
+        let mut cells = vec![Vec::new(); w * h];
+        for (i, s) in world.solids.iter().enumerate() {
+            let b = s.shape.bounds().grow(2.0 * NEAR);
+            let at =
+                |v: f32, o: f32, n: usize| (((v - o) / NEAR).floor().max(0.0) as usize).min(n - 1);
+            let (x0, x1) = (at(b.min.x, area.min.x, w), at(b.max.x, area.min.x, w));
+            let (y0, y1) = (at(b.min.y, area.min.y, h), at(b.max.y, area.min.y, h));
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    cells[y * w + x].push(i as u32);
+                }
+            }
+        }
+        NearGrid {
+            min: area.min,
+            w,
+            h,
+            count: world.solids.len(),
+            cells,
+        }
+    }
+
+    fn cell(&self, p: Vec2) -> Option<&[u32]> {
+        let (x, y) = ((p.x - self.min.x) / NEAR, (p.y - self.min.y) / NEAR);
+        let inside = x >= 0.0 && y >= 0.0 && (x as usize) < self.w && (y as usize) < self.h;
+        inside.then(|| self.cells[y as usize * self.w + x as usize].as_slice())
+    }
+}
+
+/// The solids `World::solids_near` gives, in the order `solids` holds them.
+pub(crate) enum Near<'a> {
+    Listed(std::slice::Iter<'a, u32>, &'a [Solid]),
+    All(std::slice::Iter<'a, Solid>),
+}
+
+impl<'a> Iterator for Near<'a> {
+    type Item = &'a Solid;
+
+    fn next(&mut self) -> Option<&'a Solid> {
+        match self {
+            Near::Listed(ids, solids) => ids.find_map(|&i| solids.get(i as usize)),
+            Near::All(all) => all.next(),
+        }
+    }
+}
+
+impl Clone for Near<'_> {
+    fn clone(&self) -> Self {
+        match self {
+            Near::Listed(ids, solids) => Near::Listed(ids.clone(), solids),
+            Near::All(all) => Near::All(all.clone()),
+        }
+    }
 }
 
 impl World {
+    /// Every solid within `NEAR` of `p`, and maybe some farther, in the
+    /// order `solids` holds them: what a body at `p` could touch.
+    pub(crate) fn solids_near(&self, p: Vec2) -> Near<'_> {
+        let grid = self.near.0.get_or_init(|| Box::new(NearGrid::new(self)));
+        match grid.cell(p).filter(|_| grid.count == self.solids.len()) {
+            Some(ids) => Near::Listed(ids.iter(), &self.solids),
+            None => Near::All(self.solids.iter()),
+        }
+    }
+
     /// An empty 40 m field, for tests and tools.
     pub fn open(kind: SceneKind) -> World {
         World {
@@ -316,6 +451,7 @@ impl World {
             racks: Vec::new(),
             water: Vec::new(),
             pedestals: Vec::new(),
+            near: Nearby::default(),
         }
     }
 
@@ -373,6 +509,12 @@ impl World {
             && near(self.ceiling)
             && self.solids.len() <= MAX_SOLIDS
             && self.props.len() <= MAX_PROPS
+            && self
+                .props
+                .iter()
+                .filter(|p| p.shape == Shape::BridgeArch)
+                .count()
+                <= MAX_ARCHES
             && self.spawns.len() <= MAX_SPAWNS
             && self.pedestals.len() <= MAX_SPAWNS
             && self.pedestals.iter().all(|&p| near2(p))
@@ -455,6 +597,8 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             SceneKind::Royale => royale::build(&mut b),
             SceneKind::Warfront => warfront::build(&mut b),
             SceneKind::Cornucopia => cornucopia::build(&mut b),
+            SceneKind::LivingRoom => living_room::build(&mut b),
+            SceneKind::Sydney => sydney::build(&mut b),
         }
         let (bounds, solids, props, pads, water, camps, pedestals) = (
             b.bounds,
@@ -480,6 +624,7 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
             racks: Vec::new(),
             water,
             pedestals: Vec::new(),
+            near: Nearby::default(),
         };
         world.ceiling = ceiling(&world);
         let grid = NavGrid::new(&world);
@@ -541,8 +686,13 @@ fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
         half: safe.half * SPRING_SPREAD,
         ..safe
     };
+    // Other worlds with open water have always let things lie in it.
+    let dry = |p: Vec2, r: f32| {
+        world.kind != SceneKind::Sydney || world.water.iter().all(|w| w.distance(p) > r)
+    };
     let clear_of = |p: Vec2, r: f32| {
-        world.spawns.iter().all(|s| s.distance(p) > r + 0.5)
+        dry(p, r)
+            && world.spawns.iter().all(|s| s.distance(p) > r + 0.5)
             && world
                 .pads
                 .iter()
@@ -569,6 +719,7 @@ fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
             size: Vec3::new(2.0 * s.radius, 0.04, 2.0 * s.radius),
             color: WATER.color,
             material: WATER.material,
+            yaw: 0.0,
         });
     }
     let springs = &world.springs;
@@ -674,6 +825,7 @@ impl<'a> Builder<'a> {
             size: Vec3::new(b.max.x - b.min.x, height, b.max.y - b.min.y),
             color: paint.color,
             material: paint.material,
+            yaw: 0.0,
         });
     }
 
@@ -687,6 +839,7 @@ impl<'a> Builder<'a> {
             size: Vec3::new(radius * 2.0, height, radius * 2.0),
             color: paint.color,
             material: paint.material,
+            yaw: 0.0,
         });
     }
 
@@ -695,11 +848,15 @@ impl<'a> Builder<'a> {
     fn platform(&mut self, shape: Shape, b: Aabb2, y0: f32, y1: f32, paint: Paint) {
         let c = b.center();
         let footprint = match shape {
-            Shape::Box => Footprint::Aabb(b),
-            Shape::Cylinder => Footprint::Circle {
-                center: c,
-                radius: (b.max.x - b.min.x) / 2.0,
-            },
+            Shape::Box | Shape::Rounded | Shape::Prism | Shape::Shell | Shape::BridgeArch => {
+                Footprint::Aabb(b)
+            }
+            Shape::Cylinder | Shape::Cone | Shape::Sphere | Shape::Blob | Shape::Fir => {
+                Footprint::Circle {
+                    center: c,
+                    radius: (b.max.x - b.min.x) / 2.0,
+                }
+            }
         };
         self.solids.push(Solid {
             shape: footprint,
@@ -766,12 +923,18 @@ impl<'a> Builder<'a> {
 
     /// Drawn only. Canopies, roofs, shelves above head height.
     fn deco(&mut self, shape: Shape, center: Vec3, size: Vec3, paint: Paint) {
+        self.turned(shape, center, size, 0.0, paint);
+    }
+
+    /// Drawn only, turned about Y by `yaw`.
+    fn turned(&mut self, shape: Shape, center: Vec3, size: Vec3, yaw: f32, paint: Paint) {
         self.props.push(Prop {
             shape,
             center,
             size,
             color: paint.color,
             material: paint.material,
+            yaw,
         });
     }
 
@@ -866,6 +1029,45 @@ mod tests {
     use crate::physics::{RADIUS, blocks};
 
     #[test]
+    fn solids_near_finds_every_solid_within_reach_in_order_and_notices_new_ones() {
+        let mut world = World::generate(SceneKind::City, 3);
+        let mut rng = Rng::new(9);
+        let span = world.bounds.max - world.bounds.min;
+        for _ in 0..400 {
+            let p = world.bounds.min
+                + Vec2::new(rng.range(-0.1, 1.1) * span.x, rng.range(-0.1, 1.1) * span.y);
+            let near: Vec<&Solid> = world.solids_near(p).collect();
+            let within: Vec<&Solid> = world
+                .solids
+                .iter()
+                .filter(|s| s.shape.distance(p) <= NEAR)
+                .collect();
+            let kept: Vec<&Solid> = near
+                .iter()
+                .copied()
+                .filter(|s| s.shape.distance(p) <= NEAR)
+                .collect();
+            assert_eq!(kept, within, "at {p:?}");
+            let order: Vec<usize> = near
+                .iter()
+                .filter_map(|n| world.solids.iter().position(|s| std::ptr::eq(s, *n)))
+                .collect();
+            assert!(order.windows(2).all(|w| w[0] < w[1]), "in order at {p:?}");
+        }
+        // A solid added after the grid is built is still found.
+        let p = Vec2::new(1.0, 1.0);
+        world.solids_near(p).count();
+        world.solids.push(Solid::ground(
+            Footprint::Circle {
+                center: p,
+                radius: 0.5,
+            },
+            1.0,
+        ));
+        assert!(world.solids_near(p).any(|s| s.shape.distance(p) == 0.0));
+    }
+
+    #[test]
     fn a_pedestal_ring_short_of_one_is_dropped_whole() {
         let ring = vec![Vec2::new(1.0, 0.0), Vec2::new(-1.0, 0.0)];
         assert_eq!(whole_ring(ring.clone(), |_| true), ring);
@@ -897,6 +1099,7 @@ mod tests {
             SceneKind::Carnival,
             SceneKind::Forest,
             SceneKind::Arena,
+            SceneKind::LivingRoom,
         ];
         for kind in square {
             for seed in 0..3 {

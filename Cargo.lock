@@ -59,6 +59,7 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 name = "art"
 version = "0.0.0"
 dependencies = [
+ "cityart",
  "glam",
  "gltf",
  "lightrender",
@@ -335,6 +336,11 @@ dependencies = [
  "num-traits",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "cityart"
+version = "0.1.0"
+source = "git+https://github.com/andrewyao/lightglts?rev=7f0c0ad054724f0a35a137c436e8973bb4e69a66#7f0c0ad054724f0a35a137c436e8973bb4e69a66"
 
 [[package]]
 name = "client"
@@ -825,8 +831,10 @@ dependencies = [
 name = "game"
 version = "0.0.0"
 dependencies = [
+ "lightcity",
  "lightmath",
  "lightrooms",
+ "miniz_oxide 0.8.9",
  "postcard",
  "serde",
 ]
@@ -1522,6 +1530,16 @@ source = "git+https://github.com/andrewyao/lightrender?rev=fd8b13ce7e9e8059d5c64
 dependencies = [
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "lightcity"
+version = "0.1.0"
+source = "git+https://github.com/andrewyao/lightglts?rev=7f0c0ad054724f0a35a137c436e8973bb4e69a66#7f0c0ad054724f0a35a137c436e8973bb4e69a66"
+dependencies = [
+ "lightmath",
+ "postcard",
+ "serde",
 ]
 
 [[package]]

@@ -631,6 +631,9 @@ fn RoomView(room: String) -> impl IntoView {
             <footer class="status" data-testid="gpu-status">
                 <div class="perf" data-testid="perf">{move || ui.perf.get()}</div>
                 {move || format!("GPU {}", ui.gpu.get())}
+                {move || ui.hud.with(|h| h.as_ref().and_then(|h| h.credit)).map(|c| view! {
+                    <div data-testid="map-credit-round">{c}</div>
+                })}
             </footer>
         </main>
     }
@@ -683,6 +686,8 @@ fn scene_name(scene: Option<SceneKind>) -> &'static str {
         Some(SceneKind::Royale) => "Island",
         Some(SceneKind::Warfront) => "Battlefield",
         Some(SceneKind::Cornucopia) => "Cornucopia",
+        Some(SceneKind::LivingRoom) => "Christmas",
+        Some(SceneKind::Sydney) => "Sydney",
     }
 }
 
@@ -695,7 +700,7 @@ fn scene_label(scene: Option<SceneKind>, mode: Mode) -> String {
     }
 }
 
-const SCENES: [Option<SceneKind>; 11] = [
+const SCENES: [Option<SceneKind>; 13] = [
     None,
     Some(SceneKind::Park),
     Some(SceneKind::City),
@@ -707,6 +712,8 @@ const SCENES: [Option<SceneKind>; 11] = [
     Some(SceneKind::Royale),
     Some(SceneKind::Warfront),
     Some(SceneKind::Cornucopia),
+    Some(SceneKind::LivingRoom),
+    Some(SceneKind::Sydney),
 ];
 
 #[component]
@@ -842,6 +849,9 @@ fn LobbyPanel(sv: Sv, ui: Ui, room: String) -> impl IntoView {
                             })
                             .collect_view()}
                     </div>
+                    {move || config.get().scene.and_then(ui::map_credit).map(|c| view! {
+                        <p class="note" data-testid="map-credit">{c}</p>
+                    })}
                     <label class="row">
                         <span class="label">"Seed"</span>
                         <input

@@ -8,10 +8,11 @@
 use std::f32::consts::TAU;
 
 use art::Model;
+use game::sights::{self, ArchPiece};
 use game::{Prop, SceneKind};
-use glam::{Quat, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use lightrender::scene::along;
-use lightrender::{Instance, Material, Placed, Shape};
+use lightrender::{Instance, Material, Placed, PointLight, Shape};
 
 /// Seeded jitter: the same prop dresses the same way every frame and on
 /// every client.
@@ -86,6 +87,25 @@ pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>, models: &mut Vec
     let mut dice = Dice::at(c);
     let d = &mut dice;
     match (p.shape, p.material, kind) {
+        (game::Shape::Fir, ..) => models.push(fir(c, size, color)),
+        (game::Shape::Shell, ..) => {
+            let foot = c - Vec3::Y * size.y / 2.0;
+            models.push(Placed::new(Model::Shell, foot, p.yaw, size));
+        }
+        (game::Shape::BridgeArch, ..) => arch(c, size, p.yaw, color, out),
+        (game::Shape::Cylinder, M::Foliage, SceneKind::Sydney) => {
+            canopy_of_four(c, size, color, d, out)
+        }
+        // Sydney is built of parts already the shape of what they are, but
+        // for its plants and pools.
+        (_, material, SceneKind::Sydney) if !matches!(material, M::Foliage | M::Water) => {
+            out.push(plain(p, c, size, color));
+        }
+        // The living room is built of small parts that are already the
+        // shape of what they are.
+        (_, material, SceneKind::LivingRoom) if material != M::Water => {
+            out.push(plain(p, c, size, color));
+        }
         (game::Shape::Cylinder, M::Foliage, SceneKind::River) if base > 2.0 && size.y < 0.6 => {
             fronds(c, size, color, d, out)
         }
@@ -166,21 +186,124 @@ pub fn prop(kind: SceneKind, p: &Prop, out: &mut Vec<Instance>, models: &mut Vec
         {
             wall(c, size, color, p.material, out)
         }
-        _ => {
-            let s = match p.shape {
-                game::Shape::Box => Shape::Box,
-                game::Shape::Cylinder => Shape::Cylinder,
-            };
-            out.push(shape(
-                s,
-                c,
-                size,
-                0.0,
-                color,
-                crate::draw::material(p.material),
-            ));
-        }
+        _ => out.push(plain(p, c, size, color)),
     }
+}
+
+/// `p` as its own shape in its own material.
+fn plain(p: &Prop, c: Vec3, size: Vec3, color: [f32; 3]) -> Instance {
+    let s = match p.shape {
+        game::Shape::Box => Shape::Box,
+        game::Shape::Cylinder => Shape::Cylinder,
+        // `prop` draws the fir as a model; a cone is its outline.
+        game::Shape::Cone | game::Shape::Fir => Shape::Cone,
+        game::Shape::Sphere => Shape::Sphere,
+        game::Shape::Rounded => Shape::Rounded,
+        game::Shape::Blob => Shape::Blob,
+        game::Shape::Prism => Shape::Prism,
+        // `prop` draws these in parts; a box is their outline.
+        game::Shape::Shell | game::Shape::BridgeArch => Shape::Box,
+    };
+    let drawn = shape(s, c, size, p.yaw, color, crate::draw::material(p.material));
+    match p.material {
+        game::Material::Waterfront => drawn.with_surface(art::WATERFRONT),
+        _ => drawn,
+    }
+}
+
+/// A steel arch bridge's ribs and hangers, and the lamps along its top.
+fn arch(c: Vec3, size: Vec3, yaw: f32, steel: [f32; 3], out: &mut Vec<Instance>) {
+    let foot = c - Vec3::Y * size.y / 2.0;
+    let turn = Quat::from_rotation_y(yaw);
+    let v = |v: game::Vec3| Vec3::new(v.x, v.y, v.z);
+    for piece in sights::arch(game::Vec3::new(size.x, size.y, size.z)) {
+        out.push(match piece {
+            ArchPiece::Beam { a, b, width } => {
+                let (a, b) = (v(a), v(b));
+                let d = b - a;
+                // Run a little long, so the joints close.
+                let beam = Vec3::new(width, width, d.length() + size.y * 0.003);
+                let rotation = turn * Quat::from_rotation_arc(Vec3::Z, d.normalize_or(Vec3::Z));
+                let at = foot + turn * ((a + b) * 0.5);
+                Instance {
+                    model: Mat4::from_scale_rotation_translation(beam, rotation, at),
+                    ..shape(
+                        Shape::Box,
+                        Vec3::ZERO,
+                        Vec3::ONE,
+                        0.0,
+                        steel,
+                        Material::Metal,
+                    )
+                }
+            }
+            ArchPiece::Lamp { at, across } => shape(
+                Shape::Sphere,
+                foot + turn * v(at),
+                Vec3::splat(across),
+                0.0,
+                [1.0, 0.73, 0.36],
+                Material::Glow,
+            ),
+        });
+    }
+}
+
+/// A street tree's leaves, in few enough shapes for hundreds of them.
+fn canopy_of_four(c: Vec3, size: Vec3, color: [f32; 3], d: &mut Dice, out: &mut Vec<Instance>) {
+    let turn = d.range(0.0, TAU);
+    for k in 0..4 {
+        let a = turn + k as f32 * 1.7 + d.range(-0.3, 0.3);
+        let r = size.x * 0.17;
+        let y = c.y + size.y * (k as f32 * 0.1 - 0.18);
+        out.push(shape(
+            Shape::Blob,
+            Vec3::new(c.x + a.cos() * r, y, c.z + a.sin() * r),
+            Vec3::new(size.x * 0.78, size.y * 0.68, size.x * 0.78),
+            a,
+            scale(color, 0.82 + k as f32 * 0.1),
+            Material::Foliage,
+        ));
+    }
+}
+
+/// The Christmas tree filling the box `size` across centred on `c`: its
+/// foot at the bottom, its boughs reaching the sides, its needles tinted
+/// `color`.
+fn fir(c: Vec3, size: Vec3, color: [f32; 3]) -> Placed {
+    let (lo, hi) = Model::Fir.crown();
+    let wide = (hi.x - lo.x).max(hi.z - lo.z).max(f32::EPSILON);
+    let tall = Model::Fir.height().max(f32::EPSILON);
+    let foot = c - Vec3::Y * size.y / 2.0;
+    let mut fir = Placed::new(Model::Fir, foot, 0.0, size / Vec3::new(wide, tall, wide));
+    fir.tint = color;
+    fir
+}
+
+/// The lamps of a world with a Christmas tree: the tree's lights, and the
+/// fire, found as the tallest glowing cone: candle flames are short.
+pub fn lights(world: &game::World) -> Vec<PointLight> {
+    let Some(tree) = world.props.iter().find(|p| p.shape == game::Shape::Fir) else {
+        return Vec::new();
+    };
+    let tree = PointLight {
+        pos: Vec3::new(tree.center.x, 10.0, tree.center.z),
+        radius: 34.0,
+        color: [1.0, 0.78, 0.5],
+        intensity: 2.2,
+    };
+    let fire = world
+        .props
+        .iter()
+        .filter(|p| p.shape == game::Shape::Cone && p.material == game::Material::Glow)
+        .max_by(|a, b| a.size.y.total_cmp(&b.size.y))
+        .map(|p| PointLight {
+            pos: Vec3::new(p.center.x, p.center.y + 1.5, p.center.z),
+            radius: 30.0,
+            color: [1.0, 0.55, 0.22],
+            intensity: 3.0,
+        });
+    std::iter::once(tree).chain(fire).collect()
 }
 
 /// How much wider and taller than its drum a bush model is drawn.
@@ -349,8 +472,8 @@ fn trunk(c: Vec3, size: Vec3, d: &mut Dice, out: &mut Vec<Instance>) {
 }
 
 /// A pool of water dressed for its world: a stony bank with reeds and
-/// lilies in the park, a stone curb in the city, a spill on the kitchen
-/// floor.
+/// lilies in the park, a stone curb in the city, a spill on the floor
+/// indoors.
 fn pool(
     kind: SceneKind,
     c: Vec3,
@@ -372,7 +495,7 @@ fn pool(
         )
     };
     match kind {
-        SceneKind::Kitchen => {
+        SceneKind::Kitchen | SceneKind::LivingRoom => {
             out.push(water(c, size.x, size.y));
             for _ in 0..4 {
                 let a = d.range(0.0, TAU);
@@ -382,7 +505,7 @@ fn pool(
                 out.push(water(at, w, size.y * 0.8));
             }
         }
-        SceneKind::City | SceneKind::Carnival | SceneKind::Arena => {
+        SceneKind::City | SceneKind::Carnival | SceneKind::Arena | SceneKind::Sydney => {
             out.push(water(c, size.x, size.y));
             let n = (((TAU * r) / 0.5).ceil() as usize).min(MAX_REPEAT);
             for i in 0..n {
@@ -1472,6 +1595,7 @@ mod tests {
             size: game::Vec3::new(size[0], size[1], size[2]),
             color: [60, 130, 60],
             material,
+            yaw: 0.0,
         }
     }
 
@@ -1607,6 +1731,53 @@ mod tests {
             (leg[0].shape, leg[0].material),
             (Shape::Cylinder, Material::Wood)
         );
+    }
+
+    #[test]
+    fn the_living_room_draws_one_fir_filling_its_size_lit_by_tree_and_fire() {
+        art::installed();
+        let world = game::World::generate(SceneKind::LivingRoom, 3);
+        let (mut out, mut models) = (Vec::new(), Vec::new());
+        for p in &world.props {
+            super::prop(world.kind, p, &mut out, &mut models);
+        }
+        let [fir] = models.as_slice() else {
+            panic!("one model, not {}", models.len());
+        };
+        assert_eq!(fir.model, Model::Fir.into());
+        assert!(fir.at.abs_diff_eq(Vec3::ZERO, 1e-4), "{}", fir.at);
+        let tall = fir.scale.y * Model::Fir.height();
+        assert!((tall - 29.0).abs() < 1e-3, "{tall}");
+        assert_eq!(lights(&world).len(), 2, "tree and fire");
+        let kitchen = game::World::generate(SceneKind::Kitchen, 3);
+        assert!(lights(&kitchen).is_empty());
+    }
+
+    #[test]
+    fn sydneys_shells_and_bridge_are_drawn_turned_as_the_world_has_them() {
+        art::installed();
+        let world = game::World::generate(SceneKind::Sydney, 3);
+        let (mut out, mut models) = (Vec::new(), Vec::new());
+        for p in &world.props {
+            super::prop(world.kind, p, &mut out, &mut models);
+        }
+        let shells = models.iter().filter(|m| m.model == Model::Shell.into());
+        assert_eq!(shells.count(), 12);
+        assert!(models.iter().all(|m| m.model != Model::Fir.into()));
+        assert!(out.len() < 16_000, "{} shapes", out.len());
+        assert!(lights(&world).is_empty(), "no Christmas lamps");
+
+        // A plain turned box keeps its turn: its long side runs along X.
+        let mut plank = prop(
+            game::Shape::Box,
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 6.0],
+            game::Material::Stone,
+        );
+        plank.yaw = std::f32::consts::FRAC_PI_2;
+        let drawn = dressed(SceneKind::Sydney, &plank);
+        let end = drawn[0].model.transform_point3(Vec3::new(0.0, 0.0, 0.5));
+        assert!((end.x.abs() - 3.0).abs() < 1e-4, "{end}");
     }
 
     #[test]

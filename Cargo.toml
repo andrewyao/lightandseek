@@ -15,6 +15,9 @@ lightrender = { git = "https://github.com/andrewyao/lightrender", rev = "fd8b13c
 lightrooms = { path = "crates/lightrooms" }
 lightmath = { git = "https://github.com/andrewyao/lightrender", rev = "fd8b13ce7e9e8059d5c64305084294bd317ca244" }
 lightaudio = { git = "https://github.com/andrewyao/lightrender", rev = "fd8b13ce7e9e8059d5c64305084294bd317ca244" }
+# The real cities and Sydney's baked model, shared by every game.
+lightcity = { git = "https://github.com/andrewyao/lightglts", rev = "7f0c0ad054724f0a35a137c436e8973bb4e69a66" }
+cityart = { git = "https://github.com/andrewyao/lightglts", rev = "7f0c0ad054724f0a35a137c436e8973bb4e69a66" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

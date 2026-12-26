@@ -16,11 +16,11 @@ web:
 serve:
     cd crates/client && trunk build --release && cd ../.. && cargo run -p server
 
-# Build against ../lightrender instead of the pinned rev (not committed).
+# Build against ../lightrender and ../lightglts instead of the pinned revs (not committed).
 link:
     mkdir -p .cargo
-    printf '[patch."https://github.com/andrewyao/lightrender"]\nlightrender = { path = "../lightrender/crates/lightrender" }\nlightmath = { path = "../lightrender/crates/lightmath" }\nlightaudio = { path = "../lightrender/crates/lightaudio" }\n' > .cargo/config.toml
+    printf '[patch."https://github.com/andrewyao/lightrender"]\nlightrender = { path = "../lightrender/crates/lightrender" }\nlightmath = { path = "../lightrender/crates/lightmath" }\nlightaudio = { path = "../lightrender/crates/lightaudio" }\n[patch."https://github.com/andrewyao/lightglts"]\nlightcity = { path = "../lightglts/crates/lightcity" }\ncityart = { path = "../lightglts/crates/cityart" }\n' > .cargo/config.toml
 
-# Back to the pinned rev.
+# Back to the pinned revs.
 unlink:
     rm -f .cargo/config.toml

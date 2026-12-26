@@ -13,8 +13,8 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 use lightrender::figure::{self, Character, Cut, Figure, Joint, Outfit, Paint, Pose};
 use lightrender::scene::{aimed, along, placed, rod};
 use lightrender::{
-    Environment, FollowCamera, Grade, Instance, Material, Placed, SceneDraw, Shape, View, Wedge,
-    facing,
+    Environment, FollowCamera, Grade, Instance, Material, Placed, PointLight, SceneDraw, Shape,
+    View, Wedge, facing,
 };
 
 use crate::gait::{self, Gaits};
@@ -567,6 +567,45 @@ pub fn environment(kind: SceneKind) -> Environment {
             },
             ..Environment::default()
         },
+        SceneKind::LivingRoom => Environment {
+            // Ambient light mixes sky and ground; a warm, dimmer ceiling
+            // keeps the room lamplit without going muddy.
+            sky: [0.62, 0.5, 0.4],
+            ground: [0.5, 0.36, 0.26],
+            // Near overhead, so 40 u walls do not shade the whole floor.
+            sun: Vec3::new(0.15, 1.0, 0.2),
+            sun_color: [1.0, 0.84, 0.62],
+            haze: [0.9, 0.7, 0.5, 0.08],
+            ground_material: Material::Wood,
+            fog: [150.0, 320.0],
+            grade: Grade {
+                gain: [1.08, 0.98, 0.86],
+                saturation: 1.08,
+                contrast: 1.05,
+                shadows: [0.9, 0.9, 1.04],
+                ..Grade::NONE
+            },
+            // Built 10 u to the metre, so bricks, grain, and weave are
+            // drawn the size they would be in a real room.
+            metres_per_unit: 0.1,
+        },
+        SceneKind::Sydney => Environment {
+            // The harbour late in the day. The ground is the harbour: the
+            // city's own ground lies over it.
+            sky: [0.22, 0.4, 0.62],
+            ground: [0.11, 0.6, 0.65],
+            ground_material: Material::Water,
+            sun: Vec3::new(0.68, 0.87, -0.32),
+            sun_color: [1.0, 0.79, 0.62],
+            haze: [0.94, 0.72, 0.59, 0.21],
+            fog: [105.0, 365.0],
+            metres_per_unit: 1.0 / game::SYDNEY_SCALE,
+            grade: Grade {
+                saturation: 1.08,
+                contrast: 1.04,
+                ..Grade::NONE
+            },
+        },
         SceneKind::Carnival => Environment {
             // A warm, late afternoon.
             sky: [0.7, 0.8, 0.94],
@@ -704,6 +743,10 @@ pub(crate) fn material(m: game::Material) -> Material {
         game::Material::Metal => Material::Metal,
         game::Material::Water => Material::Water,
         game::Material::Stone => Material::Stone,
+        game::Material::Bark => Material::Bark,
+        game::Material::Glow => Material::Glow,
+        // `scenery` lays `art::WATERFRONT` over it.
+        game::Material::Waterfront => Material::Plaster,
     }
 }
 
@@ -715,6 +758,7 @@ pub struct Scene {
     pub models: Vec<Placed>,
     pub figures: Vec<Figure>,
     pub wedges: Vec<Wedge>,
+    pub lights: Vec<PointLight>,
     pub env: Environment,
     /// The clock water ripples by, in seconds.
     pub seconds: f32,
@@ -983,7 +1027,7 @@ impl Scene {
             figures: &self.figures,
             wedges: &self.wedges,
             veils: &[],
-            lights: &[],
+            lights: &self.lights,
             env: self.env,
             seconds: self.seconds,
         }
@@ -1011,7 +1055,17 @@ pub fn scene(
     for p in &world.props {
         scenery::prop(world.kind, p, &mut instances, &mut models);
     }
-    scenery::river(world.kind, &world.water, &mut instances);
+    if world.kind == SceneKind::Sydney {
+        // Over the harbour, and under every ring and pool on the ground.
+        models.push(Placed::new(
+            art::Model::Sydney,
+            Vec3::Y * 0.012,
+            0.0,
+            Vec3::splat(game::SYDNEY_SCALE),
+        ));
+    } else {
+        scenery::river(world.kind, &world.water, &mut instances);
+    }
     let mut wedges = Vec::new();
     for d in &world.pads {
         let at = Vec3::new(d.center.x, d.y, d.center.y);
@@ -1082,6 +1136,7 @@ pub fn scene(
         models,
         figures,
         wedges,
+        lights: scenery::lights(world),
         env: environment(world.kind),
         // Wrapped, so f32 keeps sub-frame precision in a long session.
         seconds: (gaits.at_ms() / 1000.0 % 3600.0) as f32,
@@ -1218,6 +1273,7 @@ mod tests {
             size: game::Vec3::new(0.5, 4.0, 0.5),
             color: [255, 0, 51],
             material: game::Material::Brick,
+            yaw: 0.0,
         });
         let s = scene(&world, &[], None, &Gaits::default());
         assert_eq!(s.instances.len(), 1);
