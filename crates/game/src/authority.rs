@@ -7,8 +7,8 @@
 //!
 //! The room task owns its `Room` exclusively, so it needs no lock.
 //!
-//! Membership per human: Connected(conn) -> Grace(until) -> Gone. A `Hello`
-//! with `resume` inside the grace period reclaims the avatar.
+//! Membership per human: Connected(conn) -> Grace(until) -> Gone. A `Join`
+//! with the seat's key reclaims the avatar until it is gone.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -29,6 +29,7 @@ use crate::rules::{
     Zone, can_catch, can_thaw, closing_at, costume, eye, hostile, mobility, on_pedestal, picks_up,
     reaches, rivals, secs, valid_balance, wields, within_reach,
 };
+use crate::seat::SeatKey;
 use crate::weapon::Arms;
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
 use crate::world::World;
@@ -64,6 +65,8 @@ enum Presence {
 struct Human {
     name: String,
     presence: Presence,
+    /// Told only to the sockets that hold this seat.
+    key: SeatKey,
 }
 
 #[derive(Debug)]
@@ -297,15 +300,23 @@ impl Room {
         }
     }
 
-    /// Handles a socket's first frame, which must be `Hello`. A `resume` of a
-    /// known player reclaims it under the hello's name, and if that player
-    /// still had a socket the step closes it.
-    pub fn join(&mut self, conn: ConnId, hello: &[u8]) -> Result<Step, WireError> {
-        let ClientMsg::Hello { name, resume } = wire::decode(hello)? else {
-            return Err(WireError::Unexpected);
+    /// Handles a socket's first frame, which must be `Join` or an older
+    /// page's `Hello`. A `Join` with the key of a seat still held reclaims it
+    /// under the new name, and if that player still had a socket the step
+    /// closes it. Anyone else is a new player, whose key is `fresh`: the
+    /// shell draws it from secure randomness for every call.
+    pub fn join(&mut self, conn: ConnId, hello: &[u8], fresh: SeatKey) -> Result<Step, WireError> {
+        let (name, held, keyed) = match wire::decode(hello)? {
+            ClientMsg::Join { name, seat } => (name, seat, true),
+            // Its id says nothing about whose seat it was.
+            ClientMsg::Hello { name, resume: _ } => (name, None, false),
+            _ => return Err(WireError::Unexpected),
         };
         let mut step = Step::default();
-        let resumed = resume.filter(|id| self.humans.contains_key(id));
+        let resumed = held.and_then(|key| {
+            let seat = self.humans.iter().find(|(_, h)| h.key == key);
+            seat.map(|(id, _)| *id)
+        });
         let you = match resumed {
             Some(id) => {
                 let human = self.humans.get_mut(&id).expect("checked above");
@@ -328,6 +339,7 @@ impl Room {
                     Human {
                         name,
                         presence: Presence::Connected(conn),
+                        key: fresh,
                     },
                 );
                 self.host.get_or_insert(id);
@@ -335,15 +347,23 @@ impl Room {
             }
         };
         let roster = self.roster();
-        step.push(
-            To::One(conn),
-            &ServerMsg::Welcome {
+        let (host, config) = (self.host, self.config);
+        let welcome = match self.humans.get(&you).filter(|_| keyed) {
+            Some(human) => ServerMsg::Seated {
+                key: human.key,
                 you,
-                host: self.host,
-                config: self.config,
+                host,
+                config,
                 roster: roster.clone(),
             },
-        );
+            None => ServerMsg::Welcome {
+                you,
+                host,
+                config,
+                roster: roster.clone(),
+            },
+        };
+        step.push(To::One(conn), &welcome);
         if let Stage::Round(r) = &self.stage {
             step.push(
                 To::One(conn),
@@ -364,7 +384,7 @@ impl Room {
         let from = self.player_of(conn).ok_or(WireError::Unexpected)?;
         let mut step = Step::default();
         match wire::decode(bytes)? {
-            ClientMsg::Hello { .. } => return Err(WireError::Unexpected),
+            ClientMsg::Hello { .. } | ClientMsg::Join { .. } => return Err(WireError::Unexpected),
             ClientMsg::Input(input) => {
                 if let Some(inputs) = self.inputs_mut(from) {
                     inputs.push(input.clamped());
@@ -1678,41 +1698,3 @@ fn clean_name(raw: &str, id: PlayerId) -> String {
 
 #[cfg(test)]
 mod tests;
-
-impl lightrooms::Game for Room {
-    type Frame = Frame;
-    type Error = WireError;
-    const MAX_CLIENT_FRAME: usize = crate::wire::MAX_CLIENT_FRAME;
-
-    fn new(seed: u64) -> Room {
-        Room::new(seed)
-    }
-
-    fn join(&mut self, conn: ConnId, hello: &[u8]) -> Result<Step, WireError> {
-        Room::join(self, conn, hello)
-    }
-
-    fn frame(&mut self, conn: ConnId, bytes: &[u8]) -> Result<Step, WireError> {
-        Room::frame(self, conn, bytes)
-    }
-
-    fn leave(&mut self, conn: ConnId) -> Step {
-        Room::leave(self, conn)
-    }
-
-    fn tick(&mut self) -> Step {
-        Room::tick(self)
-    }
-
-    fn summary(&self) -> lightrooms::rooms::Summary {
-        Room::summary(self)
-    }
-
-    fn is_empty(&self) -> bool {
-        Room::is_empty(self)
-    }
-
-    fn full() -> Frame {
-        crate::rooms::full()
-    }
-}

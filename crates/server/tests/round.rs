@@ -173,7 +173,7 @@ async fn a_seeker_that_reaches_and_faces_a_hider_catches_it() {
 async fn a_solo_player_who_reloads_mid_round_gets_the_same_round_back() {
     let server = common::start().await;
     let mut a = Client::connect(server.addr(), "a").await;
-    let id = a.rep.you();
+    let (id, key) = (a.rep.you(), a.rep.key());
     host_starts(&mut a, config(1, 1, 30, 60)).await;
     play(&mut [&mut a], 5, |cs| {
         got(cs[0], |e| *e == Event::RoundStart) && cs[0].view().me.is_some()
@@ -185,7 +185,7 @@ async fn a_solo_player_who_reloads_mid_round_gets_the_same_round_back() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(server.rooms().live_count(), 1, "the empty room lingers");
 
-    let mut back = Client::connect_as(server.addr(), "a", Some(id)).await;
+    let mut back = Client::connect_as(server.addr(), "a", Some(key)).await;
     assert_eq!(back.rep.you(), id);
     play(&mut [&mut back], 5, |cs| {
         got(cs[0], |e| *e == Event::RoundStart) && cs[0].view().me.is_some()

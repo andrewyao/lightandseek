@@ -23,6 +23,13 @@ struct Net {
     inbox: BTreeMap<ConnId, Vec<ServerMsg>>,
     /// Every frame in send order, for determinism checks.
     log: Vec<(To, Vec<u8>)>,
+    /// The key each player was told.
+    keys: BTreeMap<PlayerId, SeatKey>,
+}
+
+/// A key no other connection of a test gets.
+fn key(conn: u64) -> SeatKey {
+    SeatKey::from_bytes((u128::from(conn) << 64 | 0x5ea7).to_le_bytes())
 }
 
 impl Net {
@@ -32,6 +39,7 @@ impl Net {
             open: BTreeSet::new(),
             inbox: BTreeMap::new(),
             log: Vec::new(),
+            keys: BTreeMap::new(),
         }
     }
 
@@ -52,21 +60,42 @@ impl Net {
         }
     }
 
+    /// Joins as `resume` with that player's key, or as someone new.
     fn join(&mut self, conn: u64, resume: Option<PlayerId>) -> PlayerId {
+        let seat = resume.map(|id| self.keys[&id]);
+        self.join_with(conn, seat)
+    }
+
+    fn join_with(&mut self, conn: u64, seat: Option<SeatKey>) -> PlayerId {
+        self.hello(
+            conn,
+            &ClientMsg::Join {
+                name: format!("c{conn}"),
+                seat,
+            },
+        )
+    }
+
+    fn hello(&mut self, conn: u64, hello: &ClientMsg) -> PlayerId {
+        let fresh = key(conn);
         let conn = ConnId(conn);
         self.open.insert(conn);
-        let hello = wire::encode(&ClientMsg::Hello {
-            name: format!("c{}", conn.0),
-            resume,
-        });
-        let step = self.room.join(conn, &hello).expect("hello accepted");
+        let step = self
+            .room
+            .join(conn, &wire::encode(hello), fresh)
+            .expect("hello accepted");
         self.apply(step);
         let inbox = self.inbox.get(&conn).map(Vec::as_slice).unwrap_or_default();
         let you = inbox.iter().rev().find_map(|m| match m {
-            ServerMsg::Welcome { you, .. } => Some(*you),
+            ServerMsg::Seated { you, key, .. } => Some((*you, Some(*key))),
+            ServerMsg::Welcome { you, .. } => Some((*you, None)),
             _ => None,
         });
-        you.expect("a welcome")
+        let (you, key) = you.expect("a welcome");
+        if let Some(key) = key {
+            self.keys.insert(you, key);
+        }
+        you
     }
 
     fn send(&mut self, conn: u64, msg: &ClientMsg) {
@@ -162,9 +191,9 @@ fn last_roster(msgs: &[ServerMsg]) -> (Option<PlayerId>, Vec<Member>) {
     msgs.iter()
         .rev()
         .find_map(|m| match m {
-            ServerMsg::Roster { host, roster, .. } | ServerMsg::Welcome { host, roster, .. } => {
-                Some((*host, roster.clone()))
-            }
+            ServerMsg::Roster { host, roster, .. }
+            | ServerMsg::Welcome { host, roster, .. }
+            | ServerMsg::Seated { host, roster, .. } => Some((*host, roster.clone())),
             _ => None,
         })
         .expect("a roster")
@@ -407,10 +436,11 @@ fn resuming_over_an_open_socket_closes_it_and_its_late_leave_is_ignored() {
     let a = net.join(1, None);
     let step = net.room.join(
         ConnId(2),
-        &wire::encode(&ClientMsg::Hello {
+        &wire::encode(&ClientMsg::Join {
             name: "again".into(),
-            resume: Some(a),
+            seat: Some(key(1)),
         }),
+        key(2),
     );
     let step = step.unwrap();
     assert_eq!(step.close, [ConnId(1)]);
@@ -426,9 +456,9 @@ fn resuming_over_an_open_socket_closes_it_and_its_late_leave_is_ignored() {
             .err(),
         Some(WireError::Unexpected)
     );
-    let hello = wire::encode(&ClientMsg::Hello {
+    let hello = wire::encode(&ClientMsg::Join {
         name: String::new(),
-        resume: None,
+        seat: None,
     });
     assert_eq!(
         net.room.frame(ConnId(2), &hello).err(),
@@ -443,15 +473,108 @@ fn a_resumed_hello_renames_the_player() {
     net.leave(1);
     let step = net.room.join(
         ConnId(2),
-        &wire::encode(&ClientMsg::Hello {
+        &wire::encode(&ClientMsg::Join {
             name: "  Ada ".into(),
-            resume: Some(a),
+            seat: Some(key(1)),
         }),
+        key(2),
     );
     net.open.insert(ConnId(2));
     net.apply(step.unwrap());
     let (_, roster) = last_roster(&net.take(2));
     assert_eq!((roster[0].id, roster[0].name.as_str()), (a, "Ada"));
+}
+
+/// The room as every tab sees it: ids start over in each new room.
+#[test]
+fn a_player_back_in_a_reopened_room_joins_as_someone_new() {
+    let mut old = Net::new(1);
+    let ann = old.join(1, None);
+    let stale = old.keys[&ann];
+
+    for playing in [false, true] {
+        let mut net = Net::new(2);
+        let ben = net.join(2, None);
+        assert_eq!(ben, ann, "the new room counts from the same number");
+        if playing {
+            net.configure(2, config(1, 1));
+            net.send(2, &ClientMsg::Start);
+        }
+        net.take(2);
+        let back = net.join_with(3, Some(stale));
+        assert_ne!(back, ben);
+        assert_eq!(net.room.host(), Some(ben));
+        let msgs = net.take(2);
+        assert!(!msgs.iter().any(|m| matches!(m, ServerMsg::Replaced)));
+        let (_, roster) = last_roster(&msgs);
+        let names: Vec<_> = roster.iter().map(|m| (m.id, m.name.as_str())).collect();
+        assert!(names.contains(&(ben, "c2")) && names.contains(&(back, "c3")));
+        let seated = net.room.avatars().iter().any(|a| a.id == ben);
+        assert_eq!(seated, playing, "Ben keeps his avatar");
+    }
+}
+
+#[test]
+fn a_dropped_host_gets_the_seat_back_with_its_key_and_only_with_it() {
+    let mut net = Net::new(1);
+    let ann = net.join(1, None);
+    let ben = net.join(2, None);
+    net.leave(1);
+    let stranger = net.join_with(3, Some(key(99)));
+    assert!(![ann, ben].contains(&stranger));
+    assert_eq!(net.room.host(), Some(ann), "still held for Ann");
+    assert_eq!(net.join(4, Some(ann)), ann);
+    assert_eq!(net.keys[&ann], key(1), "the key stays the same");
+    assert_eq!(net.room.host(), Some(ann));
+
+    net.leave(4);
+    net.ticks(GRACE_TICKS);
+    assert_eq!(net.room.host(), Some(ben));
+    assert!(
+        ![ann, ben].contains(&net.join_with(5, Some(key(1)))),
+        "too late"
+    );
+}
+
+#[test]
+fn an_older_page_joins_as_a_new_player_whatever_id_it_sends() {
+    let mut net = Net::new(1);
+    let ann = net.join(1, None);
+    net.take(1);
+    let hello = |resume| ClientMsg::Hello {
+        name: "old".into(),
+        resume,
+    };
+    let first = net.hello(2, &hello(Some(ann)));
+    assert_ne!(first, ann);
+    assert_eq!(net.room.host(), Some(ann));
+    net.leave(2);
+    assert!(![ann, first].contains(&net.hello(3, &hello(Some(first)))));
+    assert!(
+        net.take(1)
+            .iter()
+            .all(|m| !matches!(m, ServerMsg::Replaced))
+    );
+}
+
+#[test]
+fn a_seat_key_goes_only_to_its_own_seat() {
+    let mut net = Net::new(1);
+    let ann = net.join(1, None);
+    net.join(2, None);
+    net.configure(1, config(2, 1));
+    net.send(1, &ClientMsg::Start);
+    net.ticks(5);
+    net.leave(2);
+    net.join_with(3, Some(key(2)));
+    let secret = postcard::to_allocvec(&key(1)).expect("encodes");
+    let told: Vec<_> = net
+        .log
+        .iter()
+        .filter(|(_, f)| f.windows(secret.len()).any(|w| w == secret))
+        .map(|(to, _)| *to)
+        .collect();
+    assert_eq!(told, [To::One(ConnId(1))], "only Ann, {ann:?}, and once");
 }
 
 /// One human plus one bot, run into the seek phase with the human sending

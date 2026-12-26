@@ -183,3 +183,33 @@ async fn a_link_to_a_room_everyone_left_opens_it_again_with_you_as_host() {
     assert_eq!(view.host, Some(view.you));
     server.shutdown().await.unwrap();
 }
+
+/// Ann's connection is lost until her room closes. Ben opens the room again,
+/// and then her tab comes back.
+#[tokio::test]
+async fn a_player_back_in_a_reopened_room_takes_nobody_s_seat() {
+    let server = common::start_lingering(Duration::ZERO).await;
+    let addr = server.addr();
+    let ann = Client::connect_to(addr, "den", "ann", None).await;
+    let (id, key) = (ann.rep.you(), ann.rep.key());
+    drop(ann);
+    common::eventually(|| server.rooms().live_count() == 0).await;
+
+    let mut ben = Client::connect_to(addr, "den", "ben", None).await;
+    assert_eq!(
+        ben.rep.you(),
+        id,
+        "each new room counts from the same number"
+    );
+    assert_ne!(ben.rep.key(), key);
+    let ann = Client::connect_to(addr, "den", "ann", Some(key)).await;
+    assert_ne!(ann.rep.you(), id);
+    assert_eq!(ann.view().host, Some(id));
+
+    common::play(&mut [&mut ben], 5, |c| c[0].view().roster.len() == 2).await;
+    let view = ben.view();
+    assert_eq!((view.you, view.host), (id, Some(id)));
+    let names: Vec<_> = view.roster.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["ben", "ann"]);
+    server.shutdown().await.unwrap();
+}

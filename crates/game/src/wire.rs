@@ -16,6 +16,7 @@ use crate::model::{
     Role, Tick,
 };
 use crate::rules::{Vitals, Zone};
+use crate::seat::SeatKey;
 use crate::weapon::Arms;
 use crate::world::World;
 
@@ -53,7 +54,8 @@ pub enum WireError {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum ClientMsg {
-    /// First frame on every socket. `resume` is the id a reloaded client held.
+    /// The first frame from a page older than `Join`. The room ignores
+    /// `resume`, the id the page last held, and seats it as a new player.
     Hello {
         name: String,
         resume: Option<PlayerId>,
@@ -70,11 +72,17 @@ pub(crate) enum ClientMsg {
     /// The player leaves the running round but stays in the room, and
     /// takes a seat again next round.
     SitOut,
+    /// First frame on every socket. `seat` is the key of the seat this tab
+    /// last held here.
+    Join {
+        name: String,
+        seat: Option<SeatKey>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum ServerMsg {
-    /// First frame on every socket.
+    /// The first frame in reply to a `Hello`.
     Welcome {
         you: PlayerId,
         host: Option<PlayerId>,
@@ -162,6 +170,15 @@ pub(crate) enum ServerMsg {
     /// Sent instead of a welcome when the hello would start a room past
     /// `rooms::MAX_ROOMS`. The socket closes after it.
     Full,
+    /// The first frame in reply to a `Join`: a welcome with the key of the
+    /// recipient's own seat.
+    Seated {
+        key: SeatKey,
+        you: PlayerId,
+        host: Option<PlayerId>,
+        config: LobbyConfig,
+        roster: Vec<Member>,
+    },
 }
 
 pub(crate) fn encode<T: Serialize>(msg: &T) -> Vec<u8> {

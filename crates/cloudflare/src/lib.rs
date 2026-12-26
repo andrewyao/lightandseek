@@ -15,7 +15,19 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
 }
 
 #[durable_object(fetch)]
-pub struct Room(RoomObject<game::Room>);
+pub struct Room(RoomObject<game::Hosted<WebKeys>>);
+
+/// Seat keys from the runtime's `crypto.getRandomValues`.
+#[derive(Debug)]
+pub struct WebKeys;
+
+impl game::SeatKeys for WebKeys {
+    fn fresh() -> Option<game::SeatKey> {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).ok()?;
+        Some(game::SeatKey::from_bytes(bytes))
+    }
+}
 
 impl std::fmt::Debug for Room {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

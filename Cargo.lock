@@ -361,6 +361,7 @@ name = "cloudflare"
 version = "0.0.0"
 dependencies = [
  "game",
+ "getrandom 0.4.3",
  "lightrooms",
  "wasm-bindgen",
  "worker",
@@ -2458,6 +2459,7 @@ dependencies = [
  "axum",
  "futures-util",
  "game",
+ "getrandom 0.4.3",
  "lightrooms",
  "serde_json",
  "tokio",

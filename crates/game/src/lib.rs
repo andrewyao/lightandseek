@@ -12,12 +12,14 @@
 //! - `bots`       seeker and hider brains that emit `Input`s.
 //! - `authority`  the server half. `Room`: lobby, membership, rounds, ticks.
 //! - `replica`    the client half. Prediction, reconciliation, interpolation.
+//! - `seat`       the key that lets a returning tab have its own seat back.
 //! - `rooms`      the room list's shape and the cap on running rooms.
 //! - `wire`       the byte format both halves speak. Shells see `Frame` only.
 //!
 //! `Room` and `Replica` are plain structs with `&mut self` methods, so a whole
 //! round runs headlessly in a test. No tokio, no wasm-bindgen, no clock, no
-//! OS randomness. The shell passes the seed to `Room::new`, calls
+//! OS randomness. The shell passes the seed to `Room::new` and a fresh
+//! `SeatKey` to each `Room::join` (`Hosted` does both for lightrooms), calls
 //! `Room::tick` every 50 ms, and passes `now_ms` to the `Replica`.
 
 mod authority;
@@ -30,6 +32,7 @@ mod replica;
 mod rng;
 pub mod rooms;
 pub mod rules;
+mod seat;
 mod weapon;
 mod wire;
 mod world;
@@ -44,6 +47,7 @@ pub use model::{
 };
 pub use replica::{AvatarView, Event, Replica, ViewState};
 pub use rules::{Allegiance, Terms, Threat, Vitals, Zone};
+pub use seat::{Hosted, JoinError, SeatKey, SeatKeys};
 pub use weapon::{Arms, Spec, Weapon};
 pub use wire::{Frame, WireError};
 pub use world::{

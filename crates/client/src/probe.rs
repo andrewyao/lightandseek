@@ -266,8 +266,12 @@ mod tests {
         let mut rep = None;
         deliver(
             &mut rep,
-            room.join(conn, Replica::hello("ann", None).as_bytes())
-                .unwrap(),
+            room.join(
+                conn,
+                Replica::hello("ann", None).as_bytes(),
+                game::SeatKey::from_bytes([1; 16]),
+            )
+            .unwrap(),
         );
         let config = LobbyConfig {
             players: 2,
