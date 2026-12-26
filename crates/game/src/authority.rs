@@ -25,9 +25,9 @@ use crate::rooms;
 use crate::rules::{
     self as rules, Aim, Allegiance, COMBAT_HITS, Closing, DANGER_SECS, DOWN_SECS, DRINK_SECS,
     Effect, FLASK_REFILL_SECS, FOOD_SECS, GRACE_TICKS, Landing, MAX_FLASKS, MAX_FOOD, MAX_NAME,
-    MAX_RACKS, MIN_PLAYERS, RESPAWN_SECS, RESULTS_TICKS, TURN_SECS, Tuning, Vitals, WATER_SECS,
-    Zone, can_catch, can_thaw, closing_at, costume, eye, hostile, mobility, on_pedestal, picks_up,
-    reaches, rivals, secs, valid_balance, wields, within_reach,
+    MAX_RACKS, MIN_PLAYERS, RESCUE_SECS, RESPAWN_SECS, RESULTS_TICKS, TURN_SECS, Tuning, Vitals,
+    WATER_SECS, Zone, can_catch, can_thaw, closing_at, costume, eye, hostile, mobility,
+    on_pedestal, picks_up, reaches, rivals, secs, valid_balance, wields, within_reach,
 };
 use crate::weapon::Arms;
 use crate::wire::{self, ClientMsg, Frame, ServerMsg, WireError};
@@ -165,6 +165,16 @@ struct Avatar {
     pressed: bool,
     /// When an automatic weapon held down fires again.
     refire: Tick,
+    /// A frozen hider's thaw under way.
+    rescue: Option<Rescue>,
+}
+
+/// The hider thawing a frozen one, and ticks in a row it has stayed in
+/// reach.
+#[derive(Copy, Clone, Debug)]
+struct Rescue {
+    by: PlayerId,
+    ticks: u32,
 }
 
 impl Avatar {
@@ -657,6 +667,7 @@ impl Room {
                     drew: false,
                     pressed: false,
                     refire: Tick(0),
+                    rescue: None,
                 },
             );
         }
@@ -1069,8 +1080,9 @@ impl Round {
         }
     }
 
-    /// Each frozen hider that an active hider has reached, in id order,
-    /// stands free again.
+    /// Each frozen hider, in id order, stands free again once one active
+    /// hider has stayed in reach of it for `RESCUE_SECS`. A rescuer keeps
+    /// its place while in reach; else the lowest id in reach starts over.
     fn thaw(&mut self, step: &mut Step) {
         let rescuers: Vec<AvatarState> = self
             .avatars
@@ -1081,15 +1093,26 @@ impl Round {
         for a in self.avatars.values_mut() {
             let s = &mut a.state;
             if s.status != Status::Frozen {
+                a.rescue = None;
                 continue;
             }
-            if let Some(by) = rescuers.iter().find(|r| can_thaw(r.body, s.body)) {
+            let body = s.body;
+            let mut in_reach = rescuers.iter().filter(|r| can_thaw(r.body, body));
+            a.rescue = match a.rescue {
+                Some(p) if in_reach.clone().any(|r| r.id == p.by) => Some(Rescue {
+                    ticks: p.ticks.saturating_add(1),
+                    ..p
+                }),
+                _ => in_reach.next().map(|r| Rescue { by: r.id, ticks: 1 }),
+            };
+            if let Some(p) = a.rescue.filter(|p| p.ticks >= secs(RESCUE_SECS)) {
+                a.rescue = None;
                 s.status = Status::Active;
                 step.push(
                     To::All,
                     &ServerMsg::Thawed {
                         hider: s.id,
-                        by: by.id,
+                        by: p.by,
                     },
                 );
             }

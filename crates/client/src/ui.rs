@@ -408,7 +408,7 @@ pub fn skill_name(skill: Difficulty) -> &'static str {
 /// How bots play at `skill`, for the lobby.
 pub fn skill_note(skill: Difficulty) -> &'static str {
     match skill {
-        Difficulty::Easy => "Bots see less, react late, and shoot wide.",
+        Difficulty::Easy => "Bots see less, react late, and aim wide.",
         Difficulty::Medium => "Bots search at random and forget whoever slips out of sight.",
         Difficulty::Hard => {
             "Bots chase where you were headed, search where you'd hide, and hide out of sight."
@@ -423,7 +423,7 @@ pub fn mode_note(mode: Mode) -> &'static str {
         Mode::Classic => "Caught hiders are out.",
         Mode::Freeze => "Caught hiders freeze until a teammate touches them.",
         Mode::Zombie => "Caught hiders turn into seekers.",
-        Mode::Arena => "Everyone for themselves: grab a weapon, most knockouts wins.",
+        Mode::Arena => "Everyone for themselves: grab a water gun, soak the most players to win.",
         Mode::Royale => {
             "Everyone for themselves, one life, a closing zone: last one standing wins."
         }
@@ -447,27 +447,27 @@ pub fn caught(name: &str, mode: Mode) -> String {
 
 /// The toast when `by` knocks `name` out of an arena for a while.
 pub fn knocked_out(name: &str, by: &str) -> String {
-    format!("{by} knocked out {name}")
+    format!("{by} soaked {name}")
 }
 
 /// The toast when `by` wounds `name`, who can take `left` more hits.
 pub fn wounded(name: &str, by: &str, left: u8) -> String {
-    let hits = if left == 1 { "hit" } else { "hits" };
-    format!("{by} hit {name}: {left} more {hits} and out")
+    let hits = if left == 1 { "splash" } else { "splashes" };
+    format!("{by} splashed {name}: {left} more {hits} and out")
 }
 
-/// The toast when a hider's shot from `by` puts `name` down.
+/// The toast when a hider's splash from `by` puts `name` down.
 pub fn downed(name: &str, by: &str) -> String {
-    format!("{by} shot {name}: down for {DOWN_SECS}s")
+    format!("{by} soaked {name}: down for {DOWN_SECS}s")
 }
 
 pub fn weapon_name(weapon: Weapon) -> &'static str {
     match weapon {
-        Weapon::Daggers => "Daggers",
-        Weapon::Bow => "Bow",
-        Weapon::Pistol => "Pistol",
-        Weapon::Rifle => "Rifle",
-        Weapon::MachineGun => "Machine gun",
+        Weapon::Daggers => "Water balloons",
+        Weapon::Bow => "Pump squirter",
+        Weapon::Pistol => "Squirter",
+        Weapon::Rifle => "Water blaster",
+        Weapon::MachineGun => "Soaker",
     }
 }
 
@@ -478,8 +478,7 @@ pub fn quiver(arms: Arms) -> String {
     let n = arms.ammo;
     let unit = match arms.weapon {
         Weapon::Daggers => ("left", "left"),
-        Weapon::Bow => ("arrow", "arrows"),
-        _ => ("shot", "shots"),
+        _ => ("squirt", "squirts"),
     };
     match arms.weapon.spec().auto {
         Some(every) => {
@@ -769,7 +768,10 @@ mod tests {
             "Ann wins"
         );
         assert_eq!(caught("Ann", Mode::Royale), "Ann is out");
-        assert_eq!(wounded("Ann", "Bo", 1), "Bo hit Ann: 1 more hit and out");
+        assert_eq!(
+            wounded("Ann", "Bo", 1),
+            "Bo splashed Ann: 1 more splash and out"
+        );
     }
 
     #[test]
@@ -913,14 +915,14 @@ mod tests {
             assert_eq!(hud(&v, Camera::Follow).arms, Some(pistol), "{role:?}");
         }
         let held = |weapon, ammo| quiver(Arms { weapon, ammo });
-        assert_eq!(held(Weapon::Pistol, 4), "Pistol: 4 shots");
-        assert_eq!(held(Weapon::Rifle, 1), "Rifle: 1 shot");
-        assert_eq!(held(Weapon::Bow, 3), "Bow: 3 arrows");
-        assert_eq!(held(Weapon::Bow, 1), "Bow: 1 arrow");
-        assert_eq!(held(Weapon::Daggers, 2), "Daggers: 2 left");
-        assert_eq!(held(Weapon::MachineGun, 200), "Machine gun: 20 s");
-        assert_eq!(held(Weapon::MachineGun, 130), "Machine gun: 13 s");
-        assert_eq!(held(Weapon::MachineGun, 1), "Machine gun: 1 s", "rounds up");
+        assert_eq!(held(Weapon::Pistol, 4), "Squirter: 4 squirts");
+        assert_eq!(held(Weapon::Rifle, 1), "Water blaster: 1 squirt");
+        assert_eq!(held(Weapon::Bow, 3), "Pump squirter: 3 squirts");
+        assert_eq!(held(Weapon::Bow, 1), "Pump squirter: 1 squirt");
+        assert_eq!(held(Weapon::Daggers, 2), "Water balloons: 2 left");
+        assert_eq!(held(Weapon::MachineGun, 200), "Soaker: 20 s");
+        assert_eq!(held(Weapon::MachineGun, 130), "Soaker: 13 s");
+        assert_eq!(held(Weapon::MachineGun, 1), "Soaker: 1 s", "rounds up");
 
         let me = avatar(1, Role::Seeker, Status::Down { until: Tick(300) });
         let mut v = view(&roster, SEEKING, Some(me), Vec::new());
@@ -928,7 +930,7 @@ mod tests {
         let h = hud(&v, Camera::Follow);
         assert_eq!(h.role, "You're down: 7s");
         assert_eq!(Camera::Follow.resolve(&v), Camera::Follow, "still playing");
-        assert_eq!(downed("Bo", "Al"), "Al shot Bo: down for 10s");
+        assert_eq!(downed("Bo", "Al"), "Al soaked Bo: down for 10s");
     }
 
     #[test]

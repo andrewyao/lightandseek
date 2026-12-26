@@ -62,13 +62,15 @@ const DRINK: &[Tone] = &[
     tone(Sine, 350.0, 750.0, 0.0, 0.09, 0.18),
     tone(Sine, 600.0, 900.0, 0.05, 0.06, 0.07),
 ];
+/// A squirt: a hiss of water with a rising chirp.
 const SHOT: &[Tone] = &[
-    tone(Noise, 0.0, 0.0, 0.0, 0.25, 0.40).lowpass(2500.0),
-    tone(Square, 180.0, 50.0, 0.0, 0.20, 0.18).lowpass(1200.0),
+    tone(Noise, 0.0, 0.0, 0.0, 0.16, 0.22).lowpass(5000.0),
+    tone(Sine, 500.0, 1100.0, 0.0, 0.10, 0.10),
 ];
+/// A splash.
 const HIT: &[Tone] = &[
-    tone(Triangle, 880.0, 660.0, 0.0, 0.12, 0.20),
-    tone(Noise, 0.0, 0.0, 0.0, 0.04, 0.15).lowpass(3000.0),
+    tone(Noise, 0.0, 0.0, 0.0, 0.22, 0.26).lowpass(1800.0),
+    tone(Sine, 700.0, 300.0, 0.0, 0.12, 0.16),
 ];
 const HURT: &[Tone] = &[
     tone(Saw, 200.0, 70.0, 0.0, 0.35, 0.20).lowpass(900.0),

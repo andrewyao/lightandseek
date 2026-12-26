@@ -1,9 +1,11 @@
-//! Hand-built models at an avatar's scale (one stands 0.98 tall): weapons,
-//! food, and potions. Each is a list of instances in its own frame, which
+//! Hand-built models at an avatar's scale (one stands 0.98 tall): water
+//! toys, food, and potions. Each is a list of instances in its own frame, which
 //! `draw` places in the world.
 //!
-//! A weapon's frame has its grip at the origin, its muzzle or point toward
-//! +X, and +Y up. A dish or bottle stands on the origin with +Y up.
+//! The players are children, so whatever the rules call a `Weapon` is drawn
+//! as a toy: a bright plastic water gun or a water balloon, never anything
+//! that could pass for real. A toy's frame has its grip at the origin, its
+//! nozzle toward +X, and +Y up. A dish or bottle stands on the origin with +Y up.
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -11,16 +13,16 @@ use game::{Dish, Potion, Weapon};
 use glam::{Mat4, Quat, Vec3};
 use lightrender::{Instance, Material, Shape};
 
-const GUNMETAL: [f32; 3] = [0.2, 0.21, 0.23];
-const POLYMER: [f32; 3] = [0.1, 0.1, 0.11];
-const WALNUT: [f32; 3] = [0.42, 0.23, 0.11];
-const BLADE: [f32; 3] = [0.82, 0.86, 0.9];
-const GUARD: [f32; 3] = [0.62, 0.55, 0.4];
-const LEATHER: [f32; 3] = [0.3, 0.17, 0.09];
-const RUBBER: [f32; 3] = [0.07, 0.07, 0.07];
+const NOZZLE: [f32; 3] = [1.0, 0.45, 0.05];
+const LIME: [f32; 3] = [0.45, 0.85, 0.15];
+const SKY: [f32; 3] = [0.1, 0.55, 0.95];
+const PINK: [f32; 3] = [0.98, 0.3, 0.6];
+const SUNNY: [f32; 3] = [1.0, 0.82, 0.1];
+const TEAL: [f32; 3] = [0.05, 0.75, 0.7];
+/// Water, in a tank, in a stream, or in a splash.
+pub const WATER: [f32; 3] = [0.35, 0.75, 1.0];
 
-/// Each weapon's glow: on its rack's rim, its sight or blade, and its
-/// shots.
+/// Each toy's glow: on its rack's rim, and on the toy.
 pub fn accent(weapon: Weapon) -> [f32; 3] {
     match weapon {
         Weapon::Daggers => [0.85, 0.95, 1.0],
@@ -36,11 +38,6 @@ fn part(shape: Shape, model: Mat4, color: [f32; 3], m: Material) -> Instance {
         model,
         ..Instance::new(shape, Vec3::ZERO, Vec3::ONE, 0.0, color).with_material(m)
     }
-}
-
-/// A box `size` across centred on `at`.
-fn block(at: [f32; 3], size: [f32; 3], color: [f32; 3], m: Material) -> Instance {
-    Instance::new(Shape::Box, Vec3::from(at), Vec3::from(size), 0.0, color).with_material(m)
 }
 
 /// `shape` centred on `at`, `size` across, turned `turn`.
@@ -79,18 +76,6 @@ fn bar(shape: Shape, x0: f32, x1: f32, y: f32, d: f32, color: [f32; 3], m: Mater
     )
 }
 
-/// A ring standing in the XY plane, `d` across and `thick` through.
-fn hoop(at: [f32; 3], d: [f32; 2], thick: f32, color: [f32; 3], m: Material) -> Instance {
-    turned(
-        Shape::Ring,
-        at,
-        [d[0], thick / 0.08, d[1]],
-        Quat::from_rotation_x(FRAC_PI_2),
-        color,
-        m,
-    )
-}
-
 /// A ring around the X axis at `x`, `d` across.
 fn collar(x: f32, y: f32, d: f32, thick: f32, color: [f32; 3], m: Material) -> Instance {
     turned(
@@ -103,198 +88,64 @@ fn collar(x: f32, y: f32, d: f32, thick: f32, color: [f32; 3], m: Material) -> I
     )
 }
 
-/// A weapon other than the bow, at an avatar's scale. Daggers are one
-/// dagger, every part of it on the X axis's vertical plane, so one thrown
-/// flies true along its line.
+/// A toy at an avatar's scale. A balloon has every part on the X axis's
+/// vertical plane, so one thrown flies true along its line.
 pub fn arm(weapon: Weapon) -> Vec<Instance> {
-    use Material::{Fabric, Glow, Metal, Plain, Wood};
+    use Material::{Glow, Plain};
+    use Shape::{Cone, Cylinder, Sphere};
     let glow = accent(weapon);
+    let ball = |at, size, color| turned(Sphere, at, size, Quat::IDENTITY, color, Plain);
     match weapon {
-        Weapon::Daggers | Weapon::Bow => vec![
-            turned(
-                Shape::Sphere,
-                [-0.125, 0.0, 0.0],
-                [0.04, 0.04, 0.03],
-                Quat::IDENTITY,
-                GUARD,
-                Metal,
-            ),
-            bar(Shape::Cylinder, -0.11, -0.012, 0.0, 0.03, LEATHER, Fabric),
-            collar(-0.08, 0.0, 0.034, 0.008, GUARD, Metal),
-            collar(-0.04, 0.0, 0.034, 0.008, GUARD, Metal),
-            block([0.0, 0.0, 0.0], [0.022, 0.12, 0.028], GUARD, Metal),
-            turned(
-                Shape::Sphere,
-                [0.0, 0.062, 0.0],
-                [0.026; 3],
-                Quat::IDENTITY,
-                GUARD,
-                Metal,
-            ),
-            turned(
-                Shape::Sphere,
-                [0.0, -0.062, 0.0],
-                [0.026; 3],
-                Quat::IDENTITY,
-                GUARD,
-                Metal,
-            ),
-            block([0.09, 0.0, 0.0], [0.16, 0.044, 0.01], BLADE, Metal),
-            // The point: a wedge with its ridge turned to +X.
-            turned(
-                Shape::Prism,
-                [0.21, 0.0, 0.0],
-                [0.044, 0.08, 0.01],
-                Quat::from_rotation_z(-FRAC_PI_2),
-                BLADE,
-                Metal,
-            ),
-            block([0.1, 0.0, 0.0], [0.15, 0.008, 0.012], glow, Glow),
+        // A water balloon, its knot at the back.
+        Weapon::Daggers => vec![
+            ball([0.04, 0.0, 0.0], [0.12, 0.11, 0.11], PINK),
+            bar(Cone, -0.045, 0.0, 0.0, 0.035, PINK, Plain),
+            collar(-0.03, 0.0, 0.034, 0.01, glow, Glow),
+        ],
+        // A pump squirter: one hand holds the tube, the other the plunger.
+        Weapon::Bow => vec![
+            ball([0.0, 0.0, 0.0], [0.06; 3], NOZZLE),
+            bar(Cylinder, 0.0, 0.12, 0.0, 0.025, SUNNY, Plain),
+            bar(Cylinder, 0.12, 0.44, 0.0, 0.075, TEAL, Plain),
+            collar(0.13, 0.0, 0.09, 0.02, NOZZLE, Plain),
+            collar(0.28, 0.0, 0.085, 0.02, glow, Glow),
+            bar(Cylinder, 0.44, 0.48, 0.0, 0.04, NOZZLE, Plain),
         ],
         Weapon::Pistol => vec![
-            block([0.075, 0.058, 0.0], [0.2, 0.042, 0.032], GUNMETAL, Metal),
-            block([0.06, 0.024, 0.0], [0.17, 0.028, 0.028], POLYMER, Plain),
-            bar(Shape::Cylinder, 0.17, 0.182, 0.058, 0.02, RUBBER, Metal),
-            tilted(
-                [-0.014, -0.032, 0.0],
-                [0.046, 0.11, 0.03],
-                0.28,
-                POLYMER,
-                Fabric,
-            ),
-            tilted(
-                [-0.03, -0.088, 0.0],
-                [0.05, 0.012, 0.034],
-                0.28,
-                RUBBER,
-                Plain,
-            ),
-            hoop([0.042, 0.002, 0.0], [0.06, 0.045], 0.01, POLYMER, Plain),
-            tilted(
-                [0.036, 0.0, 0.0],
-                [0.008, 0.026, 0.008],
-                -0.3,
-                GUNMETAL,
-                Metal,
-            ),
-            block([0.165, 0.086, 0.0], [0.01, 0.012, 0.008], GUNMETAL, Metal),
-            block([-0.015, 0.087, 0.0], [0.012, 0.014, 0.022], glow, Glow),
+            bar(Cylinder, -0.03, 0.13, 0.05, 0.06, LIME, Plain),
+            ball([0.03, 0.11, 0.0], [0.11, 0.09, 0.09], WATER),
+            bar(Cylinder, 0.13, 0.17, 0.05, 0.035, NOZZLE, Plain),
+            ball([0.175, 0.05, 0.0], [0.045; 3], NOZZLE),
+            tilted([-0.01, -0.02, 0.0], [0.045, 0.1, 0.04], 0.25, SUNNY, Plain),
+            collar(0.1, 0.05, 0.07, 0.014, glow, Glow),
         ],
+        // A blaster with one long tank on top and a pump under the barrel.
         Weapon::Rifle => vec![
-            tilted(
-                [-0.25, -0.012, 0.0],
-                [0.24, 0.075, 0.042],
-                -0.06,
-                WALNUT,
-                Wood,
-            ),
-            tilted([-0.1, 0.006, 0.0], [0.12, 0.05, 0.038], 0.18, WALNUT, Wood),
-            tilted(
-                [-0.375, -0.02, 0.0],
-                [0.018, 0.085, 0.046],
-                -0.06,
-                RUBBER,
-                Plain,
-            ),
-            bar(Shape::Cylinder, -0.05, 0.14, 0.035, 0.044, GUNMETAL, Metal),
-            block([0.25, 0.02, 0.0], [0.22, 0.044, 0.04], WALNUT, Wood),
-            bar(Shape::Cylinder, 0.14, 0.66, 0.04, 0.022, GUNMETAL, Metal),
-            bar(Shape::Cylinder, 0.65, 0.7, 0.04, 0.03, RUBBER, Metal),
-            bar(Shape::Cylinder, 0.0, 0.2, 0.098, 0.03, POLYMER, Metal),
-            bar(Shape::Cone, 0.15, 0.24, 0.098, 0.05, POLYMER, Metal),
-            bar(Shape::Cylinder, 0.23, 0.262, 0.098, 0.044, POLYMER, Metal),
-            bar(Shape::Cylinder, -0.04, 0.01, 0.098, 0.036, POLYMER, Metal),
-            block([0.03, 0.07, 0.0], [0.018, 0.03, 0.02], GUNMETAL, Metal),
-            block([0.17, 0.07, 0.0], [0.018, 0.03, 0.02], GUNMETAL, Metal),
-            bar(Shape::Cylinder, 0.262, 0.266, 0.098, 0.038, glow, Glow),
-            turned(
-                Shape::Sphere,
-                [0.06, 0.04, 0.045],
-                [0.022; 3],
-                Quat::IDENTITY,
-                GUNMETAL,
-                Metal,
-            ),
-            block([0.06, 0.04, 0.03], [0.01, 0.01, 0.03], GUNMETAL, Metal),
-            hoop([0.0, 0.0, 0.0], [0.06, 0.045], 0.01, GUNMETAL, Metal),
-            tilted(
-                [0.07, -0.005, 0.0],
-                [0.05, 0.05, 0.025],
-                -0.15,
-                GUNMETAL,
-                Metal,
-            ),
+            bar(Cylinder, -0.02, 0.2, 0.04, 0.075, SKY, Plain),
+            ball([-0.02, 0.04, 0.0], [0.075; 3], SKY),
+            bar(Cylinder, 0.08, 0.2, 0.11, 0.08, WATER, Plain),
+            ball([0.08, 0.11, 0.0], [0.08; 3], WATER),
+            ball([0.2, 0.11, 0.0], [0.08; 3], WATER),
+            bar(Cylinder, 0.2, 0.34, 0.05, 0.045, SUNNY, Plain),
+            bar(Cylinder, 0.19, 0.31, 0.0, 0.055, NOZZLE, Plain),
+            ball([0.35, 0.05, 0.0], [0.065; 3], NOZZLE),
+            tilted([-0.01, -0.03, 0.0], [0.05, 0.1, 0.045], 0.25, SUNNY, Plain),
+            collar(0.16, 0.04, 0.1, 0.018, glow, Glow),
         ],
+        // A soaker: a tank each side and three nozzles.
         Weapon::MachineGun => {
             let mut parts = vec![
-                tilted(
-                    [-0.22, 0.0, 0.0],
-                    [0.22, 0.08, 0.045],
-                    -0.05,
-                    POLYMER,
-                    Fabric,
-                ),
-                tilted(
-                    [-0.335, -0.005, 0.0],
-                    [0.02, 0.095, 0.05],
-                    -0.05,
-                    RUBBER,
-                    Plain,
-                ),
-                tilted(
-                    [-0.04, -0.05, 0.0],
-                    [0.045, 0.1, 0.034],
-                    0.3,
-                    POLYMER,
-                    Fabric,
-                ),
-                block([0.08, 0.03, 0.0], [0.3, 0.1, 0.07], GUNMETAL, Metal),
-                block([0.06, 0.088, 0.0], [0.24, 0.02, 0.06], POLYMER, Metal),
-                bar(Shape::Cylinder, 0.23, 0.55, 0.045, 0.056, GUNMETAL, Metal),
-                bar(Shape::Cylinder, 0.55, 0.72, 0.045, 0.024, GUNMETAL, Metal),
-                bar(Shape::Cone, 0.7, 0.77, 0.045, 0.04, RUBBER, Metal),
-                // The drum, its face to the side, with a lit band round it.
-                turned(
-                    Shape::Cylinder,
-                    [0.12, -0.07, 0.0],
-                    [0.14, 0.07, 0.14],
-                    Quat::from_rotation_x(FRAC_PI_2),
-                    GUNMETAL,
-                    Metal,
-                ),
-                turned(
-                    Shape::Ring,
-                    [0.12, -0.07, 0.0],
-                    [0.15, 0.04 / 0.08, 0.15],
-                    Quat::from_rotation_x(FRAC_PI_2),
-                    glow,
-                    Glow,
-                ),
-                block([0.08, 0.15, 0.0], [0.13, 0.016, 0.02], POLYMER, Plain),
-                block([0.03, 0.12, 0.0], [0.016, 0.05, 0.02], POLYMER, Plain),
-                block([0.13, 0.12, 0.0], [0.016, 0.05, 0.02], POLYMER, Plain),
-                hoop([0.0, -0.02, 0.0], [0.07, 0.05], 0.012, POLYMER, Plain),
+                bar(Cylinder, -0.01, 0.22, 0.03, 0.08, PINK, Plain),
+                ball([-0.01, 0.03, 0.0], [0.08; 3], PINK),
+                bar(Cylinder, 0.22, 0.27, 0.03, 0.12, SUNNY, Plain),
+                tilted([-0.01, -0.05, 0.0], [0.05, 0.1, 0.045], 0.25, SUNNY, Plain),
+                collar(0.2, 0.03, 0.1, 0.02, glow, Glow),
             ];
-            for k in 0..4 {
-                parts.push(collar(
-                    0.27 + 0.08 * k as f32,
-                    0.045,
-                    0.062,
-                    0.012,
-                    RUBBER,
-                    Metal,
-                ));
+            for z in [-0.06, 0.06] {
+                parts.push(ball([0.12, 0.05, z], [0.15, 0.08, 0.07], WATER));
             }
-            for z in [-0.018, 0.018] {
-                let leg = turned(
-                    Shape::Cylinder,
-                    [0.52, 0.012, z],
-                    [0.01, 0.2, 0.01],
-                    Quat::from_rotation_z(-FRAC_PI_2),
-                    GUNMETAL,
-                    Metal,
-                );
-                parts.push(leg);
+            for (y, z) in [(0.06, 0.0), (0.01, -0.03), (0.01, 0.03)] {
+                parts.push(ball([0.29, y, z], [0.06, 0.045, 0.045], NOZZLE));
             }
             parts
         }
@@ -943,15 +794,20 @@ mod tests {
     }
 
     #[test]
-    fn a_dagger_lies_in_one_plane_so_it_flies_straight() {
+    fn a_water_balloon_lies_in_one_plane_so_it_flies_straight() {
         for i in arm(Weapon::Daggers) {
             assert!(centre(&i).z.abs() < 1e-6, "{:?} off its plane", i.shape);
         }
     }
 
     #[test]
-    fn every_gun_points_its_barrel_ahead_of_the_grip_and_glows_somewhere() {
-        for w in [Weapon::Pistol, Weapon::Rifle, Weapon::MachineGun] {
+    fn every_water_gun_points_its_nozzle_ahead_of_the_grip_and_glows_somewhere() {
+        for w in [
+            Weapon::Bow,
+            Weapon::Pistol,
+            Weapon::Rifle,
+            Weapon::MachineGun,
+        ] {
             let parts = arm(w);
             let front = parts.iter().map(|i| centre(i).x).fold(f32::MIN, f32::max);
             let back = parts.iter().map(|i| centre(i).x).fold(f32::MAX, f32::min);
@@ -960,6 +816,27 @@ mod tests {
                 "{w:?}: more ahead of the hand than behind"
             );
             assert!(parts.iter().any(|i| i.material == Material::Glow), "{w:?}");
+        }
+    }
+
+    #[test]
+    fn every_toy_is_bright_plastic_that_could_not_pass_for_a_weapon() {
+        for w in Weapon::ALL {
+            for i in arm(w) {
+                assert!(
+                    matches!(i.material, Material::Plain | Material::Glow),
+                    "{w:?}: {:?} is not plastic",
+                    i.material
+                );
+                let high = i.color.into_iter().fold(0.0, f32::max);
+                let low = i.color.into_iter().fold(1.0, f32::min);
+                assert!(high > 0.7, "{w:?}: {:?} is dark", i.color);
+                assert!(
+                    i.material == Material::Glow || high - low > 0.4,
+                    "{w:?}: {:?} is grey",
+                    i.color
+                );
+            }
         }
     }
 }

@@ -973,7 +973,7 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 view! {
                                     <div class="weapon" data-testid="weapon">
                                         {ui::quiver(a)}
-                                        <span class="mouse-only">" (F to shoot)"</span>
+                                        <span class="mouse-only">" (F to squirt)"</span>
                                     </div>
                                 }
                             })}
@@ -1033,7 +1033,7 @@ fn HudPanel(sv: Sv, ui: Ui) -> impl IntoView {
                                 }
                             })}
                         <p class="hint mouse-only">
-                            "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · stand on food to eat it · F, click, or Shoot fires a weapon · click to look with the mouse · Esc frees it · M for music"
+                            "W/S or ↑/↓ to move · A/D or ←/→ to turn · Space to jump · stand on food to eat it · F, click, or Squirt uses a water gun · click to look with the mouse · Esc frees it · M for music"
                         </p>
                         <p class="hint touch-only">
                             "Stick to move · drag to look · stand on food to eat it"
@@ -1107,7 +1107,7 @@ fn TouchControls(sv: Sv, ui: Ui) -> impl IntoView {
                                 on:pointerleave=move |e: PointerEvent| shoot_button(sv, &e, false)
                                 on:contextmenu=move |e: MouseEvent| e.prevent_default()
                             >
-                                "Shoot"
+                                "Squirt"
                             </button>
                         }
                     })

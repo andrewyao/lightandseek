@@ -11,8 +11,7 @@ use lightrender::assets::{self, Assets, Installed};
 use lightrender::figure::BadAsset;
 use lightrender::{ModelId, ModelInfo};
 
-/// One of each asset: the figures (the elves if they were baked here, else
-/// the public-domain people), the animals, and the props.
+/// One of each asset: the figures, the animals, and the props.
 #[derive(Clone, Copy, Debug)]
 pub struct Files<T> {
     pub figures: T,
@@ -63,7 +62,7 @@ pub fn install(files: Files<&[u8]>) -> Result<Installed, BadAsset> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub const EMBEDDED: Files<&[u8]> = Files {
-    figures: include_bytes!(env!("LIGHTSEEK_FIGURES")),
+    figures: include_bytes!("../assets/figures.bin"),
     beasts: include_bytes!("../assets/beasts.bin"),
     props: include_bytes!("../assets/props.bin"),
 };

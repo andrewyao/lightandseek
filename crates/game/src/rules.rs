@@ -723,6 +723,8 @@ pub fn in_sight(a: Body, b: Body, world: &World) -> bool {
 
 /// How close a hider must come to a frozen one to thaw it.
 pub const THAW_DIST: f32 = 1.2;
+/// How long a hider must stay beside the same frozen one to thaw it.
+pub const RESCUE_SECS: u32 = 2;
 /// How long a caught hider stands still in `Mode::Zombie` before it seeks.
 pub const TURN_SECS: u32 = 3;
 

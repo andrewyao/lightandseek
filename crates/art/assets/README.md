@@ -1,54 +1,25 @@
 # Assets
 
-The build embeds `elves.bin` if it is here, else `figures.bin`
-(`crates/art/build.rs` decides). lightrender's `src/figure.rs` describes
-the byte layout of both.
-
-## elves.bin (not committed)
-
-The player figures the game ships with: an elf man and an elf woman from
-Quaternius's Characters - Fantasy Races Kit (Standard). Their licence, the
-Quaternius Asset License, lets the game include them, but does not allow
-redistributing the assets themselves. This repository is public, so the
-baked file is gitignored. Bake it locally before you build a release.
-`scripts/deploy-web.sh` refuses to deploy without it.
-
-The bake puts each elf's body, hair, and eyes into one mesh over one
-1024 x 1024 texture. The horns in the kit's files are left out. The
-texture's alpha marks the underwear and the hair, which take the player's
-colour.
-
-`scripts/fetch-elves.sh` downloads both packs from itch.io (the free
-Standard tiers), checks them against pinned hashes, caches them in
-`~/lightglts/quaternius`, and runs the bake. By hand, from the repository root,
-with the two Quaternius downloads unzipped:
-
-```sh
-cargo run --release -p art --example bake_figures -- \
-    "Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb" \
-    "Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard_RM.glb" \
-    "Characters - Fantasy Races Kit[Standard]/Exports/GLB (Godot-Unreal)/Elf_Male.glb" \
-    "Characters - Fantasy Races Kit[Standard]/Exports/GLB (Godot-Unreal)/Elf_Female.glb" \
-    crates/art/assets/elves.bin
-```
-
-The in-place library file supplies the poses. The root-motion (`_RM`) file
-supplies the distance each locomotion loop travels.
+lightrender's `src/figure.rs` and `src/model.rs` describe the byte layouts.
 
 ## figures.bin
 
-The fallback when `elves.bin` is missing, so a fresh clone builds and its
-tests run. All of it is the work of Quaternius (<https://quaternius.com>),
-released under CC0 1.0 (public domain), so it is committed.
+The players: a boy and a girl of about six. All of it is made from the work
+of Quaternius (<https://quaternius.com>), released under CC0 1.0 (public
+domain), so it is committed.
 
 - **Clips.** Universal Animation Library (Standard): Idle_Loop, Walk_Loop,
   Jog_Fwd_Loop, Sprint_Loop, and Jump_Loop, sampled at 30 Hz.
-- **Characters.** Two textured human bodies, a man and a woman, rigged to the
-  library's 65-joint skeleton, with 512 x 512 skin textures and a dark suit.
-  They were recovered from the GLBs embedded in the 2026-11-29 morning
-  release build. The source files are lost, so this file cannot be baked
-  again. It is format version 1, which has no dye mask: the suit is found by
-  colour when the file loads.
+- **Characters.** Universal Base Characters (Standard): the two bodies and
+  their hairstyles, on the library's 65-joint skeleton. The bake
+  (`examples/bake_figures/child.rs`) gives them a child's proportions: a
+  bigger head, shorter limbs, and one flat, straight trunk for both. It
+  refuses a chest that is not flat. Clothes are painted per part, so every
+  player is dressed.
+
+`scripts/fetch-figures.sh` downloads both packs from itch.io, checks them
+against pinned hashes, caches them in `~/lightglts/quaternius`, and bakes
+them again.
 
 ## beasts.bin
 

@@ -24,11 +24,6 @@ if [[ ! -f "$SITE_DIR/wrangler.toml" ]]; then
   exit 1
 fi
 command -v trunk >/dev/null 2>&1 || { echo "error: trunk not found" >&2; exit 1; }
-# Without it the build quietly falls back to the placeholder figures.
-if [[ ! -f "$ROOT/crates/art/assets/elves.bin" ]]; then
-  echo "error: no crates/art/assets/elves.bin; run scripts/fetch-elves.sh to download and bake it" >&2
-  exit 1
-fi
 # Checks the binary itself: cargo install skips a crate its records say is
 # installed even when the binary is gone.
 WORKER_BUILD_VERSION=0.9.0

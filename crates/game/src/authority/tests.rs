@@ -8,8 +8,8 @@ use crate::model::Projectile;
 use crate::model::{Beast, Costume, Difficulty};
 use crate::physics::{self, Stride};
 use crate::rules::{
-    DOWN_SECS, FLASK_REFILL_SECS, FOOD_REGROW_SECS, HUNGRY_PACE, RACK_REFILL_SECS, STARVING_PACE,
-    TURN_SECS, max_bots, shot_hits,
+    DOWN_SECS, FLASK_REFILL_SECS, FOOD_REGROW_SECS, HUNGRY_PACE, RACK_REFILL_SECS, RESCUE_SECS,
+    STARVING_PACE, TURN_SECS, max_bots, shot_hits,
 };
 use crate::weapon::Arms;
 use crate::weapon::Weapon;
@@ -1400,9 +1400,37 @@ fn in_freeze_a_caught_hider_freezes_until_a_teammate_reaches_it() {
     net.take(1);
     let frozen_at = round(&mut net).avatars[&a].state.body.pos;
     place(&mut net, b, frozen_at + Vec2::new(0.8, 0.0));
+    net.ticks(secs(RESCUE_SECS) - 1);
+    assert_eq!(status(&net, a), Status::Frozen, "a rescue takes time");
     net.tick();
     assert_eq!(status(&net, a), Status::Active);
     assert_eq!(thaws(&net.take(1)), [(a, b)]);
+}
+
+#[test]
+fn in_freeze_a_rescuer_who_steps_away_starts_over() {
+    let (mut net, seeker, [a, b]) = three(Mode::Freeze);
+    let spot = open_spot(&mut net);
+    let far = far_from(&mut net, &[spot]);
+    place(&mut net, seeker, spot);
+    place(&mut net, a, spot + Vec2::new(0.0, 1.0));
+    place(&mut net, b, far);
+    net.tick();
+    assert_eq!(status(&net, a), Status::Frozen);
+    place(&mut net, seeker, far);
+    let frozen_at = round(&mut net).avatars[&a].state.body.pos;
+    let beside = frozen_at + Vec2::new(0.8, 0.0);
+    let away = frozen_at + Vec2::new(5.0, 0.0);
+
+    place(&mut net, b, beside);
+    net.ticks(secs(RESCUE_SECS) - 1);
+    place(&mut net, b, away);
+    net.tick();
+    place(&mut net, b, beside);
+    net.ticks(secs(RESCUE_SECS) - 1);
+    assert_eq!(status(&net, a), Status::Frozen, "the step away reset it");
+    net.tick();
+    assert_eq!(status(&net, a), Status::Active);
 }
 
 #[test]

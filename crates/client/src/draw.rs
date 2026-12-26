@@ -1,5 +1,5 @@
 //! A frame of the game as the engine draws it: props and avatars as lit
-//! shapes, the seeker's catch wedge, weapons on racks and in hand, a
+//! shapes, the seeker's catch wedge, water toys on racks and in hand, a
 //! shooter's aim cone and shots in flight, and each scene's sky and ground.
 //!
 //! `game::Vec2(x, y)` is world `(x, 0, y)`; both crates put yaw 0 on +Z.
@@ -10,7 +10,7 @@ use game::{
     Role, SceneKind, Status, Vec2, ViewState, Weapon, World, Zone,
 };
 use glam::{Mat3, Mat4, Quat, Vec3};
-use lightrender::figure::{self, Character, Figure, Joint, Outfit, Paint, Pose};
+use lightrender::figure::{self, Character, Cut, Figure, Joint, Outfit, Paint, Pose};
 use lightrender::scene::{aimed, along, placed, rod};
 use lightrender::{
     Environment, FollowCamera, Grade, Instance, Material, Placed, SceneDraw, Shape, View, Wedge,
@@ -23,43 +23,28 @@ use crate::scenery;
 
 pub const SEEKER: [f32; 3] = [0.9, 0.16, 0.12];
 /// A frozen hider's colour, whoever it is.
-pub const ICE: [f32; 3] = [0.55, 0.85, 1.0];
+pub const ICE: [f32; 3] = [0.15, 0.55, 0.95];
 const WEDGE: [f32; 4] = [0.95, 0.05, 0.05, 0.8];
 const AIM: [f32; 4] = [1.0, 0.85, 0.2, 0.22];
-const BOW_WOOD: [f32; 3] = [0.5, 0.3, 0.13];
-const BOW_STRING: [f32; 3] = [0.92, 0.9, 0.8];
-const BOW_GRIP: [f32; 3] = [0.25, 0.14, 0.07];
-const BOW_HORN: [f32; 3] = [0.9, 0.86, 0.74];
-const SHAFT: [f32; 3] = [0.8, 0.68, 0.48];
-const ARROW_TIP: [f32; 3] = [1.0, 0.85, 0.2];
-const FLETCH: [f32; 3] = [0.85, 0.2, 0.15];
-/// An arrow at an avatar's scale, tip to tail.
-const ARROW_LENGTH: f32 = 0.55;
-/// Arrows fly at chest height; they are drawn this much higher, where
-/// the bow is held at full draw.
-const ARROW_LIFT: f32 = 0.2;
-/// The fading trail behind an arrow in flight, at its longest.
+/// Shots fly at chest height; they are drawn this much higher, where the
+/// toy is held as it is aimed.
+const SHOT_LIFT: f32 = 0.2;
+/// The fading spray behind a shot in flight, at its longest.
 const TRAIL: f32 = 1.6;
-const TRAIL_COLOR: [f32; 4] = [1.0, 0.95, 0.7, 0.4];
-/// Where an arrow lands, a glowing puff this wide.
-const PUFF: f32 = 0.3;
-const PUFF_COLOR: [f32; 3] = [1.0, 0.95, 0.75];
-/// A bow in hand, against one lying on the ground.
-const HELD_BOW: f32 = 0.45;
-/// A bow is a wooden arc this far from its grip to its tips, lying flat.
-const BOW_RADIUS: f32 = 0.55;
-const BOW_SPAN: f32 = 1.2;
-const BOW_SEGMENTS: usize = 14;
+const TRAIL_COLOR: [f32; 4] = [0.6, 0.85, 1.0, 0.4];
+/// Where a shot lands, a splash this wide throws this many drops.
+const SPLASH: f32 = 0.3;
+const DROPS: usize = 6;
 /// A rack is a stone slab this wide, ringed in its weapon's glow.
 const RACK: f32 = 1.1;
 const RACK_RIM: f32 = 0.05;
 const RACK_SLAB: [f32; 3] = [0.44, 0.43, 0.41];
-/// A bullet in flight is a glowing streak this long.
-const TRACER: f32 = 0.7;
-/// A thrown dagger is drawn this much larger than one in hand, to read
+/// Water in flight is a stream this long.
+const STREAM: f32 = 0.7;
+/// A thrown balloon is drawn this much larger than one in hand, to read
 /// in flight.
 const THROWN: f32 = 1.6;
-/// A player a shot has down is drawn at this share of its colour.
+/// A player a splash has down is drawn at this share of its colour.
 const DOWN_SHADE: f32 = 0.4;
 const PAD: [f32; 3] = [0.25, 0.95, 1.0];
 const EMBER: [f32; 3] = [1.0, 0.32, 0.05];
@@ -101,163 +86,21 @@ const PALETTE: [[f32; 3]; 8] = [
     [0.95, 0.95, 0.95],
 ];
 
-/// An arrow `length` long with its tip at `tip`, pointing along `dir`: a
-/// pale shaft, a glowing head, and two crossed fletches at its tail.
-fn arrow(tip: Vec3, dir: Vec3, length: f32) -> Vec<Instance> {
-    let k = length / ARROW_LENGTH;
-    let back = |d: f32| tip - dir * d * k;
-    let tail = back(ARROW_LENGTH);
-    vec![
-        along(
-            Shape::Cylinder,
-            tail,
-            back(0.07),
-            0.016 * k,
-            SHAFT,
-            Material::Wood,
-        ),
-        along(
-            Shape::Cone,
-            back(0.09),
-            tip,
-            0.04 * k,
-            ARROW_TIP,
-            Material::Glow,
-        ),
-        along(
-            Shape::Cylinder,
-            back(0.095),
-            back(0.07),
-            0.026 * k,
-            BOW_STRING,
-            Material::Plain,
-        ),
-        rod(
-            back(ARROW_LENGTH - 0.01),
-            back(ARROW_LENGTH - 0.12),
-            [0.055 * k, 0.006 * k],
-            FLETCH,
-            Material::Plain,
-        ),
-        rod(
-            back(ARROW_LENGTH - 0.01),
-            back(ARROW_LENGTH - 0.12),
-            [0.006 * k, 0.055 * k],
-            FLETCH,
-            Material::Plain,
-        ),
-    ]
-}
-
-/// A strung bow's wooden arc at ground size, its grip at the origin, its
-/// back toward +X where it shoots and its limbs reaching along ±Z.
-fn limbs() -> impl Iterator<Item = Instance> {
-    let step = 2.0 * BOW_SPAN / BOW_SEGMENTS as f32;
-    let seg = 2.0 * BOW_RADIUS * (step / 2.0).sin() + 0.012;
-    let arc = (0..BOW_SEGMENTS).map(move |i| {
-        let phi = -BOW_SPAN + (i as f32 + 0.5) * step;
-        let c = BOW_RADIUS * Vec3::new(phi.cos() - 1.0, 0.0, phi.sin());
-        // Thick at the grip, tapering toward the tips.
-        let taper = 1.0 - 0.5 * (phi.abs() / BOW_SPAN);
-        // The arc's tangent at `phi` faces yaw `-phi`.
-        Instance::new(
-            Shape::Box,
-            c,
-            Vec3::new(0.075 * taper, 0.05, seg),
-            -phi,
-            BOW_WOOD,
-        )
-        .with_material(Material::Wood)
-    });
-    let grip = Instance::new(
-        Shape::Cylinder,
-        Vec3::ZERO,
-        Vec3::new(0.09, 0.2, 0.09),
-        0.0,
-        BOW_GRIP,
-    );
-    let grip = Instance {
-        model: Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) * grip.model,
-        ..grip.with_material(Material::Fabric)
+/// Water bursting at `at`: a round splash and a crown of drops.
+fn splash(at: Vec3) -> impl Iterator<Item = Instance> {
+    let drop = |at, size: f32| {
+        Instance::new(Shape::Sphere, at, Vec3::splat(size), 0.0, models::WATER)
+            .with_material(Material::Glow)
     };
-    let nocks = bow_tips().map(|t| {
-        Instance::new(Shape::Sphere, t, Vec3::splat(0.04), 0.0, BOW_HORN)
-            .with_material(Material::Plain)
+    let crown = (0..DROPS).map(move |i| {
+        let round = i as f32 / DROPS as f32 * std::f32::consts::TAU;
+        drop(at + (facing(round) + Vec3::Y * 0.6) * SPLASH * 0.8, 0.07)
     });
-    arc.chain([grip]).chain(nocks)
-}
-
-/// Where the string meets each limb, in `limbs`' frame.
-fn bow_tips() -> [Vec3; 2] {
-    let (x, z) = (
-        BOW_RADIUS * (BOW_SPAN.cos() - 1.0),
-        BOW_RADIUS * BOW_SPAN.sin(),
-    );
-    [Vec3::new(x, 0.0, -z), Vec3::new(x, 0.0, z)]
-}
-
-/// A bow in `place`: its limbs, and its string from tip to tip through
-/// `nock`, or straight across when `nock` is `None`.
-fn strung(place: Mat4, nock: Option<Vec3>, thick: f32) -> Vec<Instance> {
-    let mut out: Vec<Instance> = limbs()
-        .map(|i| Instance {
-            model: place * i.model,
-            ..i
-        })
-        .collect();
-    let [a, b] = bow_tips().map(|t| place.transform_point3(t));
-    match nock {
-        Some(n) => {
-            out.push(rod(a, n, [thick; 2], BOW_STRING, Material::Plain));
-            out.push(rod(n, b, [thick; 2], BOW_STRING, Material::Plain));
-        }
-        None => out.push(rod(a, b, [thick; 2], BOW_STRING, Material::Plain)),
-    }
-    out
-}
-
-/// A bow lying flat around `at`, turned `turn` about +Y, with an arrow
-/// nocked whose glowing tip reads from far off.
-fn bow(at: Vec3, turn: f32) -> Vec<Instance> {
-    let rot = Quat::from_rotation_y(turn);
-    let grip = at + Vec3::Y * 0.04 + rot * Vec3::X * BOW_RADIUS;
-    let place = Mat4::from_rotation_translation(rot, grip);
-    let mut out = strung(place, None, 0.02);
-    let nock = place.transform_point3(bow_tips()[0] * Vec3::X);
-    let dir = rot * Vec3::X;
-    out.extend(arrow(
-        nock + dir * (BOW_RADIUS + 0.35),
-        dir,
-        BOW_RADIUS + 0.35,
-    ));
-    out
-}
-
-/// The bow `figure` holds in its left hand, upright and facing its yaw.
-/// As it draws, the string comes back to its right hand with an arrow
-/// nocked.
-fn held_bow(figure: &Figure) -> Vec<Instance> {
-    let at = |j: Joint| joint_at(figure, j);
-    let (grip, hand) = (at(Joint::LeftHand), at(Joint::RightHand));
-    let ahead = facing(figure.yaw);
-    let turn = Mat3::from_cols(ahead, Vec3::Y.cross(ahead), Vec3::Y);
-    let place = Mat4::from_translation(grip)
-        * Mat4::from_mat3(turn)
-        * Mat4::from_scale(Vec3::splat(HELD_BOW));
-    let aim = gait::aim(&figure.pose).clamp(0.0, 1.0);
-    let rest = place.transform_point3(bow_tips()[0] * Vec3::X);
-    let nock = rest.lerp(hand, aim);
-    let mut out = strung(place, Some(nock), 0.012);
-    if aim > 0.2 {
-        let dir = (grip - nock).normalize_or(ahead);
-        out.extend(arrow(nock + dir * ARROW_LENGTH, dir, ARROW_LENGTH));
-    }
-    out
+    std::iter::once(drop(at, SPLASH)).chain(crown)
 }
 
 /// A rack at `at`, turned `turn` about +Y: a stone slab ringed in the
-/// weapon's glow, and the weapon lying flat on it. Daggers lie as a
-/// crossed pair.
+/// toy's glow, and the toy lying flat on it, or a few balloons.
 fn rack(at: Vec3, turn: f32, weapon: Weapon) -> Vec<Instance> {
     let mut out = vec![
         Instance::new(
@@ -284,11 +127,14 @@ fn rack(at: Vec3, turn: f32, weapon: Weapon) -> Vec<Instance> {
         Mat4::from_translation(top + shift) * Mat4::from_mat3(lie)
     };
     match weapon {
-        Weapon::Bow => out.extend(bow(top, turn)),
         Weapon::Daggers => {
-            for (t, dx) in [(turn, -0.08), (turn + 0.7, 0.08)] {
+            for (t, [dx, dz]) in [
+                (turn, [-0.1, -0.06]),
+                (turn + 0.7, [0.1, -0.06]),
+                (turn - 0.7, [0.0, 0.1]),
+            ] {
                 out.extend(placed(
-                    flat(t, Vec3::new(dx, 0.0, -0.1)),
+                    flat(t, Vec3::new(dx, 0.02, dz)),
                     models::arm(weapon),
                 ));
             }
@@ -296,7 +142,7 @@ fn rack(at: Vec3, turn: f32, weapon: Weapon) -> Vec<Instance> {
         _ => {
             let length = match weapon {
                 Weapon::Pistol => 0.25,
-                _ => 0.6,
+                _ => 0.4,
             };
             let back = Quat::from_rotation_y(turn) * Vec3::Z * -length * 0.4;
             out.extend(placed(flat(turn, back), models::arm(weapon)));
@@ -311,15 +157,12 @@ fn joint_at(figure: &Figure, joint: Joint) -> Vec3 {
     figure::joint(figure, joint).map_or(figure.feet, |j| j.translation.into())
 }
 
-/// What `figure` holds. The bow in its left hand; anything else in its
-/// right, pointing ahead, and as it aims, along the line from its right
-/// hand to its outstretched left. A body without hands holds nothing.
+/// What `figure` holds in its right hand, pointing ahead, and as it aims,
+/// along the line from there to its outstretched left. A body without hands
+/// holds nothing.
 fn held(figure: &Figure, weapon: Weapon) -> Vec<Instance> {
     if !figure.character.has_hands() {
         return Vec::new();
-    }
-    if weapon == Weapon::Bow {
-        return held_bow(figure);
     }
     let at = |j: Joint| joint_at(figure, j);
     let (hand, reach) = (at(Joint::RightHand), at(Joint::LeftHand));
@@ -334,6 +177,75 @@ pub fn color(id: PlayerId, role: Role) -> [f32; 3] {
     match role {
         Role::Seeker => SEEKER,
         Role::Hider => PALETTE[id.0 as usize % PALETTE.len()],
+    }
+}
+
+/// Skin and hair, as they go together.
+const LOOKS: [[[f32; 3]; 2]; 7] = [
+    [[0.93, 0.7, 0.56], [0.52, 0.34, 0.18]],
+    [[0.46, 0.31, 0.21], [0.08, 0.06, 0.05]],
+    [[0.86, 0.62, 0.47], [0.86, 0.7, 0.42]],
+    [[0.76, 0.56, 0.41], [0.08, 0.06, 0.05]],
+    [[0.93, 0.7, 0.56], [0.66, 0.26, 0.12]],
+    [[0.33, 0.22, 0.15], [0.12, 0.08, 0.06]],
+    [[0.63, 0.44, 0.31], [0.3, 0.19, 0.11]],
+];
+const BOTTOMS: [[f32; 3]; 4] = [
+    [0.2, 0.28, 0.46],
+    [0.3, 0.31, 0.34],
+    [0.56, 0.46, 0.32],
+    [0.25, 0.36, 0.3],
+];
+const TRAINERS: [f32; 3] = [0.88, 0.88, 0.86];
+/// Knee-length shorts or long trousers, under a T-shirt or long sleeves.
+const CUTS: [Cut; 3] = [
+    Cut {
+        sleeve: 0.6,
+        leg: 0.95,
+        waist: 0.1,
+        collar: 0.1,
+    },
+    Cut {
+        sleeve: 0.6,
+        leg: 1.9,
+        waist: 0.1,
+        collar: 0.1,
+    },
+    Cut {
+        sleeve: 1.9,
+        leg: 1.9,
+        waist: 0.0,
+        collar: 0.2,
+    },
+];
+
+/// How player `id` looks in a top of colour `top`: always fully dressed,
+/// the rest of it fixed by id.
+fn dressed(id: PlayerId, top: [f32; 3]) -> Paint {
+    // Each choice steps at its own pace, so neighbours differ in several.
+    let n = id.0 as usize;
+    let [skin, hair] = LOOKS[n % LOOKS.len()];
+    Paint {
+        skin,
+        hair,
+        top,
+        bottom: BOTTOMS[n / 2 % BOTTOMS.len()],
+        shoes: TRAINERS,
+        cut: CUTS[n % CUTS.len()],
+        hairdo: (n / 2 % 2) as u8,
+        ..Paint::default()
+    }
+}
+
+/// What `id` wears while frozen: the same clothes, each iced its own shade
+/// so they still read as clothes.
+fn iced(id: PlayerId) -> Paint {
+    Paint {
+        skin: [0.8, 0.93, 1.0],
+        hair: [0.68, 0.84, 0.95],
+        bottom: [0.08, 0.2, 0.5],
+        shoes: [0.95, 0.98, 1.0],
+        ..dressed(id, ICE)
     }
 }
 
@@ -363,65 +275,70 @@ fn gear(figure: &Figure, costume: Costume) -> Vec<Instance> {
     let ahead = facing(figure.yaw);
     let left = Vec3::Y.cross(ahead);
     let yaw = figure.yaw;
-    let head = joint_at(figure, Joint::Head);
     let chest = joint_at(figure, Joint::Chest);
     let hips = joint_at(figure, Joint::Hips);
     match costume {
-        Costume::Hunter => vec![
-            Instance::new(
-                Shape::Sphere,
-                head + Vec3::Y * 0.1 - ahead * 0.005,
-                Vec3::new(0.2, 0.13, 0.21),
-                yaw,
-                BLAZE,
+        Costume::Hunter => {
+            let pack = chest - ahead * 0.1 - Vec3::Y * 0.05;
+            let roll = pack + Vec3::Y * 0.11;
+            // The cap tips and turns with the head.
+            let head = figure::joint(figure, Joint::Head).map_or(Mat4::IDENTITY, Mat4::from);
+            let cap = [
+                Instance::new(
+                    Shape::Sphere,
+                    Vec3::new(0.0, 0.185, 0.0),
+                    Vec3::new(0.25, 0.18, 0.27),
+                    0.0,
+                    BLAZE,
+                ),
+                Instance::new(
+                    Shape::Cylinder,
+                    Vec3::new(0.0, 0.18, 0.12),
+                    Vec3::new(0.17, 0.012, 0.16),
+                    0.0,
+                    BLAZE,
+                ),
+            ];
+            let mut out: Vec<Instance> = placed(
+                head,
+                cap.map(|i| i.with_material(Material::Fabric)).to_vec(),
             )
-            .with_material(Material::Fabric),
-            Instance::new(
+            .collect();
+            out.push(
+                Instance::new(Shape::Box, pack, Vec3::new(0.16, 0.18, 0.08), yaw, CANVAS)
+                    .with_material(Material::Fabric),
+            );
+            out.push(along(
                 Shape::Cylinder,
-                head + Vec3::Y * 0.1 + ahead * 0.08,
-                Vec3::new(0.17, 0.012, 0.14),
-                yaw,
-                BLAZE,
-            )
-            .with_material(Material::Fabric),
-            Instance::new(
-                Shape::Box,
-                chest - ahead * 0.13 - Vec3::Y * 0.06,
-                Vec3::new(0.22, 0.26, 0.11),
-                yaw,
-                CANVAS,
-            )
-            .with_material(Material::Fabric),
-            along(
-                Shape::Cylinder,
-                chest - ahead * 0.13 + Vec3::Y * 0.09 + left * 0.13,
-                chest - ahead * 0.13 + Vec3::Y * 0.09 - left * 0.13,
-                0.08,
+                roll + left * 0.095,
+                roll - left * 0.095,
+                0.06,
                 BLAZE,
                 Material::Fabric,
-            ),
-        ],
+            ));
+            out
+        }
         Costume::Warrior => {
-            let bag = hips - left * 0.17 + ahead * 0.02 - Vec3::Y * 0.02;
+            let bag = hips - left * 0.135 + ahead * 0.01;
             let mut out = vec![
-                Instance::new(Shape::Box, bag, Vec3::new(0.05, 0.17, 0.2), yaw, FIBRE)
+                Instance::new(Shape::Box, bag, Vec3::new(0.04, 0.12, 0.14), yaw, FIBRE)
                     .with_material(Material::Fabric),
                 along(
                     Shape::Box,
-                    chest + left * 0.1 + Vec3::Y * 0.08 + ahead * 0.06,
-                    bag + Vec3::Y * 0.08,
-                    0.025,
+                    chest + left * 0.07 + Vec3::Y * 0.06 + ahead * 0.06,
+                    bag + Vec3::Y * 0.055,
+                    0.018,
                     FIBRE,
                     Material::Fabric,
                 ),
             ];
             for (k, c) in WEAVE.iter().enumerate() {
-                let y = 0.035 - 0.05 * k as f32;
+                let y = 0.025 - 0.035 * k as f32;
                 out.push(
                     Instance::new(
                         Shape::Box,
                         bag + Vec3::Y * y - left * 0.006,
-                        Vec3::new(0.05, 0.022, 0.205),
+                        Vec3::new(0.04, 0.015, 0.145),
                         yaw,
                         *c,
                     )
@@ -1018,40 +935,30 @@ impl Scene {
     /// puff.
     pub fn with_flights(mut self, flights: &[Projectile]) -> Scene {
         for a in flights {
-            let tip = Vec3::new(a.at.x, a.at.y + ARROW_LIFT, a.at.z);
+            let tip = Vec3::new(a.at.x, a.at.y + SHOT_LIFT, a.at.z);
             if a.landed {
-                self.instances.push(
-                    Instance::new(Shape::Sphere, tip, Vec3::splat(PUFF), 0.0, PUFF_COLOR)
-                        .with_material(Material::Glow),
-                );
+                self.instances.extend(splash(tip));
                 continue;
             }
             let dir = facing(a.yaw);
             let flown = Vec2::new(a.at.x - a.from.x, a.at.z - a.from.z).length();
             let length = match a.weapon {
-                Weapon::Bow => {
-                    self.instances.extend(arrow(tip, dir, ARROW_LENGTH));
-                    ARROW_LENGTH
-                }
                 Weapon::Daggers => {
-                    let reach = 0.255 * THROWN;
+                    let reach = 0.125 * THROWN;
                     let place =
                         aimed(tip - dir * reach, dir) * Mat4::from_scale(Vec3::splat(THROWN));
                     self.instances.extend(placed(place, models::arm(a.weapon)));
-                    reach + 0.12 * THROWN
+                    reach + 0.045 * THROWN
                 }
-                Weapon::Pistol | Weapon::Rifle | Weapon::MachineGun => {
-                    let streak = TRACER.min(flown.max(0.05));
-                    self.instances.push(
-                        rod(
-                            tip - dir * streak,
-                            tip,
-                            [0.04; 2],
-                            models::accent(a.weapon),
-                            Material::Plain,
-                        )
-                        .with_material(Material::Glow),
-                    );
+                Weapon::Bow | Weapon::Pistol | Weapon::Rifle | Weapon::MachineGun => {
+                    let streak = STREAM.min(flown.max(0.05));
+                    self.instances.push(rod(
+                        tip - dir * streak,
+                        tip,
+                        [0.05; 2],
+                        models::WATER,
+                        Material::Glow,
+                    ));
                     streak
                 }
             };
@@ -1133,11 +1040,13 @@ pub fn scene(
                 character: character(a.id, a.costume),
                 feet,
                 yaw: a.body.yaw,
-                paint: Paint::suit(match a.status {
-                    Status::Frozen => ICE,
-                    Status::Down { .. } => color(a.id, a.role).map(|c| c * DOWN_SHADE),
-                    _ => color(a.id, a.role),
-                }),
+                paint: match a.status {
+                    Status::Frozen => iced(a.id),
+                    Status::Down { .. } => {
+                        dressed(a.id, color(a.id, a.role).map(|c| c * DOWN_SHADE))
+                    }
+                    _ => dressed(a.id, color(a.id, a.role)),
+                },
                 pose,
                 outfit: Outfit::Bare,
                 scale: 1.0,
@@ -1558,61 +1467,56 @@ mod tests {
             let s = base.clone().with_flights(&[fired(weapon, 0.0, 6.0, false)]);
             s.instances[base.instances.len()..].to_vec()
         };
-        let tracer = parts(Weapon::Rifle);
-        assert_eq!(tracer.len(), 1, "a bullet is one streak");
-        assert_eq!(tracer[0].material, Material::Glow);
-        let c = centre(&tracer[0]);
-        assert!((c.z - (6.0 - TRACER / 2.0)).abs() < 1e-4, "behind its tip");
-        let dagger = parts(Weapon::Daggers);
-        let steel = |p: &[Instance]| p.iter().any(|i| i.material == Material::Metal);
-        assert!(steel(&dagger), "a steel blade");
-        assert!(!steel(&parts(Weapon::Bow)), "unlike an arrow");
-        for i in &dagger {
+        for weapon in [
+            Weapon::Bow,
+            Weapon::Pistol,
+            Weapon::Rifle,
+            Weapon::MachineGun,
+        ] {
+            let stream = parts(weapon);
+            assert_eq!(stream.len(), 1, "{weapon:?}: one stream");
+            assert_eq!(stream[0].color, models::WATER, "{weapon:?}");
+            let c = centre(&stream[0]);
+            assert!((c.z - (6.0 - STREAM / 2.0)).abs() < 1e-4, "behind its tip");
+        }
+        let balloon = parts(Weapon::Daggers);
+        assert_eq!(balloon.len(), models::arm(Weapon::Daggers).len());
+        for i in &balloon {
             let c = centre(i);
             assert!((c.x - 2.0).abs() < 1e-4 && c.z <= 6.0 + 1e-4, "{c:?}");
         }
     }
 
     #[test]
-    fn an_arrow_in_flight_points_its_way_trailing_what_it_has_flown() {
+    fn a_stream_trails_what_it_has_flown_and_lands_in_a_splash() {
         let world = World::open(SceneKind::Park);
         let base = scene(&world, &[], None, &Gaits::default());
         let s = base.clone().with_flights(&[flight(0.0, 6.0, false)]);
-        let parts = &s.instances[base.instances.len()..];
-        assert!(parts.iter().any(|i| i.material == Material::Glow), "a head");
-        let zs: Vec<f32> = parts.iter().map(|i| centre(i).z).collect();
-        let (back, front) = zs
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(lo, hi), &z| (lo.min(z), hi.max(z)));
-        assert!(
-            front <= 6.0 && back >= 6.0 - ARROW_LENGTH,
-            "{back}..{front}"
-        );
-        for i in parts {
+        for i in &s.instances[base.instances.len()..] {
             let c = centre(i);
             assert!((c.x - 2.0).abs() < 1e-4, "{c:?} along its yaw");
-            assert!((c.y - EYE_Y - ARROW_LIFT).abs() < 1e-4, "{c:?} level");
+            assert!((c.y - EYE_Y - SHOT_LIFT).abs() < 1e-4, "{c:?} level");
         }
         let trail = s.wedges.last().copied().expect("a trail");
         assert_eq!(trail.radius, TRAIL);
-        assert!((trail.center.z + TRAIL - (6.0 - ARROW_LENGTH)).abs() < 1e-4);
+        assert!((trail.center.z + TRAIL - (6.0 - STREAM)).abs() < 1e-4);
 
         let young = base.clone().with_flights(&[flight(0.0, 1.0, false)]);
         let trail = young.wedges.last().copied().expect("a short trail");
         assert!(
-            (trail.radius - (1.0 - ARROW_LENGTH)).abs() < 1e-5,
+            (trail.radius - (1.0 - STREAM)).abs() < 1e-5,
             "only what it flew"
         );
 
         let landed = base.clone().with_flights(&[flight(0.0, 6.0, true)]);
-        let puff = &landed.instances[base.instances.len()..];
-        assert_eq!(puff.len(), 1, "a puff, no arrow");
-        assert_eq!(puff[0].shape, Shape::Sphere);
+        let splash = &landed.instances[base.instances.len()..];
+        assert_eq!(splash.len(), 1 + DROPS, "a splash, no stream");
+        assert!(splash.iter().all(|i| i.shape == Shape::Sphere));
         assert_eq!(landed.wedges.len(), base.wedges.len(), "and no trail");
     }
 
     #[test]
-    fn a_gunner_holds_its_gun_in_the_right_hand_pointing_ahead() {
+    fn a_player_holds_its_water_gun_in_the_right_hand_pointing_ahead() {
         art::installed();
         art::installed();
         let world = World::open(SceneKind::Park);
@@ -1630,7 +1534,7 @@ mod tests {
         let sight = parts
             .iter()
             .find(|i| i.material == Material::Glow)
-            .expect("a glowing sight");
+            .expect("a glowing band");
         let ahead = (centre(sight) - hand).dot(facing(gunner.body.yaw));
         assert!(ahead > 0.0, "pointing ahead: {ahead}");
         for i in parts {
@@ -1639,48 +1543,62 @@ mod tests {
     }
 
     #[test]
-    fn an_armed_player_holds_a_bow_in_the_left_hand_and_nocks_an_arrow_to_draw() {
+    fn a_pump_squirter_is_aimed_from_the_plunger_hand_past_the_other() {
         art::installed();
         art::installed();
         let world = World::open(SceneKind::Park);
-        let mut archer = avatar(1, Role::Seeker, Status::Active, Vec2::new(3.0, 1.0));
-        let bare = scene(&world, &[archer], None, &Gaits::default());
-        archer.armed = Some(Weapon::Bow);
-        let rest = scene(&world, &[archer], None, &Gaits::default());
-        let held = &rest.instances[bare.instances.len()..];
-        assert!(held.len() > BOW_SEGMENTS, "a bow and its string");
-        let hand = figure::joint(&rest.figures[0], Joint::LeftHand)
-            .unwrap()
-            .translation;
-        for i in held {
-            assert!(
-                centre(i).distance(hand.into()) < BOW_RADIUS * HELD_BOW * 1.2,
-                "{:?} by the left hand",
-                centre(i)
-            );
-        }
-        assert!(
-            !held.iter().any(|i| i.material == Material::Glow),
-            "no arrow at rest"
-        );
-
-        let drawing: Gaits = [(
-            archer.id,
-            lightrender::figure::Pose {
+        let mut player = avatar(1, Role::Seeker, Status::Active, Vec2::new(3.0, 1.0));
+        let bare = scene(&world, &[player], None, &Gaits::default());
+        player.armed = Some(Weapon::Bow);
+        let aiming: Gaits = [(
+            player.id,
+            Pose {
                 hands: gait::drawing(1.0),
-                ..Default::default()
+                ..Pose::default()
             },
         )]
         .into_iter()
         .collect();
-        let drawn = scene(&world, &[archer], None, &drawing);
-        let parts = &drawn.instances[bare.instances.len()..];
-        let head = parts
-            .iter()
-            .find(|i| i.material == Material::Glow)
-            .expect("an arrow nocked");
-        let ahead = (centre(head) - feet(archer.body)).dot(facing(archer.body.yaw));
-        assert!(ahead > 0.2, "pointing ahead: {ahead}");
+        let s = scene(&world, &[player], None, &aiming);
+        let hand = |j| Vec3::from(figure::joint(&s.figures[0], j).unwrap().translation);
+        let (plunger, tube) = (hand(Joint::RightHand), hand(Joint::LeftHand));
+        let along = (tube - plunger).normalize();
+        for i in &s.instances[bare.instances.len()..] {
+            let from = centre(i) - plunger;
+            assert!(
+                from.cross(along).length() < 0.01 && from.dot(along) > -0.01,
+                "{from:?} on the line between the hands"
+            );
+        }
+    }
+
+    #[test]
+    fn every_person_is_dressed_and_a_frozen_one_is_icy_all_over() {
+        art::installed();
+        let world = World::open(SceneKind::Park);
+        for id in 0..40 {
+            let look = |status| {
+                let a = avatar(id, Role::Hider, status, Vec2::ZERO);
+                scene(&world, &[a], None, &Gaits::default()).figures[0].paint
+            };
+            let p = look(Status::Active);
+            assert_eq!(p.top, color(PlayerId(id), Role::Hider));
+            for cloth in [p.top, p.bottom, p.shoes] {
+                assert_ne!(cloth, p.skin, "player {id} is dressed");
+            }
+            let ice = look(Status::Frozen);
+            for c in [ice.skin, ice.hair, ice.top, ice.bottom, ice.shoes] {
+                assert!(c[2] > c[0], "player {id}: {c:?} is icy");
+            }
+            let apart = |a: [f32; 3], b: [f32; 3]| Vec3::from(a).distance(Vec3::from(b));
+            assert!(
+                apart(ice.top, ice.skin) > 0.4
+                    && apart(ice.bottom, ice.skin) > 0.4
+                    && apart(ice.top, ice.bottom) > 0.4,
+                "player {id}: clothes stand out from skin when frozen"
+            );
+            assert_eq!(ice.cut, p.cut, "player {id} keeps the same clothes on");
+        }
     }
 
     #[test]
@@ -1848,13 +1766,11 @@ mod tests {
         );
     }
 
-    /// Your avatar's head as a share of the screen height: its projected
-    /// radius. None when it is not drawn.
     /// How much of the screen's height the first figure's head fills, as a
-    /// ball 0.2 across just under the top of the figure, if one is drawn.
+    /// ball 0.26 across just under the top of the figure, if one is drawn.
     fn head_size(view: &View, scene: &Scene) -> Option<f32> {
         let figure = scene.figures.first()?;
-        let radius = 0.1;
+        let radius = 0.13;
         let skull = figure.feet + Vec3::Y * (lightrender::AVATAR_HEIGHT - radius);
         let dist = skull.distance(view.eye);
         if dist <= radius {

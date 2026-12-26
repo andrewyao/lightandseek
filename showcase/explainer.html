@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How lightandseek keeps you in two places</title>
+<style>
+:root {
+  --sky: #cbdfec; --ink: #17303a; --grass: #6aa83a; --hedge: #17462a; --you: #ffd91f; --hider: #f0564a;
+  --dusk: #2b3f5c; --dusk2: #22324c; --night: #1a273e; --chalk: #f7f4e9; --rose: #f6b9a6; --soft: #cfdbea;
+  font: 18px/1.55 "Avenir Next", Avenir, Nunito, "Segoe UI", Ubuntu, sans-serif; color: var(--chalk); background: var(--night);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.in { max-width: 1220px; margin: 0 auto; padding: 0 28px; }
+h1, h2, h3 { font-family: "Arial Rounded MT Bold", "Hiragino Maru Gothic ProN", Nunito, "Varela Round", "Avenir Next", sans-serif; font-weight: 400; line-height: 1.12; margin: 0; text-wrap: balance; }
+h1 { font-size: clamp(2.1rem, 4.6vw, 3.3rem); letter-spacing: -.02em; }
+h2 { font-size: clamp(1.6rem, 3.2vw, 2.3rem); }
+h3 { font-size: 1.12rem; }
+p { max-width: 68ch; margin: .75em 0; }
+a { color: inherit; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid var(--you); outline-offset: 2px; }
+button, select { font: inherit; min-height: 44px; border-radius: 10px; border: 2px solid currentColor; background: transparent; color: inherit; padding: 5px 16px; cursor: pointer; }
+select { background: var(--night); color: var(--chalk); padding: 5px 8px; max-width: 100%; }
+button.go { background: var(--you); border-color: var(--you); color: #2a2400; font-weight: 600; }
+button[aria-pressed=true] { background: var(--chalk); border-color: var(--chalk); color: var(--night); }
+input[type=range] { width: 100%; height: 28px; margin: 0; accent-color: var(--you); }
+output, td { font-variant-numeric: tabular-nums; }
+.row { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
+
+header { background: var(--sky); color: var(--ink); padding: 22px 0 14px; }
+header p { margin: .45em 0 0; max-width: 92ch; }
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) 190px minmax(0, 1fr); background: linear-gradient(90deg, var(--sky), var(--dusk)); }
+.stage figure { margin: 0; min-width: 0; }
+.stage figcaption { padding: 6px 28px; font-weight: 600; }
+.stage .mine { background: var(--sky); color: var(--ink); } .stage .theirs, .stage .wire { background: var(--dusk); color: var(--chalk); }
+.stage canvas { display: block; width: 100%; height: 330px; }
+.wire figcaption { padding: 6px 4px; text-align: center; font-weight: 400; }
+.strip { display: flex; align-items: center; gap: 6px; min-height: 42px; padding: 4px 28px; white-space: nowrap; overflow: hidden; }
+.strip b { font-weight: 400; margin-right: 4px; }
+.chip { flex: 0 1 38px; display: inline-grid; place-items: center; min-width: 24px; height: 27px; border-radius: 6px; background: var(--you); color: #2a2400; font-size: .85rem; font-variant-numeric: tabular-nums; }
+.slot { background: transparent; border: 2px dashed rgba(247, 244, 233, .5); color: var(--chalk); }
+.slot.full { background: var(--you); border: 0; color: #2a2400; }
+
+.desk { background: var(--dusk2); padding: 16px 0 26px; }
+.desk .in { display: grid; grid-template-columns: 170px minmax(0, 1fr) 330px; gap: 14px 34px; align-items: start; }
+.pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; touch-action: none; user-select: none; -webkit-user-select: none; }
+.pad button { padding: 0; min-height: 48px; }
+.pad button svg { width: 20px; height: 20px; display: block; margin: auto; fill: currentColor; }
+.pad button.held { background: var(--you); color: #2a2400; border-color: var(--you); }
+.pad .up { grid-column: 2; } .pad .left { grid-column: 1; grid-row: 2; } .pad .down { grid-column: 2; grid-row: 2; } .pad .right { grid-column: 3; grid-row: 2; }
+.knobs { display: grid; gap: 12px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 26px; }
+.field { display: grid; gap: 2px; }
+dl.read { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: 0 18px; line-height: 1.35; }
+dl.read dt, dl.read dd { margin: 0; padding: 6px 0; border-bottom: 1px solid rgba(247, 244, 233, .22); }
+dl.read dd { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; min-width: 6.2em; }
+#news { margin: 0; line-height: 1.35; min-height: 2.7em; max-width: none; color: var(--rose); }
+
+section { padding: 72px 0 0; }
+.sunset { background: #f4c4b2; color: var(--ink); padding: 48px 0 44px; } .sunset :focus-visible { outline-color: var(--ink); }
+.cut { background: var(--dusk2); padding-bottom: 60px; }
+.evening { background: linear-gradient(var(--dusk2), var(--night) 340px); }
+.scroll { overflow-x: auto; margin: 22px 0 8px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 11px 18px 11px 0; border-bottom: 1px solid rgba(247, 244, 233, .22); vertical-align: middle; font-weight: 400; }
+thead th { color: var(--soft); font-size: .92rem; line-height: 1.3; vertical-align: bottom; }
+.boxes { display: inline-flex; }
+td.bad { color: var(--rose); font-weight: 600; }
+.verdict { font-size: 1.12rem; min-height: 5em; }
+
+.places { display: grid; grid-template-columns: 1fr .8fr 1fr; margin: 26px 0 0; }
+.place { padding: 18px 20px 22px; display: grid; gap: 9px; align-content: start; }
+.place.day { background: var(--sky); color: var(--ink); } .place.both { background: linear-gradient(90deg, var(--sky), var(--grass) 18%, var(--grass) 82%, #39547a); color: #0f2413; padding: 18px 34px 22px; } .place.eve { background: #39547a; }
+.part { text-align: left; min-height: 46px; line-height: 1.25; border-width: 1px; border-radius: 6px; }
+.day .part[aria-pressed=true], .both .part[aria-pressed=true] { background: var(--ink); color: var(--chalk); border-color: var(--ink); }
+.part.live { box-shadow: inset 7px 0 0 var(--you); padding-left: 20px; }
+.day .part.live, .both .part.live { box-shadow: inset 7px 0 0 #8a5a00; }
+.tell { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 12px 40px; min-height: 220px; padding-top: 18px; }
+pre, code { font: .84em/1.55 ui-monospace, Menlo, Consolas, monospace; }
+pre { margin: 0; padding: 14px 16px; background: #111b2d; white-space: pre-wrap; overflow-wrap: anywhere; align-self: start; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 48px; }
+ul.plain { padding-left: 1.1em; max-width: 74ch; } ul.plain li { margin: .5em 0; }
+.end { padding-bottom: 70px; }
+@media (max-width: 1020px) { .desk .in { grid-template-columns: 180px minmax(0, 1fr); } dl.read { grid-column: 1 / -1; grid-row: 2; } }
+@media (max-width: 760px) {
+  .in { padding: 0 16px; } header { padding: 14px 0 10px; } header p { font-size: .97rem; line-height: 1.4; } h1 { font-size: 1.85rem; }
+  .stage { grid-template-columns: 1fr 1fr; background: var(--dusk); }
+  .stage figure { display: contents; } .stage figcaption { padding: 5px 10px; font-size: .92rem; line-height: 1.25; }
+  .mine figcaption { grid-area: 1 / 1; background: var(--sky); color: var(--ink); } .theirs figcaption { grid-area: 1 / 2; }
+  .stage canvas { height: 190px; } .mine canvas { grid-area: 2 / 1; } .theirs canvas { grid-area: 2 / 2; }
+  .stage .wire canvas { grid-area: 3 / 1 / 4 / 3; height: 74px; } .wire figcaption, .wire .strip { display: none; }
+  .mine .strip { grid-area: 4 / 1 / 5 / 3; } .theirs .strip { grid-area: 5 / 1 / 6 / 3; }
+  .stage .strip { padding: 2px 16px; min-height: 34px; background: var(--dusk); color: var(--chalk); font-size: .92rem; }
+  .desk { padding-top: 10px; } .desk .in { grid-template-columns: 132px minmax(0, 1fr); gap: 14px 14px; }
+  .pad button { min-height: 46px; } .padside { grid-area: 1 / 1; } dl.read { grid-area: 1 / 2; font-size: .86rem; gap: 0 8px; } dl.read dd { min-width: 4.7em; } dl.read dt, dl.read dd { padding: 4px 0; }
+  .knobs { grid-column: 1 / -1; } .pair { gap: 10px 16px; }
+  .places, .tell, .cols { grid-template-columns: minmax(0, 1fr); } .place.both { background: var(--grass); padding: 18px 20px 22px; }
+  .boxes { display: none; } th, td { padding-right: 8px; font-size: .84rem; }  thead th { font-size: .74rem; } section { padding-top: 54px; } .verdict { min-height: 8em; }
+}
+</style>
+</head>
+<body>
+<header><div class="in">
+  <h1>You are standing in two places</h1>
+  <p>In lightandseek, a browser hide-and-seek game, a room on a server decides where you are. Your key takes time to get there, so your browser moves you first and checks later. Hold W, A, S or D, or the arrow buttons, and watch the chalk outline trail you.</p>
+</div></header>
+
+<main>
+<div class="stage" id="stage">
+  <figure class="mine"><figcaption>Your browser, with the room's version in chalk</figcaption><canvas id="mine" role="img" aria-label="The park from above as your browser draws it. Chalk outlines mark where the room has each player."></canvas><div class="strip" aria-hidden="true"><b>Not yet confirmed: <span id="pendingN">0</span></b><span id="pending" style="display:contents"></span></div></figure>
+  <figure class="wire"><figcaption>The network</figcaption><canvas id="wire" role="img" aria-label="Inputs travel right to the room. Snapshots travel left to your browser."></canvas><div class="strip" aria-hidden="true"></div></figure>
+  <figure class="theirs"><figcaption>The room</figcaption><canvas id="theirs" role="img" aria-label="The park from above as the room holds it, in chalk"></canvas><div class="strip" aria-hidden="true"><b>Waiting in its queue</b><span id="queue" style="display:contents"></span></div></figure>
+</div>
+<div class="desk"><div class="in">
+  <div class="padside"><div class="pad" id="pad">
+    <button class="up" data-x="0" data-y="1" aria-label="Walk up"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l8 13H2z"/></svg></button>
+    <button class="left" data-x="1" data-y="0" aria-label="Walk left"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10l13-8v16z"/></svg></button>
+    <button class="down" data-x="0" data-y="-1" aria-label="Walk down"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17L2 4h16z"/></svg></button>
+    <button class="right" data-x="-1" data-y="0" aria-label="Walk right"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M17 10L4 18V2z"/></svg></button>
+  </div></div>
+  <div class="knobs">
+    <div class="pair">
+      <div class="field"><label for="latency">Delay each way <span id="latencyOut"></span></label><input type="range" id="latency" min="0" max="400" step="10" value="100"></div>
+      <div class="field"><label for="jitter">Random extra, <span id="jitterOut"></span></label><input type="range" id="jitter" min="0" max="300" step="10" value="0"></div>
+    </div>
+    <div class="row">
+      <button id="auto" aria-pressed="false">Walk for me</button>
+      <button id="stall">Stall the network for 0.5 s</button>
+      <button id="pause" aria-pressed="false">Pause</button>
+    </div>
+    <div class="row">
+      <span><label for="speed">Time</label> <select id="speed" style="width:9.4em"><option value="1">Full speed</option><option value="0.25">Quarter speed</option><option value="0.1">Tenth speed</option></select></span>
+      <span><label for="cut">Netcode</label> <select id="cut" style="width:11.5em"><option value="">As shipped</option><option value="predict">No prediction</option><option value="replay">No replay</option><option value="interp">Others not held back</option></select></span>
+    </div>
+    <p id="news" aria-live="polite">You are the seeker, in yellow. Three hiders in red walk their rounds.</p>
+  </div>
+  <dl class="read">
+    <dt>Key press to movement</dt><dd id="rKey">none yet</dd>
+    <dt>You are ahead of it by</dt><dd id="rAhead">0.00 m</dd>
+    <dt>Largest correction</dt><dd id="rFix">0.00 m</dd>
+    <dt>Nearest hider, on screen</dt><dd id="rSeen">0.0 m</dd>
+    <dt>The same, in the room</dt><dd id="rTrue">0.0 m</dd>
+  </dl>
+</div></div>
+
+<section class="sunset"><div class="in">
+  <div class="cols">
+    <div><h2>Your own moves run early</h2>
+    <p>Twenty times a second the browser turns your keys into <a href="https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/model.rs#L231" data-anchor="pub struct Input {">one numbered input</a>. It moves your avatar at once, sends the input, and keeps a copy. The room runs that input later and puts the number in its next snapshot, which is its message saying where everyone stands.</p>
+    <p>The browser then <a href="https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/replica.rs#L391" data-anchor="fn reconcile(&amp;mut self">starts again from the room's position</a>, throws away the inputs the room has used, and replays the rest. Both sides call <a href="https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/physics.rs#L74" data-anchor="pub fn step(body: Body">the same movement function</a>. On a steady network the replay lands exactly where you already were, and the largest correction stays at zero.</p></div>
+    <div><h2>Everyone else runs late</h2>
+    <p>The browser can't guess what other people will press. It draws them <a href="https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/replica.rs#L34" data-anchor="const INTERP_MS: f64">100 ms behind</a> the newest snapshot it expects to have, and slides them between the two snapshots around that moment.</p>
+    <p>So on your screen you stand in your near future and the hiders stand in their past. The room settles a catch with <a href="https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L1114" data-anchor=".find(|k| can_catch(k.body, a.state.body">its own positions only</a>. The reach is <a href="https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/rules.rs#L26" data-anchor="pub const CATCH_DIST: f32">2 m</a>, and nothing winds the hider back to where you saw them. Compare the last two readings above while a hider runs across you.</p></div>
+  </div>
+</div></section>
+
+<section class="cut"><div class="in">
+  <h2>Leave out one decision</h2>
+  <p>This presses a key 20 times in the park, for 0.9 s each, with each version of the browser's code. The room and the network are the same every time.</p>
+  <div class="row">
+    <span><label for="tLat">Delay each way</label> <select id="tLat"><option value="30">30 ms</option><option value="100" selected>100 ms</option><option value="200">200 ms</option></select></span>
+    <span><label for="tJit">Extra random delay</label> <select id="tJit"><option value="0" selected>none</option><option value="40">up to 40 ms</option><option value="120">up to 120 ms</option></select></span>
+    <button class="go" id="run">Press the key 20 times in each</button>
+  </div>
+  <div class="scroll"><table><thead><tr><th scope="col">Version</th><th scope="col">Key to movement, median</th><th scope="col">Times you were thrown back</th><th scope="col">Your largest jump in one frame</th><th scope="col">A hider's largest jump in one frame</th></tr></thead><tbody id="tally"></tbody></table></div>
+  <p class="verdict" id="lesson" aria-live="polite">Run it to see what each decision buys.</p>
+</div></section>
+
+<section class="evening"><div class="in">
+  <h2>What a stall leaves behind</h2>
+  <p>When the room runs out of your inputs it <a href="https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L244" data-anchor="/// A repeat of `last` never jumps">repeats the last one</a>, so you keep walking there. When a stall ends, all the held inputs arrive together. The room keeps <a href="https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L38" data-anchor="const MAX_QUEUED: usize">four</a> and drops the oldest.</p>
+  <p>Here you walk while the network stops, then it is perfect again for five seconds. Delay each way is 100 ms.</p>
+  <div class="scroll"><table><thead><tr><th scope="col">Stall</th><th scope="col">Repeated</th><th scope="col">Dropped</th><th scope="col">Largest correction</th><th scope="col">Left in queue</th><th scope="col">Added delay</th></tr></thead><tbody id="stalls"></tbody></table></div>
+  <p>The queue is counted five seconds after the stall. The added delay is how much later than before the room acts on you. The queue does not empty when the network recovers. The room uses <a href="https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L220" data-anchor="/// One human's input stream.">one input per tick</a> and your browser sends one per tick, so whatever was waiting keeps waiting. You feel nothing, because prediction hides it. The room and the other players see you later than before. A new round <a href="https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L634" data-anchor="Driver::Human(Inputs::default())">starts with an empty queue</a>.</p>
+  <p>The leftover queue also does some good, because it covers the next late input. In 20 simulated walks of 30 s, with up to 120 ms of random delay, no walk had more than two corrections. Each was one step, and all of them came in the first three seconds. After that the queue was deep enough. The limit of four caps the added delay at 200 ms.</p>
+</div></section>
+
+<section><div class="in">
+  <h2>One step, from key to picture</h2>
+  <p>This follows input 33, sent while walking with a delay of 100 ms each way. The bytes come from the project's Rust code. Step through it, or pick a part to see its job.</p>
+  <div class="row"><button id="prev">Previous step</button><button class="go" id="next">Next step</button><span id="count"></span></div>
+  <div class="places" id="places">
+    <div class="place day"><h3>Your browser</h3></div><div class="place both"><h3>Compiled into both</h3></div><div class="place eve"><h3>Cloudflare</h3></div>
+  </div>
+  <div class="tell" aria-live="polite"><div><h3 id="tTitle"></h3><p id="tText"></p><a id="tLink" href="#"></a></div><pre id="tData"></pre></div>
+</div></section>
+
+<section class="end"><div class="in">
+  <h2>What this page leaves out</h2>
+  <ul class="plain">
+    <li>Movement, the input queue, acknowledgement, replay, interpolation and catching are ported from the Rust code. A script runs both through the same schedules and compares every position.</li>
+    <li>The park is a real one, made by the project's generator for a lobby with seed 2. The food, potions, weapons, meters, closing zone, and <a href="https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/world/mod.rs#L409" data-anchor="fn in_water(&amp;self">wading</a> are missing. So is jumping, though the cyan pads still throw you.</li>
+    <li>The hiders here walk fixed rounds. In the game they are people, or <a href="https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/bots.rs#L218" data-anchor="pub(crate) struct Brain">bots that think inside the room</a>. A new round starts here after 3 s. In the game the results stay up for <a href="https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/rules.rs#L37" data-anchor="pub const RESULTS_TICKS">10 s</a>.</li>
+    <li>You steer by compass direction here. In the game you <a href="https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/client/src/input.rs#L242" data-anchor="fn w_and_s_move_forward_and_back">turn and walk forward</a>, and the camera follows behind you.</li>
+    <li>The network is made up. Delay is a fixed part plus an even random part, and the two clocks run at exactly the same rate. Real clocks drift, which would slowly fill or empty the room's queue. This page does not measure that.</li>
+  </ul>
+  <p><a href="BLOG.md">Read the post about it</a>, or see the <a href="https://github.com/andrewyao/lightandseek">source on GitHub</a>.</p>
+</div></section>
+</main>
+
+<script type="application/json" id="anchors">{"https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/model.rs#L231":"pub struct Input {","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/replica.rs#L391":"fn reconcile(&mut self","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/physics.rs#L74":"pub fn step(body: Body","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/replica.rs#L34":"const INTERP_MS: f64","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L1114":".find(|k| can_catch(k.body, a.state.body","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/rules.rs#L26":"pub const CATCH_DIST: f32","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L244":"/// A repeat of `last` never jumps","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L38":"const MAX_QUEUED: usize","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L220":"/// One human's input stream.","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L634":"Driver::Human(Inputs::default())","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/world/mod.rs#L409":"fn in_water(&self","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/bots.rs#L218":"pub(crate) struct Brain","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/rules.rs#L37":"pub const RESULTS_TICKS","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/client/src/input.rs#L242":"fn w_and_s_move_forward_and_back","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/client/src/input.rs#L206":"pub struct Ticker","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/replica.rs#L180":"pub struct Replica","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/client/src/draw.rs#L1087":"pub fn avatars(view","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/physics.rs#L1":"//! One fixed step of movement.","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/rules.rs#L22":"pub const SEEKER_SPEED: f32","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/wire.rs#L26":"pub(crate) const VERSION","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/cloudflare/src/lib.rs#L13":"async fn fetch(req: Request, env","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L271":"pub struct Room {","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/cloudflare/src/lib.rs#L37":"pub struct Directory(","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/client/src/play.rs#L312":"if let Some(f) = r.input(mv, yaw, jump, shoot)","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/replica.rs#L387":"self.pending.push_back(input)","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/wire.rs#L168":"let mut out = vec![VERSION];","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/cloudflare/src/lib.rs#L18":"pub struct Room(RoomObject","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L370":"inputs.push(input.clamped())","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L1476":"Driver::Human(inputs) => inputs.next(),","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L874":".filter(|a| !blind || a.state.role == Role::Seeker)","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/replica.rs#L413":"for input in &self.pending {","https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/replica.rs#L457":"let at = self.server_ticks(now_ms) - INTERP_MS"}</script>
+<script type="application/json" id="park">{"seed":2,"tick":20,"min":[-60,-60],"max":[60,60],"solids":[[-60.5,-60.5,60.5,-60,0,1.4],[-60.5,60,60.5,60.5,0,1.4],[-60.5,-60,-60,60,0,1.4],[60,-60,60.5,60,0,1.4],[0.72979355,-3.9777374,2.9692323,0,0.3],[53.54522,-9.690788,2.7293334,0,0.3],[-36.31246,-2.218338,3.0201705,0,0.3],[55.61186,-45.049873,3.5178113,0,0.3],[11.592293,-30.217772,3.18521,0,0.3],[-16.82056,24.660114,3.7843428,0,0.3],[53.05582,21.883648,3.0923872,0,0.3],[-44.647446,28.995617,3.2489815,0,0.3],[-8.140533,38.084896,3.3534505,0,0.3],[-43.50127,-46.45487,-37.18298,-45.85487,0,1.4],[-54.18389,24.042463,-53.583893,28.446619,0,1.4],[42.204712,37.39798,49.51776,37.99798,0,1.4],[39.32168,-27.051888,43.81588,-26.451889,0,1.4],[-40.38573,-27.964474,-39.785732,-22.93758,0,1.4],[42.150894,-39.668743,42.750893,-32.70895,0,1.4],[-17.298464,-24.22921,-10.433531,-23.629211,0,1.4],[29.867943,-26.83243,30.467941,-21.9112,0,1.4],[22.397947,-1.8800704,29.01024,-1.2800705,0,1.4],[49.018066,11.206041,49.618065,16.440184,0,1.4],[28.351984,-32.239662,32.690964,-31.639664,0,1.4],[55.628693,8.469071,56.22869,16.16246,0,1.4],[-19.054409,-44.321404,-13.945217,-43.721405,0,1.4],[35.775,-35.626457,36.375,-30.095865,0,1.4],[42.441315,32.454224,49.3814,33.054222,0,1.4],[31.618599,10.385436,32.218597,15.633492,0,1.4],[45.498405,-43.202415,46.098404,-37.991776,0,1.4],[-23.89988,23.770805,-23.299881,29.357208,0,1.4],[-57.95976,-51.256325,-57.35976,-46.380447,0,1.4],[37.73571,8.688507,38.33571,15.501755,0,1.4],[4.6575613,-20.138111,5.2575617,-13.003573,0,1.4],[56.514946,30.478315,57.114944,35.42269,0,1.4],[-19.575562,53.22638,-18.975563,58.865288,0,1.4],[-13.573201,-50.283325,-9.075526,-49.683327,0,1.4],[-47.116894,41.424545,-46.516895,45.469162,0,1.4],[-49.61572,-26.427963,-49.01572,-20.549492,0,1.4],[-1.870507,35.35144,-1.2705071,42.614883,0,1.4],[-37.582054,-12.376417,-36.982056,-7.724031,0,1.4],[46.22667,-56.49289,46.826668,-48.918953,0,1.4],[5.557166,38.531586,6.1571665,42.727135,0,1.4],[0.50791854,-31.422958,1.1079185,-26.183949,0,1.4],[16.71183,-35.338757,21.874596,-34.738758,0,1.4],[19.387672,-17.102509,24.001556,-16.50251,0,1.4],[-34.20154,17.591103,-33.601543,23.81836,0,1.4],[-27.137505,-25.645763,-26.537506,-20.688313,0,1.4],[-4.698955,-55.933014,2.5216708,-55.333015,0,1.4],[-20.16755,-59.690075,-19.56755,-55.338367,0,1.4],[-55.96747,36.14422,-49.054123,36.744217,0,1.4],[22.674164,-25.793526,27.100418,-25.193527,0,1.4],[46.170845,17.5659,46.770844,24.328234,0,1.4],[-44.565453,9.01079,-43.965454,16.935148,0,1.4],[17.537659,-20.783764,25.009605,-20.183765,0,1.4],[-8.801819,48.67975,-4.7960668,49.279747,0,1.4],[-48.929398,-6.2780924,-41.350952,-5.678092,0,1.4],[-20.109968,32.423195,-14.901087,33.023193,0,1.4],[2.2004519,-50.03593,8.276141,-49.435932,0,1.4],[45.888206,-35.532623,53.598328,-34.932625,0,1.4],[40.548782,45.150604,45.01857,45.750603,0,1.4],[7.361411,-23.503403,7.9614115,-15.916581,0,1.4],[33.876877,-2.8951232,41.1967,-2.2951233,0,1.4],[-39.37237,24.518044,-38.772373,32.15004,0,1.4],[-43.56677,53.053024,-42.96677,58.45552,0,1.4],[51.18612,50.115356,51.786118,56.100113,0,1.4],[-7.0236483,-24.35402,-6.423648,-18.838913,0,1.4],[-23.901043,-9.790546,0.3,0,1.8],[-23.901043,-9.790546,1.5265827,1.8,3.4],[1.7759552,19.932362,0.3,0,1.8],[1.7759552,19.932362,1.5743604,1.8,3.4],[37.483532,22.742306,0.3,0,1.8],[37.483532,22.742306,1.4720078,1.8,3.4],[51.209545,48.16508,0.3,0,1.8],[51.209545,48.16508,1.6459656,1.8,3.4],[10.79945,-6.072918,0.3,0,1.8],[10.79945,-6.072918,1.398139,1.8,3.4],[30.886684,-17.936058,0.3,0,1.8],[30.886684,-17.936058,1.560813,1.8,3.4],[-35.516495,40.1835,0.3,0,1.8],[-35.516495,40.1835,1.2033157,1.8,3.4],[42.462803,21.856434,0.3,0,1.8],[42.462803,21.856434,1.3095398,1.8,3.4],[-7.0753746,-8.995003,0.3,0,1.8],[-7.0753746,-8.995003,1.5109005,1.8,3.4],[42.4585,27.25275,0.3,0,1.8],[42.4585,27.25275,1.7917252,1.8,3.4],[44.615047,-11.7383,0.3,0,1.8],[44.615047,-11.7383,1.595192,1.8,3.4],[1.5038147,6.36874,0.3,0,1.8],[1.5038147,6.36874,1.7497666,1.8,3.4],[-55.25427,47.920094,0.3,0,1.8],[-55.25427,47.920094,1.5681763,1.8,3.4],[-22.647491,53.165882,0.3,0,1.8],[-22.647491,53.165882,1.4582977,1.8,3.4],[-46.936188,-44.752953,0.3,0,1.8],[-46.936188,-44.752953,1.2062759,1.8,3.4],[12.157818,34.58164,0.3,0,1.8],[12.157818,34.58164,1.5745802,1.8,3.4],[59.13104,-2.3756294,0.3,0,1.8],[59.13104,-2.3756294,1.5944138,1.8,3.4],[56.809566,-32.05258,0.3,0,1.8],[56.809566,-32.05258,1.5922699,1.8,3.4],[-29.789267,40.287067,0.3,0,1.8],[-29.789267,40.287067,1.3657284,1.8,3.4],[1.6419449,-20.44569,0.3,0,1.8],[1.6419449,-20.44569,1.6774485,1.8,3.4],[19.347515,-0.023654938,0.3,0,1.8],[19.347515,-0.023654938,1.2898521,1.8,3.4],[-40.073936,56.472645,0.3,0,1.8],[-40.073936,56.472645,1.5678825,1.8,3.4],[16.404423,8.916195,0.3,0,1.8],[16.404423,8.916195,1.659122,1.8,3.4],[-57.1947,22.242085,0.3,0,1.8],[-57.1947,22.242085,1.705162,1.8,3.4],[45.33848,-46.57669,0.3,0,1.8],[45.33848,-46.57669,1.5049057,1.8,3.4],[48.244434,0.5841255,0.3,0,1.8],[48.244434,0.5841255,1.6515846,1.8,3.4],[-51.496605,44.822544,0.3,0,1.8],[-51.496605,44.822544,1.2453804,1.8,3.4],[24.014156,47.338825,0.3,0,1.8],[24.014156,47.338825,1.4034195,1.8,3.4],[11.982838,1.058033,0.3,0,1.8],[11.982838,1.058033,1.2049246,1.8,3.4],[-53.28944,-35.679596,0.3,0,1.8],[-53.28944,-35.679596,1.7332573,1.8,3.4],[24.026371,35.840473,0.3,0,1.8],[24.026371,35.840473,1.3142338,1.8,3.4],[13.145611,57.796093,0.3,0,1.8],[13.145611,57.796093,1.3111048,1.8,3.4],[-24.899742,-6.222641,0.3,0,1.8],[-24.899742,-6.222641,1.4904861,1.8,3.4],[18.75983,-5.1091385,0.3,0,1.8],[18.75983,-5.1091385,1.4163609,1.8,3.4],[-16.041733,-36.814728,0.3,0,1.8],[-16.041733,-36.814728,1.2886868,1.8,3.4],[10.613285,-1.9121399,0.3,0,1.8],[10.613285,-1.9121399,1.6688957,1.8,3.4],[42.491543,12.094631,0.3,0,1.8],[42.491543,12.094631,1.6971664,1.8,3.4],[32.93173,-9.931286,0.3,0,1.8],[32.93173,-9.931286,1.5449553,1.8,3.4],[-44.189957,2.8194885,0.3,0,1.8],[-44.189957,2.8194885,1.3937912,1.8,3.4],[-19.078972,-0.4322586,0.3,0,1.8],[-19.078972,-0.4322586,1.2757263,1.8,3.4],[22.993786,39.02052,0.3,0,1.8],[22.993786,39.02052,1.7413101,1.8,3.4],[34.018795,12.023899,0.3,0,1.8],[34.018795,12.023899,1.2945137,1.8,3.4],[29.741932,38.46973,0.3,0,1.8],[29.741932,38.46973,1.2987957,1.8,3.4],[-3.5132484,-48.192314,0.3,0,1.8],[-3.5132484,-48.192314,1.465899,1.8,3.4],[-51.75738,-8.882065,0.3,0,1.8],[-51.75738,-8.882065,1.4242706,1.8,3.4],[-13.845787,56.560246,0.3,0,1.8],[-13.845787,56.560246,1.2836809,1.8,3.4],[-6.99358,-14.059849,0.3,0,1.8],[-6.99358,-14.059849,1.4304514,1.8,3.4],[-3.9206047,-35.278587,0.3,0,1.8],[-3.9206047,-35.278587,1.7818413,1.8,3.4],[-30.366766,4.675068,0.3,0,1.8],[-30.366766,4.675068,1.6250458,1.8,3.4],[8.255024,7.684681,0.3,0,1.8],[8.255024,7.684681,1.519372,1.8,3.4],[50.39124,-39.263172,0.3,0,1.8],[50.39124,-39.263172,1.3930855,1.8,3.4],[-51.99195,13.225628,0.3,0,1.8],[-51.99195,13.225628,1.4598274,1.8,3.4],[19.362041,50.596012,0.3,0,1.8],[19.362041,50.596012,1.6794815,1.8,3.4],[34.295544,-20.614132,0.3,0,1.8],[34.295544,-20.614132,1.5804672,1.8,3.4],[15.1782875,-56.23095,0.3,0,1.8],[15.1782875,-56.23095,1.3269596,1.8,3.4],[-26.698463,-16.797771,0.3,0,1.8],[-26.698463,-16.797771,1.7446308,1.8,3.4],[-54.976578,42.51292,0.3,0,1.8],[-54.976578,42.51292,1.650135,1.8,3.4],[-45.70306,-13.960419,0.3,0,1.8],[-45.70306,-13.960419,1.3101692,1.8,3.4],[-30.248898,49.43156,0.3,0,1.8],[-30.248898,49.43156,1.7100735,1.8,3.4],[33.08164,38.851063,0.3,0,1.8],[33.08164,38.851063,1.3182335,1.8,3.4],[-46.458195,-56.45477,0.3,0,1.8],[-46.458195,-56.45477,1.4507294,1.8,3.4],[-10.3517,25.259998,0.3,0,1.8],[-10.3517,25.259998,1.6067524,1.8,3.4],[12.991802,30.207813,0.3,0,1.8],[12.991802,30.207813,1.3957329,1.8,3.4],[-58.509083,-29.078718,0.3,0,1.8],[-58.509083,-29.078718,1.2454681,1.8,3.4],[-40.00511,-41.557434,0.3,0,1.8],[-40.00511,-41.557434,1.4115143,1.8,3.4],[4.7260857,57.162273,0.3,0,1.8],[4.7260857,57.162273,1.471848,1.8,3.4],[33.083736,-27.543476,0.3,0,1.8],[33.083736,-27.543476,1.3917646,1.8,3.4],[-38.433083,50.881947,0.3,0,1.8],[-38.433083,50.881947,1.5381851,1.8,3.4],[28.707119,15.80714,0.3,0,1.8],[28.707119,15.80714,1.69347,1.8,3.4],[26.94891,19.367908,0.3,0,1.8],[26.94891,19.367908,1.410614,1.8,3.4],[3.350956,-57.74884,0.3,0,1.8],[3.350956,-57.74884,1.5480622,1.8,3.4],[7.035137,18.882137,0.3,0,1.8],[7.035137,18.882137,1.4589596,1.8,3.4],[39.456623,40.92232,0.3,0,1.8],[39.456623,40.92232,1.6094398,1.8,3.4],[1.0080643,-12.838997,0.3,0,1.8],[1.0080643,-12.838997,1.3805032,1.8,3.4],[-55.66928,-5.353958,0.3,0,1.8],[-55.66928,-5.353958,1.749836,1.8,3.4],[28.473896,-55.352,0.3,0,1.8],[28.473896,-55.352,1.3708248,1.8,3.4],[14.722782,-8.500519,0.3,0,1.8],[14.722782,-8.500519,1.2370062,1.8,3.4],[-22.289673,18.717289,0.3,0,1.8],[-22.289673,18.717289,1.572815,1.8,3.4],[46.44923,53.89522,0.3,0,1.8],[46.44923,53.89522,1.7696495,1.8,3.4],[-10.536861,2.9992943,0.3,0,1.8],[-10.536861,2.9992943,1.4088583,1.8,3.4],[-26.747688,9.303341,0.3,0,1.8],[-26.747688,9.303341,1.4028454,1.8,3.4],[-18.374012,-19.501873,0.3,0,1.8],[-18.374012,-19.501873,1.3127308,1.8,3.4],[48.955402,-56.897793,0.3,0,1.8],[48.955402,-56.897793,1.509491,1.8,3.4],[-47.6691,52.678333,0.3,0,1.8],[-47.6691,52.678333,1.6199226,1.8,3.4],[-28.453743,-34.6734,0.3,0,1.8],[-28.453743,-34.6734,1.6412125,1.8,3.4],[-13.641026,8.147442,0.3,0,1.8],[-13.641026,8.147442,1.2013817,1.8,3.4],[34.459118,26.630085,0.3,0,1.8],[34.459118,26.630085,1.5233803,1.8,3.4],[39.857243,-30.358068,0.3,0,1.8],[39.857243,-30.358068,1.2772064,1.8,3.4],[-34.52611,43.41206,0.3,0,1.8],[-34.52611,43.41206,1.5075455,1.8,3.4],[-41.50951,7.828518,0.3,0,1.8],[-41.50951,7.828518,1.5724792,1.8,3.4],[19.055256,-52.30501,0.3,0,1.8],[19.055256,-52.30501,1.2497807,1.8,3.4],[-46.98848,-48.643265,0.3,0,1.8],[-46.98848,-48.643265,1.5615501,1.8,3.4],[-52.562218,2.0745087,0.3,0,1.8],[-52.562218,2.0745087,1.5260925,1.8,3.4],[43.51254,-18.504066,0.3,0,1.8],[43.51254,-18.504066,1.5905876,1.8,3.4],[-20.532566,-11.294994,0.3,0,1.8],[-20.532566,-11.294994,1.2256165,1.8,3.4],[9.56068,25.966839,0.3,0,1.8],[9.56068,25.966839,1.6137924,1.8,3.4],[-50.463135,-44.60675,0.3,0,1.8],[-50.463135,-44.60675,1.6722908,1.8,3.4],[18.549587,-30.646988,0.3,0,1.8],[18.549587,-30.646988,1.2031708,1.8,3.4],[-51.65097,22.651829,0.3,0,1.8],[-51.65097,22.651829,1.3034935,1.8,3.4],[33.71037,-35.436096,0.3,0,1.8],[33.71037,-35.436096,1.4396057,1.8,3.4],[21.860638,3.954731,0.3,0,1.8],[21.860638,3.954731,1.6328087,1.8,3.4],[28.62041,46.521175,0.3,0,1.8],[28.62041,46.521175,1.2013206,1.8,3.4],[-35.37348,-30.7027,0.3,0,1.8],[-35.37348,-30.7027,1.4214325,1.8,3.4],[-17.392235,41.467167,0.3,0,1.8],[-17.392235,41.467167,1.4689846,1.8,3.4],[-20.510666,-48.517197,0.3,0,1.8],[-20.510666,-48.517197,1.2904053,1.8,3.4],[-26.329578,-29.46543,0.3,0,1.8],[-26.329578,-29.46543,1.287384,1.8,3.4],[37.96722,3.0386238,0.3,0,1.8],[37.96722,3.0386238,1.342926,1.8,3.4],[1.1403313,23.385738,0.3,0,1.8],[1.1403313,23.385738,1.616579,1.8,3.4],[-34.64585,-38.235493,0.3,0,1.8],[-34.64585,-38.235493,1.7712555,1.8,3.4],[20.329082,30.571262,0.3,0,1.8],[20.329082,30.571262,1.5583878,1.8,3.4],[27.011211,-45.66986,0.3,0,1.8],[27.011211,-45.66986,1.3667984,1.8,3.4],[-4.8343887,28.928837,0.3,0,1.8],[-4.8343887,28.928837,1.4378738,1.8,3.4],[17.101307,-16.595646,0.3,0,1.8],[17.101307,-16.595646,1.5377755,1.8,3.4],[-0.1625061,-39.86371,0.3,0,1.8],[-0.1625061,-39.86371,1.502231,1.8,3.4],[-27.696823,-53.307327,0.3,0,1.8],[-27.696823,-53.307327,1.7002659,1.8,3.4],[-58.610855,18.82912,0.3,0,1.8],[-58.610855,18.82912,1.2820282,1.8,3.4],[47.75845,-22.119389,0.3,0,1.8],[47.75845,-22.119389,1.4620056,1.8,3.4],[-44.82365,48.212086,0.3,0,1.8],[-44.82365,48.212086,1.4727974,1.8,3.4],[27.024494,-22.168995,0.3,0,1.8],[27.024494,-22.168995,1.2163029,1.8,3.4],[49.8495,8.985569,0.3,0,1.8],[49.8495,8.985569,1.5039711,1.8,3.4],[-38.254215,-16.315826,0.3,0,1.8],[-38.254215,-16.315826,1.6043243,1.8,3.4],[-39.124832,36.999756,0.783815,0,0.9608179],[31.835575,-5.9165535,0.98880523,0,0.9281646],[17.46526,-47.606964,0.81437117,0,0.9767858],[-42.379486,-49.391617,0.90668786,0,0.97801036],[20.32417,7.635296,0.7118348,0,1.1091229],[53.799576,-52.562096,0.9169152,0,1.1073171],[32.459446,-40.618565,0.6537758,0,1.0621747],[58.26578,-38.10511,0.759791,0,0.9971037],[30.783146,3.919613,0.7954054,0,1.1060207],[-2.662632,-26.80307,0.9861864,0,0.96517813],[-47.36226,12.6307335,0.89175797,0,0.9213225],[-2.192463,11.534054,0.89956355,0,1.0215977],[-53.161034,-17.377216,0.64386904,0,0.99791986],[-5.866585,54.747414,0.9210959,0,1.096445],[-52.20771,-27.826712,0.8645624,0,1.0665121],[22.950947,-47.91127,0.9708379,0,1.1209394],[-8.338402,21.361908,0.91380435,0,1.1867455],[4.15818,48.97299,0.6023233,0,1.0663396],[26.363926,-16.47121,0.9457209,0,1.0495389],[8.517372,42.878685,0.9576117,0,0.90083164],[53.832664,1.1545334,0.66409355,0,1.0987581],[-29.355192,-5.6296196,0.60902065,0,1.0627086],[24.43039,9.257431,0.7212441,0,1.1068846],[42.804695,47.780663,0.69747186,0,1.158049],[-40.031776,-58.285778,0.9764023,0,0.93443984],[28.16903,-37.64711,0.9546429,0,1.1939135],[55.1901,4.795891,0.7679457,0,0.9391789],[35.83636,-49.0062,0.9826073,0,0.9547705],[-22.458897,-29.775703,0.94316137,0,1.0935531],[37.479088,-38.694077,0.81842995,0,1.0047703],[1.2971382,-45.961952,0.90781856,0,0.9558033],[-0.31208038,54.113724,0.718422,0,1.0459359],[-10.314976,-42.315285,0.66745037,0,1.1061571],[1.614151,43.162548,0.7665436,0,0.9122363],[-31.418673,56.701576,0.8054286,0,1.0267767],[28.166626,-7.1179237,0.86202383,0,1.054667],[-22.296978,-40.485527,0.97708446,0,0.9826574],[-35.102646,7.6250076,0.69190174,0,1.0072405],[1.1780586,38.686794,0.62450665,0,1.1284001],[-56.928894,-9.034573,0.6301311,0,1.0870985],[32.15502,-48.12121,0.63289624,0,1.1547065],[-4.337242,-40.673386,0.7186018,0,0.92114353],[7.8827477,-41.675377,0.8489046,0,1.0915056],[-12.057789,13.873795,0.72453254,0,1.1898109],[-5.6475754,57.537106,0.6322504,0,0.98568773],[-10.10194,45.88714,0.79609597,0,1.0026772],[-49.795353,8.966663,0.7040831,0,0.9946985],[-41.109562,-20.79868,0.80577594,0,1.1461067],[53.337074,37.334663,0.6381321,0,0.95510894],[18.566128,-42.148857,0.84843975,0,1.1220342],[-15.944122,18.173195,0.80894494,0,0.97586817],[-33.687897,-43.088257,0.67338145,0,0.99403036],[13.650719,-15.695297,0.7001113,0,1.1910493],[29.657166,12.112373,0.62201107,0,1.0016589],[19.671192,-8.571827,0.72679365,0,0.98505944],[35.452435,46.82121,0.89280343,0,1.1224251],[25.673134,53.438194,0.73395383,0,1.0763547],[-44.542076,-35.801422,0.71494377,0,0.93040454],[-33.913887,-12.326355,0.7421601,0,1.0220053],[20.643948,20.534222,0.9006375,0,1.1668248],[53.771904,-26.010818,0.9035323,0,0.97028726],[-4.2700844,32.680077,0.76477695,0,1.1714398],[-31.899843,-47.714775,0.9369713,0,1.0615203],[33.37819,22.094292,0.7828151,0,0.95894104],[-50.902542,-40.525772,0.99695003,0,1.0603207],[20.112938,10.514305,0.7076494,0,0.99653035],[-1.0445595,58.77785,0.9719821,0,0.95730555],[-9.955811,-20.062275,0.872309,0,0.93926406],[32.752182,33.533745,0.6305604,0,0.9755987],[-33.575645,35.712753,0.62904435,0,1.1751242],[-30.290586,11.993397,0.904271,0,0.97246945],[25.346306,-10.522224,0.84005105,0,0.937505],[34.55687,53.20282,0.643349,0,1.1282864],[-11.146393,-4.952793,0.7060463,0,0.98861974],[-27.717062,54.016094,0.8702823,0,1.1131661],[-7.766197,-34.433807,0.730753,0,1.0072773],[-36.070114,16.879196,0.65528107,0,1.1146587],[14.202412,48.818386,0.7950191,0,1.118038],[-46.020878,20.865765,0.90643847,0,0.95840883],[54.142292,56.015102,0.844745,0,0.9236577],[47.141808,-8.031101,0.8237921,0,0.90180004],[34.23692,16.861462,0.7456839,0,1.1235123],[-55.11299,-47.945457,0.6909362,0,1.0994544],[4.2933617,51.887787,0.65325916,0,0.93268687],[-26.949085,31.09747,0.8421357,0,1.0159848],[-5.921318,16.065186,0.6874985,0,0.9109492],[-36.18255,-25.402046,0.90713704,0,0.9043342],[-27.628153,-41.42327,0.7859882,0,1.1941035],[-17.543518,10.076935,0.8298735,0,0.995741],[-47.40707,-39.329895,0.9955309,0,0.9099431],[51.502747,33.98526,0.7083436,0,1.0831796],[19.82447,43.64731,0.81133455,0,1.090706],[19.012798,-58.67769,0.62851405,0,1.0465578],[41.500546,55.51254,0.6862381,0,0.9861706],[-24.610088,36.303745,0.7433808,0,0.930303],[13.453346,-51.02087,0.8690583,0,0.90585685],[-21.029873,37.41403,0.8382287,0,1.1133982],[-56.521183,8.943005,0.94122654,0,1.0777612],[-26.284061,3.4536934,0.66051716,0,1.0039617],[19.66557,13.694813,0.75206447,0,1.0517778],[38.761528,-43.453754,0.86836076,0,1.1659514],[53.52834,-4.556385,0.6300614,0,1.1478809],[-14.132568,-21.244152,0.79760265,0,1.166949],[-13.7644005,-14.6099205,0.7520083,0,0.9387686],[5.457176,-29.98119,0.8115307,0,1.1868857],[12.135654,-41.119663,0.80505574,0,0.95028603],[-34.281624,11.937084,0.6398509,0,1.0512011],[-28.73994,-11.655006,0.6096838,0,0.997493],[-44.88011,38.58927,-43.280113,39.08927,0,0.45],[29.853432,-41.624973,30.353432,-40.024975,0,0.45],[5.3115005,-4.7365274,5.8115005,-3.1365273,0,0.45],[-12.511781,-8.386631,-10.91178,-7.886631,0,0.45],[3.1161416,46.10859,4.7161417,46.60859,0,0.45],[24.532738,-32.373047,26.132736,-31.873047,0,0.45],[9.817206,15.239883,11.417207,15.739883,0,0.45],[34.22991,3.8554375,34.72991,5.4554377,0,0.45],[13.465065,38.320236,13.965065,39.920235,0,0.45],[-9.159,-27.822147,-8.659,-26.222149,0,0.45],[51.00911,-24.791588,51.50911,-23.19159,0,0.45],[-41.15306,-35.637344,-40.65306,-34.037346,0,0.45],[-7.785165,-51.387665,-6.1851645,-50.887665,0,0.45],[-18.746475,-33.963226,-17.146477,-33.463226,0,0.45],[-31.727057,-15.943765,-31.227057,-14.343764,0,0.45],[7.9302444,48.364655,8.430244,49.964653,0,0.45],[-43.498768,-31.27851,-41.89877,-30.77851,0,0.45],[-7.1684847,-2.6442223,-5.5684843,-2.1442223,0,0.45],[-37.270145,-48.456223,-35.670147,-47.956223,0,0.45],[-36.05165,-35.11105,-35.55165,-33.51105,0,0.45],[29.883202,6.0682745,30.383202,7.668275,0,0.45],[41.46028,7.5785437,41.96028,9.178544,0,0.45],[38.973442,-53.12207,40.57344,-52.62207,0,0.45],[-56.84794,2.819564,-56.34794,4.4195642,0,0.45],[41.632248,51.45054,42.132248,53.050537,0,0.45],[0.2200386,49.174385,1.8200386,49.674385,0,0.45],[-24.995518,-3.050747,-23.39552,-2.550747,0,0.45],[57.60692,54.116394,58.10692,55.716393,0,0.45],[-43.864765,-18.59541,-42.264767,-18.09541,0,0.45],[21.246841,56.92025,22.84684,57.42025,0,0.45],[-53.20806,-20.07175,-51.608063,-19.57175,0,0.45],[-22.03283,-26.774551,-21.53283,-25.174553,0,0.45],[10.0769415,-36.633667,11.676942,-36.133667,0,0.45],[57.768677,37.869278,59.368675,38.369278,0,0.45],[39.949783,30.256737,40.449783,31.856735,0,0.45],[18.191818,36.93302,19.791817,37.43302,0,0.45],[-34.76354,48.464592,-33.16354,48.964592,0,0.45],[-8.387326,-55.705826,-6.787326,-55.205826,0,0.45]],"pads":[[-26.527626,-9.790546,0.7,0,17.527122],[-0.8984052,19.932362,0.7,0,17.527122],[34.911526,22.742306,0.7,0,17.527122],[48.46358,48.16508,0.7,0,17.527122],[10.79945,-8.571057,0.7,0,17.527122],[30.886684,-15.275244,0.7,0,17.527122],[-35.516495,37.880184,0.7,0,17.527122],[42.462803,24.265974,0.7,0,17.527122],[-9.6862755,-8.995003,0.7,0,17.527122],[42.4585,30.144476,0.7,0,17.527122],[44.615047,-14.433493,0.7,0,17.527122],[-1.3459519,6.36874,0.7,0,17.527122],[-57.922443,47.920094,0.7,0,17.527122],[-22.647491,50.607586,0.7,0,17.527122],[-44.629913,-44.752953,0.7,0,17.527122],[12.157818,37.256218,0.7,0,17.527122],[59.13104,-5.070043,0.7,0,17.527122],[54.1173,-32.05258,0.7,0,17.527122],[-32.254993,40.287067,0.7,0,17.527122],[1.6419449,-17.668242,0.7,0,17.527122],[19.347515,-2.413507,0.7,0,17.527122],[-40.073936,53.804764,0.7,0,17.527122],[16.404423,11.675318,0.7,0,17.527122],[-54.389538,22.242085,0.7,0,17.527122],[42.733578,-46.57669,0.7,0,17.527122],[50.996017,0.5841255,0.7,0,17.527122],[-51.496605,42.477165,0.7,0,17.527122],[24.014156,44.835407,0.7,0,17.527122],[14.287763,1.058033,0.7,0,17.527122],[-50.456184,-35.679596,0.7,0,17.527122],[24.026371,33.42624,0.7,0,17.527122],[10.734506,57.796093,0.7,0,17.527122],[-22.309256,-6.222641,0.7,0,17.527122],[21.276192,-5.1091385,0.7,0,17.527122],[-13.653046,-36.814728,0.7,0,17.527122],[7.8443894,-1.9121399,0.7,0,17.527122]]}</script>
+<script type="application/json" id="sample">{"keyAt":1630,"n":18,"input":33,"sent":1776,"from":13.939998626708984,"to":14.159997940063477,"pendingAtSend":[29,30,31,32,33],"arrived":1876,"queue":[33],"before":[33,34,35,36,37],"after":[34,35,36,37],"received":2000,"server":14.159997940063477,"predicted":15.039995193481445,"jolt":0,"clock":-900,"tick":58,"at":56,"hider":{"newest":17.901199340820312,"shown":17.51166534423828},"ticked":1900,"up":"13 03 21 00 00 80 3f 00 00 00 00 db 0f c9 3f 00 00","down":"13 03 3a 02 d4 25 21 04 01 5a 8f 62 41 00 00 c0 c1 db 0f c9 3f 00 00 00 00 00 00 00 00 00 00 00 00 02 a8 35 8f 41 38 2f be c1 49 b8 ab 3f 00 00 00 00 00 00 00 00 01 00 00 00 03 9a 99 c9 40 dc cc a4 c1 db 0f 49 40 00 00 00 00 00 00 00 00 01 00 00 00 04 48 66 66 41 9a 99 95 c1 db 0f c9 bf 00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 a7 fa 6f 42 a7 fa 6f 42 d8 c8 ec 40 ff ff 3f 01 5e 93 78 3f e6 19 76 3f 00 00 00 00 00 00 00 00 3f 00 00 00"}</script>
+<script id="port">
+// A port of lightandseek's netcode: crates/game/src/{physics,authority,replica}.rs, the
+// Ticker in crates/client/src/input.rs, and lightmath's geometry. No DOM and no clock.
+const Port = (() => {
+  const f = Math.fround, sin = (a) => f(Math.sin(a)), cos = (a) => f(Math.cos(a)), sqrt = (a) => f(Math.sqrt(a));
+  const TICK_HZ = 20, TICK_MS = 50, DT = f(1 / TICK_HZ);
+  const HIDER_SPEED = 4, SEEKER_SPEED = f(4 * f(1.1)), CATCH_DIST = 2, CATCH_COS = cos(f(f(Math.PI) / 6)), CATCH_HEIGHT = 1, EYE_Y = f(0.6);
+  const RADIUS = f(0.3), HEIGHT = f(0.98), GRAVITY = 24, JUMP_APEX = 1, MAX_FALL = 40, STEP_UP = 0.25, SKIN = f(1e-3), STANDING = f(1e-3), SUBSTEPS = 2, PUSH_ROUNDS = 4;
+  const INTERP_MS = 100, KEPT_SNAPSHOTS = 10, MAX_PENDING = 64, CLOCK_SNAP_MS = 250, MAX_QUEUED = 4, MAX_CATCH_UP = 4;
+  const clampN = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+
+  // Geometry, in 32-bit floats like the original.
+  const V = (x, y) => ({ x: f(x), y: f(y) });
+  const add = (a, b) => V(a.x + b.x, a.y + b.y), sub = (a, b) => V(a.x - b.x, a.y - b.y), mul = (a, s) => V(a.x * s, a.y * s);
+  const dot = (a, b) => f(f(a.x * b.x) + f(a.y * b.y)), len = (a) => sqrt(dot(a, a)), dist = (a, b) => len(sub(a, b));
+  const norm = (a) => { const l = len(a); return l > 0 ? mul(a, f(1 / l)) : V(0, 0); };
+  const mix = (a, b, t) => add(a, mul(sub(b, a), t));
+  const clampV = (p, lo, hi) => V(clampN(p.x, lo.x, hi.x), clampN(p.y, lo.y, hi.y));
+  const facing = (yaw) => V(sin(yaw), cos(yaw)), right = (yaw) => V(-cos(yaw), sin(yaw));
+  // A footprint is a box {min, max} or a circle {c, r}. The park has no capsules.
+  function closest(s, p) {
+    if (s.min) return clampV(p, s.min, s.max);
+    const d = sub(p, s.c);
+    return len(d) <= s.r ? p : add(s.c, mul(norm(d), s.r));
+  }
+  const away = (s, p) => dist(p, closest(s, p));
+  function clear(s, p, by) {
+    const q = closest(s, p), d = sub(p, q), l = len(d);
+    if (l >= by) return p;
+    if (l > 0) return add(q, mul(d, f(by / l)));
+    if (s.min) {
+      const out = [[f(p.x - s.min.x), V(s.min.x - by, p.y)], [f(s.max.x - p.x), V(s.max.x + by, p.y)], [f(p.y - s.min.y), V(p.x, s.min.y - by)], [f(s.max.y - p.y), V(p.x, s.max.y + by)]];
+      return out.reduce((a, b) => (b[0] < a[0] ? b : a))[1];
+    }
+    let dir = norm(sub(p, s.c)); if (dir.x === 0 && dir.y === 0) dir = V(1, 0);
+    return add(s.c, mul(dir, f(s.r + by)));
+  }
+  function clip(span, p, d, lo, hi) {
+    if (d === 0) return p > lo && p < hi ? span : null;
+    const a = f(f(lo - p) / d), b = f(f(hi - p) / d), n = Math.min(a, b), m = Math.max(a, b);
+    const r = [Math.max(span[0], n), Math.min(span[1], m)];
+    return r[0] < r[1] ? r : null;
+  }
+  function lineSpan(s, p, d) {
+    if (s.min) { const x = clip([-Infinity, Infinity], p.x, d.x, s.min.x, s.max.x); return x && clip(x, p.y, d.y, s.min.y, s.max.y); }
+    const m = sub(p, s.c), a = dot(d, d), b = f(2 * dot(m, d)), c = f(dot(m, m) - f(s.r * s.r));
+    if (a === 0) return c < 0 ? [-Infinity, Infinity] : null;
+    const disc = f(f(b * b) - f(f(4 * a) * c));
+    if (disc <= 0) return null;
+    const root = sqrt(disc), two = f(2 * a);
+    return [f(f(-b - root) / two), f(f(-b + root) / two)];
+  }
+
+  // physics.rs, without wading: the park has no open water.
+  const blocks = (s, y) => s.base < f(y + HEIGHT) && s.height > f(y + STEP_UP);
+  // One step moves under a metre, so solids farther off than two cannot matter. The original tests them all.
+  const near = (p, world) => world.solids.filter((s) => (s.min ? p.x > s.min.x - 2 && p.x < s.max.x + 2 && p.y > s.min.y - 2 && p.y < s.max.y + 2 : Math.abs(p.x - s.c.x) < s.r + 2 && Math.abs(p.y - s.c.y) < s.r + 2));
+  function settle(p, y, world, all) {
+    const lo = add(world.min, V(RADIUS, RADIUS)), hi = sub(world.max, V(RADIUS, RADIUS)), solids = all.filter((s) => blocks(s, y));
+    p = clampV(p, lo, hi);
+    for (let i = 0; i < PUSH_ROUNDS; i++) {
+      let pushed = false;
+      for (const s of solids) if (away(s, p) < RADIUS) { p = clampV(add(p, sub(clear(s, p, f(RADIUS + SKIN)), p)), lo, hi); pushed = true; }
+      if (!pushed) return p;
+    }
+    return solids.every((s) => away(s, p) >= RADIUS) ? p : null;
+  }
+  function vertical(p, y, vy, jump, world, all) {
+    let floor = 0, ceiling = Infinity;
+    for (const s of all) {
+      if (away(s, p) >= RADIUS) continue;
+      if (s.height <= f(y + STEP_UP)) floor = Math.max(floor, s.height);
+      if (s.base > f(y + STEP_UP)) ceiling = Math.min(ceiling, f(s.base - HEIGHT));
+    }
+    if (y <= f(floor + STANDING) && vy <= 0) {
+      const pad = world.pads.find((d) => Math.abs(f(d.y - floor)) < STANDING && dist(d.c, p) < d.r);
+      if (pad) vy = pad.boost; else if (jump) vy = sqrt(f(f(2 * GRAVITY) * JUMP_APEX)); else return [floor, 0];
+    }
+    y = f(f(y + f(vy * DT)) - f(f(f(0.5 * GRAVITY) * DT) * DT));
+    vy = Math.max(f(vy - f(GRAVITY * DT)), -MAX_FALL);
+    if (y > ceiling) { y = Math.max(ceiling, floor); vy = Math.min(vy, 0); }
+    if (y <= floor) { y = floor; vy = 0; }
+    return [y, vy];
+  }
+  function step(body, input, speed, world) {
+    const yaw = f(input.yaw), dir = add(mul(facing(yaw), input.mv.x), mul(right(yaw), input.mv.y));
+    const delta = mul(dir, f(f(speed * DT) / SUBSTEPS));
+    const all = near(body.pos, world); let pos = body.pos;
+    for (let i = 0; i < SUBSTEPS; i++) pos = settle(add(pos, delta), body.y, world, all) ?? pos;
+    const [y, vy] = vertical(pos, body.y, body.vy, input.jump, world, all);
+    return { pos, yaw, y, vy };
+  }
+  const fall = (body, world) => step(body, { mv: V(0, 0), yaw: body.yaw, jump: false }, 0, world);
+
+  // rules.rs, for a round with an even balance, fed players and no potions.
+  const mobility = (phase, a) => (a.caught || phase !== "seeking" ? null : a.role === "seeker" ? SEEKER_SPEED : HIDER_SPEED);
+  const moved = (body, input, speed, world) => (speed === null ? fall(body, world) : step(body, input, speed, world));
+  function inSight(a, b, world) {
+    const d = sub(b.pos, a.pos), ay = f(a.y + EYE_Y), dy = f(f(b.y + EYE_Y) - ay);
+    return !world.solids.some((s) => {
+      let span = lineSpan(s, a.pos, d); span = span && clip(span, ay, dy, s.base, s.height);
+      return span && Math.max(span[0], 0) < Math.min(span[1], 1);
+    });
+  }
+  function canCatch(seeker, hider, world) {
+    const to = sub(hider.pos, seeker.pos), d = len(to);
+    return d < CATCH_DIST && Math.abs(f(hider.y - seeker.y)) < CATCH_HEIGHT && (d === 0 || dot(facing(seeker.yaw), to) >= f(d * CATCH_COS)) && inSight(seeker, hider, world);
+  }
+
+  // authority.rs
+  class Inputs {
+    constructor(yaw = 0) { this.queue = []; this.last = { tick: 0, mv: V(0, 0), yaw, jump: false }; this.received = 0; this.repeats = 0; this.dropped = 0; }
+    push(input) {
+      if (input.tick <= this.received) return;
+      this.received = input.tick;
+      if (this.queue.length === MAX_QUEUED) { this.queue.shift(); this.dropped++; }
+      this.queue.push(input);
+    }
+    next() {
+      if (this.queue.length) return (this.last = this.queue.shift());
+      this.repeats++; return { ...this.last, jump: false };
+    }
+  }
+  class Room {
+    constructor(world, avatars, now) {
+      this.world = world; this.now = now; this.phase = "seeking"; this.caught = [];
+      this.avatars = avatars.map((a) => ({ ...a, caught: false, inputs: new Inputs(a.body.yaw) }));
+    }
+    of(id) { return this.avatars.find((a) => a.id === id); }
+    frame(id, input) { this.of(id).inputs.push(input); }
+    tick(viewer) {
+      this.now++; this.caught = [];
+      if (this.phase === "seeking") {
+        for (const a of this.avatars) { const input = a.inputs.next(); a.body = moved(a.body, input, mobility(this.phase, a), this.world); }
+        for (const a of this.avatars) if (a.role === "hider" && !a.caught && this.avatars.some((k) => k.role === "seeker" && canCatch(k.body, a.body, this.world))) { a.caught = true; this.caught.push(a.id); }
+        if (this.avatars.every((a) => a.role === "seeker" || a.caught)) this.phase = "over";
+      }
+      return { tick: this.now, phase: this.phase, ack: this.of(viewer).inputs.last.tick, avatars: this.avatars.map(({ id, role, caught, body }) => ({ id, role, caught, body })) };
+    }
+  }
+
+  // replica.rs. `cut` takes one design decision out: "predict", "replay" or "interp".
+  class Replica {
+    constructor(world, you) { this.world = world; this.you = you; this.snapshots = []; this.pending = []; this.nextInput = 1; this.predicted = null; this.clock = null; this.phase = "seeking"; this.cut = {}; this.jolt = 0; }
+    receive(snap, now) {
+      const sample = now - snap.tick * TICK_MS;
+      this.clock = this.clock !== null && Math.abs(sample - this.clock) < CLOCK_SNAP_MS ? this.clock + (sample - this.clock) * 0.1 : sample;
+      this.phase = snap.phase;
+      this.reconcile(snap);
+      this.snapshots.push(snap);
+      if (this.snapshots.length > KEPT_SNAPSHOTS) this.snapshots.shift();
+    }
+    input(mv, yaw, jump) {
+      if (!this.predicted) return null;
+      const l = len(mv), input = { tick: this.nextInput++, mv: l > 1 ? mul(mv, f(1 / l)) : mv, yaw: f(yaw), jump };
+      this.predicted = { ...this.predicted, body: moved(this.predicted.body, input, mobility(this.phase, this.predicted), this.world) };
+      if (this.pending.length === MAX_PENDING) this.pending.shift();
+      this.pending.push(input);
+      return input;
+    }
+    reconcile(snap) {
+      while (this.pending.length && this.pending[0].tick <= snap.ack) this.pending.shift();
+      const server = snap.avatars.find((a) => a.id === this.you), before = this.predicted;
+      let body = server.body; const speed = mobility(this.phase, server);
+      if (!this.cut.replay) for (const i of this.pending) body = moved(body, i, speed, this.world);
+      this.predicted = { ...server, body };
+      this.jolt = before ? dist(before.body.pos, body.pos) : 0;
+    }
+    serverTicks(now) { return this.clock === null ? (this.snapshots.at(-1)?.tick ?? 0) : (now - this.clock) / TICK_MS; }
+    view(now) {
+      const newest = this.snapshots.at(-1); if (!newest) return { me: null, others: [] };
+      const at = this.cut.interp ? Infinity : this.serverTicks(now) - INTERP_MS / TICK_MS;
+      return {
+        me: this.cut.predict ? newest.avatars.find((a) => a.id === this.you) : this.predicted, at,
+        others: newest.avatars.filter((a) => a.id !== this.you).map((a) => ({ ...a, body: this.interpolate(a, at) })),
+      };
+    }
+    interpolate(newest, at) {
+      let later = null;
+      for (let i = this.snapshots.length - 1; i >= 0; i--) {
+        const s = this.snapshots[i], body = s.avatars.find((a) => a.id === newest.id).body;
+        if (s.tick <= at) return later && later[0] > s.tick ? lerpBody(body, later[1], f((at - s.tick) / (later[0] - s.tick))) : body;
+        later = [s.tick, body];
+      }
+      return later ? later[1] : newest.body;
+    }
+  }
+  const TAU = f(Math.PI * 2);
+  function lerpBody(a, b, t) {
+    let turn = f(f(b.yaw - a.yaw) % TAU); if (turn < 0) turn = f(turn + TAU);
+    if (turn > f(TAU / 2)) turn = f(turn - TAU);
+    return { pos: mix(a.pos, b.pos, t), yaw: f(a.yaw + f(turn * t)), y: f(a.y + f(f(b.y - a.y) * t)), vy: b.vy };
+  }
+  // input.rs
+  class Ticker {
+    constructor() { this.next = null; }
+    due(now) {
+      this.next ??= now; if (now < this.next) return 0;
+      const owed = Math.floor((now - this.next) / TICK_MS) + 1, n = Math.min(owed, MAX_CATCH_UP);
+      this.next = owed > MAX_CATCH_UP ? now + TICK_MS : this.next + n * TICK_MS;
+      return n;
+    }
+  }
+
+  // Not in the project: a made-up network, walkers to look for, and a loop that joins the two halves.
+  function random(seed) { return () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+  const unpack = (w) => ({
+    min: V(...w.min), max: V(...w.max),
+    pads: w.pads.map(([x, y, r, h, b]) => ({ c: V(x, y), r: f(r), y: f(h), boost: f(b) })),
+    solids: w.solids.map((s) => (s.length === 6 ? { min: V(s[0], s[1]), max: V(s[2], s[3]), base: f(s[4]), height: f(s[5]) } : { c: V(s[0], s[1]), r: f(s[2]), base: f(s[3]), height: f(s[4]) })),
+  });
+  const FRAME_MS = 16;
+  class Sim {
+    // `log`, when given, gets every event in order, so the Rust code can be run through the same ones.
+    constructor(world, { you, walkers, seed = 1, start = 0, latency = 100, jitter = 0, cut = {}, log = null }) {
+      this.world = world; this.t = 0; this.blocked = 0; this.latency = latency; this.jitter = jitter; this.random = random(seed); this.log = log;
+      this.room = new Room(world, [{ id: 1, role: "seeker", body: { pos: V(...you), yaw: 0, y: 0, vy: 0 } }, ...walkers.map((w, i) => ({ id: i + 2, role: "hider", body: { pos: V(...w[0]), yaw: 0, y: 0, vy: 0 } }))], start);
+      this.client = new Replica(world, 1); this.client.cut = cut; this.ticker = new Ticker();
+      this.walkers = walkers.map((route) => ({ route, to: 1, tick: 0 }));
+      this.up = []; this.down = []; this.hold = { mv: V(0, 0), yaw: 0, jump: false }; this.jolts = 0; this.worst = 0; this.received = 0; this.events = [];
+    }
+    // A WebSocket delivers in order, so a late message holds up those behind it.
+    post(lane, msg) { const due = Math.max(this.t + Math.round(this.latency + this.random() * this.jitter), lane.at(-1)?.due ?? 0, this.blocked); lane.push({ sent: this.t, due, msg }); }
+    // Nothing gets through either way for `ms`, then it all arrives at once.
+    stall(ms) { this.blocked = this.t + ms; for (const m of [...this.up, ...this.down]) m.due = Math.max(m.due, this.blocked); }
+    pump() {
+      for (let n = this.ticker.due(this.t); n > 0; n--) {
+        const { mv, yaw, jump } = this.hold, input = this.client.input(mv, yaw, jump); this.hold.jump = false;
+        if (!input) continue;
+        this.log?.push(["I", this.t, mv.x, mv.y, f(yaw), jump ? 1 : 0]); this.post(this.up, input);
+      }
+    }
+    walk() {
+      this.walkers.forEach((w, i) => {
+        const a = this.room.of(i + 2); let to = sub(V(...w.route[w.to]), a.body.pos);
+        if (len(to) < 0.3) { w.to = (w.to + 1) % w.route.length; to = sub(V(...w.route[w.to]), a.body.pos); }
+        const input = { tick: ++w.tick, mv: V(1, 0), yaw: f(Math.atan2(to.x, to.y)), jump: false };
+        this.log?.push(["W", this.t, a.id, input.tick, input.yaw]); this.room.frame(a.id, input);
+      });
+    }
+    advance(ms) {
+      for (const end = this.t + ms; this.t < end;) {
+        this.t++;
+        while (this.up.length && this.up[0].due <= this.t) { this.log?.push(["U", this.t]); this.room.frame(1, this.up.shift().msg); }
+        if (this.t % TICK_MS === 0) {
+          this.walk(); const snap = this.room.tick(1); this.log?.push(["T", this.t, snap]); this.post(this.down, snap);
+          for (const id of this.room.caught) this.events.push({ t: this.t, id });
+        }
+        while (this.down.length && this.down[0].due <= this.t) {
+          this.client.receive(this.down.shift().msg, this.t); this.received++;
+          this.log?.push(["D", this.t, this.client.predicted.body, this.client.pending.map((i) => i.tick), this.client.clock]);
+          if (this.client.jolt > 1e-3) { this.jolts++; this.worst = Math.max(this.worst, this.client.jolt); }
+          this.pump();
+        }
+        if (this.t % FRAME_MS === 0) { this.pump(); this.onframe?.(this); }
+      }
+    }
+    view() { const v = this.client.view(this.t); this.log?.push(["V", this.t, v]); return v; }
+  }
+  const median = (a) => [...a].sort((x, y) => x - y)[a.length >> 1];
+  // One player in an empty stretch of the park, pressing and letting go of a key; the hiders are elsewhere.
+  const LAB = { you: [13.5, -24], walkers: [[[-3, -4], [-13, -4]], [[-3, -2], [-13, -2]], [[-3, 0], [-13, 0]]] };
+  function presses(world, { latency, jitter, cut, seed = 1, count = 20 }) {
+    const sim = new Sim(world, { ...LAB, seed, latency, jitter, cut }), rnd = random(seed + 5);
+    let shown = null, pressed = null, dir = null, seen = {};
+    const out = { delays: [], back: 0, furthest: 0, own: 0, others: 0 };
+    sim.onframe = () => {
+      const v = sim.client.view(sim.t); if (!v.me) return;
+      const p = v.me.body.pos, d = shown ? sub(p, shown) : V(0, 0), m = len(d); shown = p; out.own = Math.max(out.own, m);
+      if (m > 0.01 && pressed !== null) { out.delays.push(sim.t - pressed); pressed = null; }
+      if (m > 0.01 && dir && dot(d, dir) < -0.01) { out.back++; out.furthest = Math.max(out.furthest, -dot(d, dir)); }
+      for (const o of v.others) { if (seen[o.id] && sim.t > 1500) out.others = Math.max(out.others, dist(seen[o.id], o.body.pos)); seen[o.id] = o.body.pos; }
+    };
+    sim.advance(1500);
+    for (let i = 0; i < count; i++) {
+      sim.advance(Math.floor(rnd() * TICK_MS)); sim.hold.yaw += Math.PI; sim.hold.mv = V(1, 0); dir = facing(sim.hold.yaw); pressed = sim.t;
+      sim.advance(900); sim.hold.mv = V(0, 0); dir = null; sim.advance(900);
+    }
+    return { ...out, delay: median(out.delays), caught: sim.events.length };
+  }
+  // Walking while the network stops for `ms`, then five seconds of a good network.
+  function hiccup(world, { latency, ms, seed = 1 }) {
+    const sim = new Sim(world, { ...LAB, seed, latency }), inputs = sim.room.of(1).inputs;
+    sim.advance(1500); sim.hold.mv = V(1, 0); sim.hold.yaw = Math.PI / 2; sim.advance(500);
+    const repeats = inputs.repeats, waiting = [], pend = [];
+    if (ms) sim.stall(ms); sim.advance(1000); sim.hold.mv = V(0, 0);
+    sim.advance(4000); for (let i = 0; i < 20; i++) { waiting.push(inputs.queue.length); pend.push(sim.client.pending.length); sim.advance(50); }
+    return { repeats: inputs.repeats - repeats, dropped: inputs.dropped, worst: sim.worst, corrections: sim.jolts, queue: median(waiting), pending: median(pend) };
+  }
+  return { presses, hiccup, Room, Replica, Inputs, Ticker, Sim, step, canCatch, unpack, random, V, dist, len, sub, facing, INTERP_MS, MAX_PENDING, MAX_QUEUED, CLOCK_SNAP_MS, TICK_MS, KEPT_SNAPSHOTS, CATCH_DIST, SEEKER_SPEED, HIDER_SPEED, RADIUS };
+})();
+</script>
+<script>
+const $ = (id) => document.getElementById(id), world = Port.unpack(JSON.parse($("park").textContent)), S = JSON.parse($("sample").textContent);
+const START = [13.5, -24], ROUTES = [[[10.5, -25.5], [19.5, -23.4]], [[6.3, -13], [6.3, -25]], [[22, -18.7], [11, -18.7], [11, -14.2]]];
+const STROLL = [[17, -27.5], [13.5, -23], [9.3, -25.2], [9.3, -19], [13.5, -22.6]];
+const FONT = getComputedStyle(document.documentElement).fontFamily, m = (v, n = 2) => v.toFixed(n) + " m", num = (id) => Number($(id).value);
+let sim, cam, shownAt, pressedAt, started = false, paused = false, auto = false, leg = 0, rest = 0, overAt = null, seed = 1, stride = {}, visible = true;
+const keys = new Set();
+
+function round() {
+  sim = new Port.Sim(world, { you: START, walkers: ROUTES, seed: seed++, latency: num("latency"), jitter: num("jitter"), cut: cuts() });
+  sim.onframe = watch; cam ??= { x: START[0], y: START[1] }; shownAt = null; pressedAt = null; overAt = null; leg = 0; stride = {};
+  sim.advance(700); sim.jolts = 0; sim.worst = 0;
+}
+const cuts = () => ($("cut").value ? { [$("cut").value]: true } : {});
+function aim() {
+  let x = 0, y = 0;
+  for (const k of keys) { const [dx, dy] = k.split(",").map(Number); x += dx; y += dy; }
+  const was = Port.len(sim.hold.mv) > 0, go = x !== 0 || y !== 0;
+  sim.hold.mv = Port.V(go ? 1 : 0, 0); if (go) sim.hold.yaw = Math.atan2(x, y);
+  if (go && !was) pressedAt = sim.t;
+}
+function watch() {
+  const v = sim.client.view(sim.t); if (!v.me) return;
+  const p = v.me.body.pos, d = shownAt ? Port.dist(p, shownAt) : 0; shownAt = p;
+  if (d > 0.01 && pressedAt !== null) { $("rKey").textContent = `${sim.t - pressedAt} ms`; pressedAt = null; }
+  if (auto) {
+    const to = Port.sub(Port.V(...STROLL[leg]), p);
+    if (rest > sim.t) return;
+    if (Port.len(to) < 0.4) { leg = (leg + 1) % STROLL.length; rest = sim.t + 700; sim.hold.mv = Port.V(0, 0); return; }
+    if (Port.len(sim.hold.mv) === 0) pressedAt = sim.t;
+    sim.hold.mv = Port.V(1, 0); sim.hold.yaw = Math.atan2(to.x, to.y);
+  }
+}
+function begin() { if (!started || paused) { started = true; setPause(false); } }
+function setPause(on) { paused = on; $("pause").setAttribute("aria-pressed", on); $("pause").textContent = on ? "Resume" : "Pause"; last = null; }
+
+// Drawing. Up on the screen is +y in the park, and left is +x, as the game's minimap has it.
+function sized(c) {
+  const r = c.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2), w = Math.round(r.width * d), h = Math.round(r.height * d);
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const x = c.getContext("2d"); x.setTransform(d, 0, 0, d, 0, 0); x.clearRect(0, 0, r.width, r.height); return [x, r.width, r.height];
+}
+function view(c) {
+  const [x, w, h] = sized(c), k = w / (w < 300 ? 9.5 : 15.5);
+  return { x, w, h, k, at: (p) => [w / 2 - (p.x - cam.x) * k, h / 2 - (p.y - cam.y) * k] };
+}
+function shape(g, s, grow = 0) {
+  const { x, k, at } = g; x.beginPath();
+  if (s.min) { const [l, t] = at(s.max); x.roundRect(l - grow, t - grow, (s.max.x - s.min.x) * k + grow * 2, (s.max.y - s.min.y) * k + grow * 2, 4); }
+  else { const [a, b] = at(s.c); x.arc(a, b, s.r * k + grow, 0, 7); }
+}
+const kind = (s) => (s.min ? (s.height < 1 ? "bench" : "hedge") : s.base > 1 ? "crown" : s.height < 0.4 ? "pond" : s.r <= 0.31 ? "trunk" : "bush");
+const DAY = { hedge: "#17462a", bench: "#96683f", pond: "#5fb0d3", trunk: "#5b3d25", bush: "#93bf2c", crown: "rgba(38, 104, 40, .62)" };
+function ground(g, day) {
+  const { x, w, h, k, at } = g; x.fillStyle = day ? "#6aa83a" : "#2b3f5c"; x.fillRect(0, 0, w, h);
+  if (day) { x.fillStyle = "rgba(255, 255, 255, .055)"; for (let i = Math.floor((cam.y - 8) / 2) * 2; i < cam.y + 10; i += 2) if (i % 4 === 0) { const [, t] = at({ x: 0, y: i }); x.fillRect(0, t, w, 2 * k); } }
+}
+function things(g, day, crowns) {
+  const { x, w, h } = g;
+  for (const s of world.solids) {
+    const what = kind(s); if ((what === "crown") !== crowns) continue;
+    const [a, b] = g.at(s.min ? { x: (s.min.x + s.max.x) / 2, y: (s.min.y + s.max.y) / 2 } : s.c); if (a < -260 || a > w + 260 || b < -260 || b > h + 260) continue;
+    if (day) {
+      if (what === "hedge") { x.save(); x.translate(5, 6); shape(g, s); x.fillStyle = "rgba(14, 40, 20, .3)"; x.fill(); x.restore(); }
+      shape(g, s, what === "pond" ? 4 : 0); x.fillStyle = DAY[what]; if (what === "pond") { x.fillStyle = "#c9b98f"; x.fill(); shape(g, s); x.fillStyle = DAY.pond; } x.fill();
+    } else { shape(g, s); x.strokeStyle = "rgba(247, 244, 233, .5)"; x.lineWidth = 1.5; x.setLineDash(what === "crown" ? [4, 5] : []); x.stroke(); x.setLineDash([]); if (what === "hedge") { x.fillStyle = "rgba(247, 244, 233, .13)"; x.fill(); } }
+  }
+  if (!crowns) for (const p of world.pads) { const [a, b] = g.at(p.c); x.beginPath(); x.arc(a, b, p.r * g.k, 0, 7); x.lineWidth = 3; x.strokeStyle = day ? "#c8fbff" : "rgba(200, 251, 255, .6)"; x.stroke(); }
+}
+function chalk(g, a) {
+  const { x, k } = g, [px, py] = g.at(a.body.pos), r = 0.46 * k, d = Port.facing(a.body.yaw);
+  x.strokeStyle = "#f7f4e9"; x.lineWidth = 2.4; x.globalAlpha = a.caught ? 0.45 : 1; x.beginPath(); x.arc(px, py, r, 0, 7); x.moveTo(px - d.x * r * 0.5, py - d.y * r * 0.5); x.lineTo(px - d.x * r * 1.5, py - d.y * r * 1.5); x.stroke(); x.globalAlpha = 1;
+}
+function person(g, a) {
+  const { x, k } = g, lift = 1 + a.body.y * 0.12, r = 0.42 * k * lift, [px, py] = g.at(a.body.pos), walk = stride[a.id]?.phase ?? 0, me = a.role === "seeker";
+  x.save(); x.translate(px, py); x.fillStyle = "rgba(14, 40, 20, .3)"; x.beginPath(); x.ellipse(3 + a.body.y * 3, 4 + a.body.y * 3, r, r * 0.7, 0, 0, 7); x.fill();
+  x.rotate(Math.atan2(-Port.facing(a.body.yaw).y, -Port.facing(a.body.yaw).x) + Math.PI / 2); if (a.caught) x.globalAlpha = 0.45;
+  x.fillStyle = "#3b2a20"; for (const side of [-1, 1]) { x.beginPath(); x.ellipse(side * r * 0.38, Math.sin(walk + (side > 0 ? Math.PI : 0)) * r * 0.62, r * 0.2, r * 0.34, 0, 0, 7); x.fill(); }
+  x.fillStyle = me ? "#fff3a8" : "#f0564a"; x.strokeStyle = me ? "#8a6d00" : "#8e1f17"; x.lineWidth = 1.5; x.beginPath(); x.ellipse(0, 0, r, r * 0.5, 0, 0, 7); x.fill(); x.stroke();
+  x.fillStyle = me ? "#ffd91f" : "#5a2b1a"; x.beginPath(); x.arc(0, 0, r * 0.47, 0, 7); x.fill(); if (me) x.stroke();
+  x.restore();
+}
+function reach(g, a) {
+  const [px, py] = g.at(a.body.pos), d = Port.facing(a.body.yaw), t = Math.atan2(-d.y, -d.x); g.x.beginPath(); g.x.moveTo(px, py); g.x.arc(px, py, Port.CATCH_DIST * g.k, t - Math.PI / 6, t + Math.PI / 6); g.x.closePath();
+}
+function wire() {
+  const [x, w, h] = sized($("wire")); x.fillStyle = "#22324c"; x.fillRect(0, 0, w, h); const small = h < 100, lanes = small ? [22, 54] : [h * 0.34, h * 0.7];
+  x.font = `${small ? 13 : 14}px ${FONT}`; x.textAlign = "center"; x.textBaseline = "middle"; x.lineWidth = 2; x.strokeStyle = "rgba(247, 244, 233, .3)";
+  lanes.forEach((y) => { x.beginPath(); x.moveTo(0, y); x.lineTo(w, y); x.stroke(); });
+  if (!small) { x.fillStyle = "#cfdbea"; x.fillText("Your inputs, to the room", w / 2, lanes[0] - 36); x.fillText("Snapshots, to you", w / 2, lanes[1] - 36); x.fillText("each lists everyone and the", w / 2, lanes[1] + 38); x.fillText("last input the room used", w / 2, lanes[1] + 56); }
+  const draw = (list, y, back, color, label) => {
+    const spots = list.map((p) => { const t = Math.min(1, Math.max(0, (sim.t - p.sent) / Math.max(1, p.due - p.sent))); return 19 + (w - 38) * (back ? 1 - t : t); });
+    for (const [i, p] of list.entries()) { const px = spots[i], text = spots.every((o, j) => j === i || Math.abs(o - px) > 27);
+      x.fillStyle = color; x.beginPath(); if (text) x.roundRect(px - 17, y - 12, 34, 24, 7); else x.arc(px, y, 6, 0, 7); x.fill(); if (text) { x.fillStyle = "#1a273e"; x.fillText(label(p), px, y + 1); } }
+  };
+  draw(sim.up, lanes[0], false, "#ffd91f", (p) => p.msg.tick); draw(sim.down, lanes[1], true, "#f7f4e9", (p) => p.msg.ack);
+  if (sim.blocked > sim.t) { x.fillStyle = "#f6b9a6"; x.fillRect(w / 2 - 4, 0, 8, h); }
+}
+function chips(el, list, slots) {
+  const want = slots ? Array.from({ length: slots }, (_, i) => list[i] ?? "") : list.slice(0, innerWidth < 760 ? 4 : 7), text = want.join();
+  if (el.dataset.is === text && el.childNodes.length) return; el.dataset.is = text;
+  el.replaceChildren(...want.map((n) => { const s = document.createElement("span"); s.className = "chip" + (slots ? (n === "" ? " slot" : " slot full") : ""); s.textContent = n; return s; }));
+}
+let readAt = 0;
+function paint() {
+  const v = sim.client.view(sim.t), truth = sim.room.avatars, me = v.me, real = truth[0];
+  const ease = (a, b) => a + Math.sign(b - a) * Math.max(0, Math.abs(b - a) - 2.2) * 0.12; cam.x = ease(cam.x, me.body.pos.x); cam.y = ease(cam.y, me.body.pos.y);
+  for (const a of [me, ...v.others]) { const s = (stride[a.id] ??= { pos: a.body.pos, phase: 0 }); s.phase += Port.dist(s.pos, a.body.pos) * 4.6; s.pos = a.body.pos; }
+  const L = view($("mine")); ground(L, true); things(L, true, false); reach(L, me); L.x.fillStyle = "rgba(255, 217, 31, .3)"; L.x.fill();
+  [...v.others, me].forEach((a) => person(L, a)); things(L, true, true); truth.forEach((a) => chalk(L, a));
+  const R = view($("theirs")); ground(R, false); things(R, false, false); reach(R, real); R.x.strokeStyle = "rgba(247, 244, 233, .7)"; R.x.lineWidth = 1.5; R.x.stroke(); things(R, false, true); truth.forEach((a) => chalk(R, a));
+  wire(); $("pendingN").textContent = sim.client.pending.length; chips($("pending"), sim.client.pending.map((i) => i.tick)); chips($("queue"), real.inputs.queue.map((i) => i.tick), Port.MAX_QUEUED);
+  if (performance.now() - readAt > 120) {
+    readAt = performance.now(); $("rAhead").textContent = m(Port.dist(me.body.pos, real.body.pos)); $("rFix").textContent = m(sim.worst);
+    const near = v.others.filter((a) => !a.caught).map((a) => [Port.dist(a.body.pos, me.body.pos), a.id]).sort((a, b) => a[0] - b[0])[0];
+    $("rSeen").textContent = near ? m(near[0], 1) : "all caught"; $("rTrue").textContent = near ? m(Port.dist(sim.room.of(near[1]).body.pos, real.body.pos), 1) : "all caught";
+  }
+}
+let last = null, owed = 0;
+function frame(now) {
+  if (visible && started && !paused) {
+    if (last !== null) { owed += Math.min(now - last, 100) * num("speed"); const whole = Math.floor(owed); owed -= whole; sim.advance(whole); }
+    last = now;
+    if (sim.events.length) { sim.events = []; const left = sim.room.avatars.filter((a) => a.role === "hider" && !a.caught).length; $("news").textContent = left ? `The room says caught. ${left} left.` : "The room says you caught all three. A new round starts in 3 seconds."; if (!left) overAt = sim.t; }
+    if (overAt !== null && sim.t - overAt > 3000) { round(); aimAgain(); $("news").textContent = "A new round. Three hiders are out there."; }
+    paint();
+  } else last = null;
+  requestAnimationFrame(frame);
+}
+const aimAgain = () => { if (keys.size) aim(); };
+for (const [id, out] of [["latency", "latencyOut"], ["jitter", "jitterOut"]]) { const set = () => { $(out).textContent = (id === "jitter" ? "up to " : "") + $(id).value + " ms"; if (sim) { sim[id] = num(id); sim.worst = 0; sim.jolts = 0; if (!started || paused) paint(); } }; $(id).addEventListener("input", set); set(); }
+$("cut").addEventListener("change", () => { sim.client.cut = cuts(); sim.worst = 0; paint(); $("news").textContent = { "": "This is the netcode as shipped.", predict: "No prediction. Your figure now waits for the room's word.", replay: "No replay. Each snapshot puts you where the room last had you.", interp: "Others are drawn at the newest snapshot, the moment it arrives." }[$("cut").value]; });
+$("stall").addEventListener("click", () => { begin(); sim.worst = 0; sim.stall(500); $("news").textContent = "Nothing gets through for half a second. Keep walking, then look at the largest correction and the queue."; });
+$("pause").addEventListener("click", () => { if (!started) { begin(); return; } setPause(!paused); });
+$("auto").addEventListener("click", () => { auto = !auto; $("auto").setAttribute("aria-pressed", auto); rest = 0; if (auto) begin(); else sim.hold.mv = Port.V(0, 0); });
+function press(k, on) { if (on === keys.has(k)) return; if (on) { keys.add(k); begin(); if (auto) $("auto").click(); } else keys.delete(k); $("pad").querySelector(`[data-x="${k.split(",")[0]}"][data-y="${k.split(",")[1]}"]`).classList.toggle("held", on); aim(); }
+const WASD = { KeyW: "0,1", KeyA: "1,0", KeyS: "0,-1", KeyD: "-1,0" }, ARROWS = { ArrowUp: "0,1", ArrowLeft: "1,0", ArrowDown: "0,-1", ArrowRight: "-1,0" };
+addEventListener("keydown", (e) => { if (!visible || e.metaKey || e.ctrlKey || e.altKey || /SELECT/.test(e.target.tagName)) return; const k = WASD[e.code] ?? ($("pad").contains(e.target) ? ARROWS[e.code] : null); if (k) { e.preventDefault(); press(k, true); } });
+addEventListener("keyup", (e) => { const k = WASD[e.code] ?? ARROWS[e.code]; if (k) press(k, false); });
+addEventListener("blur", () => [...keys].forEach((k) => press(k, false)));
+for (const b of $("pad").children) {
+  const k = `${b.dataset.x},${b.dataset.y}`;
+  b.addEventListener("pointerdown", (e) => { b.setPointerCapture(e.pointerId); press(k, true); });
+  for (const end of ["pointerup", "pointercancel", "lostpointercapture", "blur"]) b.addEventListener(end, () => press(k, false));
+  b.addEventListener("keydown", (e) => { if (e.code === "Space" || e.code === "Enter") { e.preventDefault(); press(k, true); } });
+  b.addEventListener("keyup", (e) => { if (e.code === "Space" || e.code === "Enter") press(k, false); });
+  b.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+new IntersectionObserver((es) => { visible = es.at(-1).isIntersecting; if (!visible) [...keys].forEach((k) => press(k, false)); }).observe($("stage"));
+addEventListener("resize", () => paint());
+
+// Leaving out one decision.
+const VERSIONS = [["As shipped", {}], ["No prediction", { predict: true }], ["No replay", { replay: true }], ["Others not held back", { interp: true }]];
+const cells = (tr, list) => { tr.replaceChildren(...list.map(([text, bad], i) => { const c = document.createElement(i ? "td" : "th"); if (!i) c.scope = "row"; if (bad) c.className = "bad"; c.textContent = text; return c; })); return tr; };
+const blank = () => $("tally").replaceChildren(...VERSIONS.map(([n]) => cells(document.createElement("tr"), [[n], ["not run"], ["not run"], ["not run"], ["not run"]])));
+blank();
+for (const id of ["tLat", "tJit"]) $(id).addEventListener("change", () => { blank(); $("lesson").textContent = "Run it to see what each decision buys."; });
+$("run").addEventListener("click", async () => {
+  $("run").disabled = true; blank(); const opts = { latency: num("tLat"), jitter: num("tJit") }, got = [];
+  for (const [i, [name, cut]] of VERSIONS.entries()) {
+    await new Promise((r) => setTimeout(r, 20)); const r = Port.presses(world, { ...opts, cut }), base = got[0] ?? r; got.push(r);
+    cells($("tally").children[i], [[name], [`${r.delay} ms`, r.delay > base.delay * 1.5], [r.back ? `${r.back}, up to ${m(r.furthest)}` : "0", r.back > 0], [m(r.own), r.own > base.own * 1.5], [m(r.others), r.others > base.others * 1.5]]);
+  }
+  const [a, p, y, o] = got;
+  $("lesson").textContent = `Prediction takes the wait from ${p.delay} ms down to ${a.delay} ms, which is the wait for the browser's next 50 ms tick. It needs the replay: without it you still move at once, but snapshots threw you back ${y.back} times in 20 presses. Holding others back 100 ms cuts a hider's largest jump from ${m(o.others)} to ${m(a.others)}. Your own figure still moves in steps of ${m(a.own)} as shipped, because the browser predicts 20 times a second and does not smooth between.`;
+  $("run").disabled = false;
+});
+$("stalls").replaceChildren(...[0, 100, 200, 300, 500, 800].map((ms) => {
+  const r = Port.hiccup(world, { latency: 100, ms }), base = Port.hiccup(world, { latency: 100, ms: 0 }).pending, tr = cells(document.createElement("tr"), [[ms ? `${ms} ms` : "none"], [r.repeats], [r.dropped], [m(r.worst), r.worst > 1], [""], [`${(r.pending - base) * Port.TICK_MS} ms`, r.pending > base]]);
+  const q = document.createElement("span"); q.style.cssText = "gap:5px;vertical-align:middle;margin-right:10px"; q.className = "boxes"; q.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < Port.MAX_QUEUED; i++) { const s = document.createElement("span"); s.className = "chip slot" + (i < r.queue ? " full" : ""); s.style.minWidth = "22px"; s.style.height = "22px"; q.append(s); }
+  tr.children[4].append(q, String(r.queue)); return tr;
+}));
+
+// The whole system.
+const hex = (s, n) => { const b = s.split(" "); return b.slice(0, n).join(" ") + (b.length > n ? ` ... (${b.length} bytes)` : ` (${b.length} bytes)`); }, f2 = (v) => v.toFixed(2);
+const PARTS = {
+  keys: ["day", "Keys and the 50 ms ticker", "Turns held keys, the mouse or a touch stick into a direction. The ticker says how many inputs are due, one for every 50 ms that passed, and never more than four at once after a frozen tab.", "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/client/src/input.rs#L206"],
+  replica: ["day", "Replica", "The browser's half of the protocol. It holds the last ten snapshots, your unconfirmed inputs, your predicted position, and an estimate of the room's clock.", "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/replica.rs#L180"],
+  draw: ["day", "Scene and renderer", "Reads one view of the replica per frame and draws it with WebGPU or WebGL2. It has no say in the rules.", "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/client/src/draw.rs#L1087"],
+  physics: ["both", "Physics step", "Moves one body for 50 ms: walk, slide along what is in the way, fall, land or jump. The room, the bots and the browser's prediction all call it, which is why a replay can match exactly.", "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/physics.rs#L1"],
+  rules: ["both", "Rules", "Speeds, reach, meters and phases. A seeker walks 1.1 times as fast as a hider.", "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/rules.rs#L22"],
+  wire: ["both", "Wire format", "One version byte, then the message packed by postcard, a Rust format that writes no field names. It refuses other versions, trailing bytes, and numbers that are not finite.", "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/wire.rs#L26"],
+  worker: ["eve", "Worker", "The public door. It sends each WebSocket to the one Durable Object for that room name. A Durable Object is a single running instance with an address, so everyone in a room reaches the same one.", "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/cloudflare/src/lib.rs#L13"],
+  room: ["eve", "Room", "The authority. It owns every position, takes at most one input per player per tick, moves everyone, and decides catches. It lives in the Durable Object's memory. A tokio server can run the same code locally.", "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L271"],
+  bots: ["eve", "Bots", "Fill empty seats. A bot's brain produces the same kind of input a person sends, so it obeys the same movement rules.", "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/bots.rs#L218"],
+  directory: ["eve", "Room directory", "A second kind of Durable Object, with one instance. Rooms report to it, and it serves the list on the home page.", "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/cloudflare/src/lib.rs#L37"],
+};
+const list = (a) => `[${a.join(", ")}]`;
+const STEPS = [
+  ["keys", "You are holding a key", "The ticker finds that 50 ms have passed, so one input is due. The key itself is never sent. Only its meaning is: a direction, a heading, and two flags.", `Input {\n  tick: ${S.input},\n  mv: (1, 0),      forward, strafe\n  yaw: ${Math.fround(Math.PI / 2).toFixed(4)},\n  jump: false,\n  shoot: false,\n}`, "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/client/src/play.rs#L312"],
+  ["replica", "The browser moves you now", "It runs the physics step on its own copy of you and keeps the input. This happens before anything is sent.", `x before  ${f2(S.from)} m\nx after   ${f2(S.to)} m\npending   ${list(S.pendingAtSend)}`, "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/replica.rs#L387"],
+  ["wire", "The input becomes 17 bytes", `Hex 13 is 19, the version. 03 is the message kind, 21 is input ${S.input}. Then come three 4-byte numbers and the two flags.`, hex(S.up, 40), "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/wire.rs#L168"],
+  ["worker", "It reaches the room", `At ${S.arrived - S.sent} ms the Durable Object that owns this room gets the bytes.`, `sent     ${S.sent} ms\narrived  ${S.arrived} ms`, "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/cloudflare/src/lib.rs#L18"],
+  ["room", "The room queues it", "The frame is hostile until decoded. The room scales the direction down to length 1 at most, so a cheat can't walk faster, and ignores numbers it has already seen.", `queue  ${list(S.queue)}\nlimit  ${Port.MAX_QUEUED}`, "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L370"],
+  ["room", "The next tick uses it", "The room takes one input for each person, asks each bot for one, and moves everyone. Then it checks who is caught.", `tick  ${S.tick}, at ${S.ticked} ms\nx     ${f2(S.server)} m\nack   ${S.input}`, "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L1476"],
+  ["room", "Every player gets a snapshot", "Each one is made for its reader. While the hiders hide, the seeker's snapshot leaves them out, so there is nothing in it for a cheat to read.", hex(S.down, 60), "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/authority.rs#L874"],
+  ["replica", "The browser checks its guess", `It restarts from the room's position, forgets inputs up to ${S.input}, and replays the ${S.after.length} the room has not confirmed.`, `room says  x ${f2(S.server)} m, ack ${S.input}\npending    ${list(S.before)}\n        to ${list(S.after)}\nreplayed   x ${f2(S.predicted)} m\ncorrection ${f2(S.jolt)} m`, "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/replica.rs#L413"],
+  ["draw", "The next frame is drawn", "You appear at the replayed position. The hiders appear two ticks back, between older snapshots.", `newest snapshot  tick ${S.tick}\nothers drawn at  tick ${S.at}\nhider in newest  x ${f2(S.hider.newest)} m\nhider as drawn   x ${f2(S.hider.shown)} m`, "https://github.com/andrewyao/lightandseek/blob/d96f39489f8f2a37c0317254c527f2fe8e7f9ab0/crates/game/src/replica.rs#L457"],
+];
+const columns = { day: 0, both: 1, eve: 2 }; let at = 0;
+function tell(part, title, text, data, link) {
+  for (const b of document.querySelectorAll(".part")) { b.setAttribute("aria-pressed", b.dataset.part === part); }
+  $("tTitle").textContent = title; $("tText").textContent = text; $("tData").textContent = data ?? ""; $("tData").hidden = !data; $("tLink").href = link; $("tLink").textContent = "Read it in " + link.split("/").pop().split("#")[0];
+}
+for (const [id, [where, name, text, link]] of Object.entries(PARTS)) {
+  const b = document.createElement("button"); b.className = "part"; b.dataset.part = id; b.textContent = name; b.addEventListener("click", () => tell(id, name, text, null, link)); $("places").children[columns[where]].append(b);
+}
+function show() { const [part, ...rest] = STEPS[at]; tell(part, ...rest); for (const b of document.querySelectorAll(".part")) b.classList.toggle("live", b.dataset.part === part); $("count").textContent = `Step ${at + 1} of ${STEPS.length}`; $("prev").disabled = at === 0; $("next").disabled = at === STEPS.length - 1; }
+$("next").addEventListener("click", () => { at = Math.min(at + 1, STEPS.length - 1); show(); }); $("prev").addEventListener("click", () => { at = Math.max(at - 1, 0); show(); }); show();
+round(); paint(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
