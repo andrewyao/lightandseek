@@ -24,9 +24,10 @@ pub fn range(kind: SceneKind) -> f32 {
         | SceneKind::Kitchen
         | SceneKind::Carnival
         | SceneKind::Forest
-        | SceneKind::Arena => 30.0,
+        | SceneKind::Arena
+        | SceneKind::LivingRoom => 30.0,
         SceneKind::River | SceneKind::Warfront => 35.0,
-        SceneKind::Royale | SceneKind::Cornucopia => 45.0,
+        SceneKind::Royale | SceneKind::Cornucopia | SceneKind::Sydney => 45.0,
     }
 }
 

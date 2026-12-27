@@ -24,7 +24,7 @@ use crate::world::World;
 /// sends more. A hello with the longest name is far below it.
 pub const MAX_CLIENT_FRAME: usize = 64 * 1024;
 
-pub(crate) const VERSION: u8 = 19;
+pub(crate) const VERSION: u8 = 20;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +97,7 @@ pub(crate) enum ServerMsg {
     },
     /// Also sent to anyone who joins while the round runs.
     RoundStart {
+        #[serde(with = "deflated")]
         world: World,
         seeker: PlayerId,
         roster: Vec<Member>,
@@ -181,6 +182,36 @@ pub(crate) enum ServerMsg {
     },
 }
 
+/// A world as deflated postcard. Sydney is more raw than the 256 KB a
+/// Cloudflare room lets one socket fall behind (`lightrooms::worker`), and
+/// compresses to well under it.
+mod deflated {
+    use serde::de::Error as _;
+    use serde::ser::Error as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::world::World;
+
+    /// Above the largest world `World::within_limits` admits, so a hostile
+    /// frame cannot inflate without bound.
+    const MAX_INFLATED: usize = 1024 * 1024;
+
+    pub(super) fn serialize<S: Serializer>(world: &World, s: S) -> Result<S::Ok, S::Error> {
+        let raw = postcard::to_allocvec(world).map_err(S::Error::custom)?;
+        s.serialize_bytes(&miniz_oxide::deflate::compress_to_vec(&raw, 6))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<World, D::Error> {
+        let packed = <&[u8]>::deserialize(d)?;
+        let raw = miniz_oxide::inflate::decompress_to_vec_with_limit(packed, MAX_INFLATED)
+            .map_err(|_| D::Error::custom("world does not inflate"))?;
+        match postcard::take_from_bytes(&raw) {
+            Ok((world, [])) => Ok(world),
+            _ => Err(D::Error::custom("malformed world")),
+        }
+    }
+}
+
 pub(crate) fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
     let mut out = vec![VERSION];
     out.extend(postcard::to_allocvec(msg).expect("in-memory encode cannot fail"));
@@ -256,6 +287,47 @@ mod tests {
     }
 
     #[test]
+    fn every_round_start_is_well_under_what_a_room_lets_a_socket_fall_behind() {
+        for kind in SceneKind::ALL {
+            let n = encode(&round_start(World::generate(kind, 3))).len();
+            println!("{kind:?}: {n} bytes");
+            assert!(n < 200 * 1024, "{kind:?} is {n} bytes");
+        }
+    }
+
+    #[test]
+    fn a_world_that_inflates_past_its_limit_is_refused() {
+        #[derive(Deserialize)]
+        struct Packed(#[serde(with = "deflated")] World);
+        let packed = |raw: &[u8]| {
+            let small = miniz_oxide::deflate::compress_to_vec(raw, 6);
+            postcard::to_allocvec(small.as_slice()).expect("encodes")
+        };
+        let world = World::generate(SceneKind::Park, 1);
+        let raw = postcard::to_allocvec(&world).expect("encodes");
+        let good = postcard::from_bytes::<Packed>(&packed(&raw));
+        assert_eq!(good.map(|p| p.0), Ok(world));
+        assert!(postcard::from_bytes::<Packed>(&packed(&vec![0; 8 << 20])).is_err());
+    }
+
+    #[test]
+    fn a_world_with_more_bridges_than_a_client_would_draw_is_malformed() {
+        let mut w = World::open(SceneKind::Sydney);
+        let arch = Prop {
+            shape: Shape::BridgeArch,
+            center: Vec3::new(0.0, 5.0, 0.0),
+            size: Vec3::new(5.0, 10.0, 50.0),
+            color: [1, 2, 3],
+            material: Material::Metal,
+            yaw: 0.0,
+        };
+        w.props = vec![arch; crate::world::MAX_ARCHES];
+        assert!(decode_server(&encode(&round_start(w.clone()))).is_ok());
+        w.props.push(arch);
+        assert!(decode_server(&encode(&round_start(w))).is_err());
+    }
+
+    #[test]
     fn a_room_message_with_an_oversized_world_is_malformed() {
         for kind in SceneKind::ALL {
             let world = World::generate(kind, 7);
@@ -268,6 +340,7 @@ mod tests {
             size: Vec3::new(1e30, 0.04, 1e30),
             color: [1, 2, 3],
             material: Material::Water,
+            yaw: 0.0,
         };
         let mut huge = World::open(SceneKind::Park);
         huge.props.push(prop);
@@ -491,13 +564,14 @@ mod tests {
             size: Vec3::new(1.0, 1.0, 1.0),
             color: [1, 2, 3],
             material: Material::Water,
+            yaw: 0.0,
         });
         let mut bytes = encode(&world);
         assert_eq!(decode::<World>(&bytes), Ok(world));
-        // The prop's material is the last byte before the empty spawn, pad,
+        // The prop's material is followed by its 4-byte yaw, the empty spawn, pad,
         // spring, food, and flask lists, the 4-byte ceiling, and the empty
         // rack, water, and pedestal lists.
-        let at = bytes.len() - 13;
+        let at = bytes.len() - 17;
         assert_eq!(bytes[at], Material::Water as u8);
         bytes[at] = 200;
         assert_eq!(decode::<World>(&bytes).err(), Some(WireError::Malformed));

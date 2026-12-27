@@ -329,10 +329,17 @@ pub enum SceneKind {
     /// plaza, then woods, a lake, a stream, and open rocky ground. Big,
     /// like the island.
     Cornucopia,
+    /// A living room on Christmas Eve, seen from toy height like the
+    /// kitchen: a great tree ringed by presents, a hearth, and a sofa.
+    LivingRoom,
+    /// Sydney round Circular Quay as a model an eighth the size: the real
+    /// streets, the Opera House, and the Harbour Bridge. Big, like the
+    /// island.
+    Sydney,
 }
 
 impl SceneKind {
-    pub const ALL: [SceneKind; 10] = [
+    pub const ALL: [SceneKind; 12] = [
         SceneKind::Park,
         SceneKind::City,
         SceneKind::Kitchen,
@@ -343,6 +350,8 @@ impl SceneKind {
         SceneKind::Royale,
         SceneKind::Warfront,
         SceneKind::Cornucopia,
+        SceneKind::LivingRoom,
+        SceneKind::Sydney,
     ];
 
     /// A big world: more spawns, more bots, and more seekers. All but the

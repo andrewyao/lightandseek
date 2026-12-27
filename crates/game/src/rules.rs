@@ -313,6 +313,9 @@ pub const ZONE_FINAL_CEILING: f32 = 0.625;
 /// 16% of the play space, so a seeker or two can still find hiders there
 /// in a round.
 pub const ZONE_FINAL_HALF_SQUARE: f32 = 0.5;
+/// Sydney's ends just past the tip of the Opera House, so the way round it
+/// stays safe.
+pub const ZONE_FINAL_HALF_SYDNEY: f32 = 0.9;
 
 /// The share of its starting half width the usual zone ends at on `kind`.
 pub fn zone_final_half(kind: SceneKind) -> f32 {
@@ -322,10 +325,12 @@ pub fn zone_final_half(kind: SceneKind) -> f32 {
         | SceneKind::Kitchen
         | SceneKind::Carnival
         | SceneKind::Forest
-        | SceneKind::Arena => ZONE_FINAL_HALF_SQUARE,
+        | SceneKind::Arena
+        | SceneKind::LivingRoom => ZONE_FINAL_HALF_SQUARE,
         SceneKind::River | SceneKind::Royale | SceneKind::Warfront | SceneKind::Cornucopia => {
             ZONE_FINAL_HALF
         }
+        SceneKind::Sydney => ZONE_FINAL_HALF_SYDNEY,
     }
 }
 

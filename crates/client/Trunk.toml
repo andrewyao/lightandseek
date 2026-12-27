@@ -1,0 +1,5 @@
+# Adds Sydney's model, which comes from lightglts, to the copied assets.
+[[hooks]]
+stage = "post_build"
+command = "sh"
+command_arguments = ["-c", "cargo run --quiet -p art --example web_assets -- \"$TRUNK_STAGING_DIR/assets\""]

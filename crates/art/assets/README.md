@@ -49,3 +49,22 @@ describes the byte layout.
 
 `scripts/fetch-nature.sh` downloads the GLBs from poly.pizza, checks them
 against pinned hashes, and bakes them again (`examples/bake_props.rs`).
+
+## sydney.bin (not here)
+
+Sydney's ground and skyline, and one Opera House shell, come from the
+`cityart` crate in the lightglts repository. The web build writes them to
+`assets/sydney.bin` (`examples/web_assets.rs`). They are drawn from map data
+[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
+under the ODbL, which the game credits on screen wherever Sydney is chosen or
+played.
+
+## fir.bin
+
+The living room's Christmas tree and its far twin, grown and painted by
+lightandxmas's baker with no downloads. The fir is about 2,300 triangles and
+its far twin about 480. To bake it again, run in the lightandxmas repository
+
+```sh
+cargo run --release -p art --example bake_props -- @fir-0 @fir-0-far fir.bin
+```

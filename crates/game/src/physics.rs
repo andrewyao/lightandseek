@@ -105,7 +105,7 @@ fn over(s: &Solid, p: Vec2) -> bool {
 
 /// `jump` is the apex of a jump asked for this step, if one is.
 fn vertical(p: Vec2, y: f32, vy: f32, jump: Option<f32>, world: &World) -> (f32, f32) {
-    let under = world.solids.iter().filter(|s| over(s, p));
+    let under = world.solids_near(p).filter(|s| over(s, p));
     let floor = under
         .clone()
         .filter(|s| s.height <= y + STEP_UP)
@@ -144,11 +144,11 @@ fn vertical(p: Vec2, y: f32, vy: f32, jump: Option<f32>, world: &World) -> (f32,
 fn settle(mut p: Vec2, y: f32, world: &World) -> Option<Vec2> {
     let r = Vec2::new(RADIUS, RADIUS);
     let (lo, hi) = (world.bounds.min + r, world.bounds.max - r);
-    let solids = || world.solids.iter().filter(|s| blocks(s, y));
+    let solids = |p: Vec2| world.solids_near(p).filter(|s| blocks(s, y));
     p = p.clamp(lo, hi);
     for _ in 0..PUSH_ROUNDS {
         let mut pushed = false;
-        for s in solids() {
+        for s in solids(p) {
             if let Some(v) = push_out(&s.shape, p) {
                 p = (p + v).clamp(lo, hi);
                 pushed = true;
@@ -158,7 +158,9 @@ fn settle(mut p: Vec2, y: f32, world: &World) -> Option<Vec2> {
             return Some(p);
         }
     }
-    solids().all(|s| s.shape.distance(p) >= RADIUS).then_some(p)
+    solids(p)
+        .all(|s| s.shape.distance(p) >= RADIUS)
+        .then_some(p)
 }
 
 /// The shortest move that takes a circle at `p` out of `shape`.

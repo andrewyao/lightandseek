@@ -227,6 +227,13 @@ pub struct Hud {
     pub potion: Option<Draught>,
     /// What you hold, while you are in play with a shot left.
     pub arms: Option<Arms>,
+    /// Whose map the round is played on, where that is owed.
+    pub credit: Option<&'static str>,
+}
+
+/// The credit owed for the map `scene` is made from.
+pub fn map_credit(scene: SceneKind) -> Option<&'static str> {
+    (scene == SceneKind::Sydney).then_some("© OpenStreetMap contributors")
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -456,6 +463,7 @@ pub fn hud(view: &ViewState<'_>, camera: Camera) -> Hud {
             }
         }),
         arms: view.me.filter(|m| m.status.in_play()).and(view.arms),
+        credit: view.world.and_then(|w| map_credit(w.kind)),
         snack: view.vitals.zip(view.me).and_then(|(v, me)| {
             let f = view.food.iter().find(|f| within_reach(me.body, f))?;
             Some(Snack {
@@ -1240,6 +1248,15 @@ mod tests {
         assert_eq!(h.role, "Lost to the zone, spectating");
         assert_eq!((h.meters, h.danger), (None, None));
         assert_eq!(death("Ada", Cause::Thirst), "Ada died of thirst");
+    }
+
+    #[test]
+    fn sydney_alone_owes_a_map_credit() {
+        for kind in SceneKind::ALL {
+            let credit = map_credit(kind);
+            let owed = credit.is_some_and(|c| c.contains("OpenStreetMap"));
+            assert_eq!(owed, kind == SceneKind::Sydney, "{kind:?}");
+        }
     }
 
     #[test]

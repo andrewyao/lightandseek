@@ -260,6 +260,7 @@ pub(super) fn stock(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
             size: Vec3::new(2.0 * s.radius, 0.04, 2.0 * s.radius),
             color: WATER.color,
             material: WATER.material,
+            yaw: 0.0,
         });
     }
     let springs = world.springs.clone();

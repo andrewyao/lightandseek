@@ -4,7 +4,9 @@
 //! avatar for scale, and a shooter with each weapon, aiming, with a shot of
 //! each kind in flight.
 //!
-//! cargo run -p client --example scenes -- [out-dir]
+//! cargo run -p client --example scenes -- [out-dir] [scene]
+//!
+//! A scene, such as `sydney`, renders only that one's own pictures.
 
 use std::path::PathBuf;
 
@@ -31,7 +33,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .map_or_else(|| PathBuf::from("target"), PathBuf::from);
     let mut off = Offscreen::new(art::installed(), SIZE)?;
-    for kind in SceneKind::ALL {
+    let only = std::env::args().nth(2).map(|s| s.to_lowercase());
+    let wanted = |kind: &SceneKind| {
+        only.as_ref()
+            .is_none_or(|o| format!("{kind:?}").to_lowercase() == *o)
+    };
+    for kind in SceneKind::ALL.into_iter().filter(wanted) {
         let world = World::generate(kind, SEED);
         let avatars = place(&world);
         let gaits: Gaits = avatars
@@ -81,6 +88,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             write_png(&path, SIZE, &off.render(&view, &scene.draw()))?;
             println!("wrote {}", path.display());
         }
+        if kind == SceneKind::Sydney {
+            // Across the harbour to the Opera House and the quay, then the
+            // bridge from over the quay.
+            for (name, at, yaw, pitch, distance) in [
+                ("harbour", Vec3::new(18.0, 6.0, -36.0), 2.7, 0.24, 62.0),
+                ("bridge", Vec3::new(-10.0, 8.0, -60.0), 0.35, 0.2, 60.0),
+            ] {
+                let mut cam = OrbitCamera::new(at);
+                (cam.yaw, cam.pitch, cam.distance) = (yaw, pitch, distance);
+                let path = dir.join(format!("scene-sydney-{name}.png"));
+                write_png(
+                    &path,
+                    SIZE,
+                    &off.render(&cam.view(off.aspect()), &scene.draw()),
+                )?;
+                println!("wrote {}", path.display());
+            }
+        }
+    }
+    if only.is_some() {
+        return Ok(());
     }
     for kind in SceneKind::ALL {
         let path = dir.join(format!("scene-scenery-{kind:?}.png").to_lowercase());
@@ -250,6 +278,7 @@ fn scenery(off: &mut Offscreen, kind: SceneKind) -> Vec<u8> {
             size: game::Vec3::new(size[0], size[1], size[2]),
             color,
             material,
+            yaw: 0.0,
         });
     };
     add(
@@ -313,7 +342,7 @@ fn scenery(off: &mut Offscreen, kind: SceneKind) -> Vec<u8> {
                 M::Concrete,
             );
         }
-        SceneKind::Kitchen => {}
+        SceneKind::Kitchen | SceneKind::LivingRoom | SceneKind::Sydney => {}
         SceneKind::Cornucopia => {
             add(
                 S::Cylinder,
