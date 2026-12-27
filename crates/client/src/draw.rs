@@ -193,7 +193,7 @@ const LOOKS: [[[f32; 3]; 2]; 7] = [
 const BOTTOMS: [[f32; 3]; 4] = [
     [0.2, 0.28, 0.46],
     [0.3, 0.31, 0.34],
-    [0.56, 0.46, 0.32],
+    [0.36, 0.5, 0.66],
     [0.25, 0.36, 0.3],
 ];
 const TRAINERS: [f32; 3] = [0.88, 0.88, 0.86];
@@ -1642,6 +1642,14 @@ mod tests {
             for cloth in [p.top, p.bottom, p.shoes] {
                 assert_ne!(cloth, p.skin, "player {id} is dressed");
             }
+            // Skin is far redder than it is blue, in any light.
+            let warmth = |c: [f32; 3]| c[0] / c[2];
+            assert!(
+                warmth(p.skin) > 1.5 && warmth(p.bottom) < 1.0,
+                "player {id}: trousers {:?} could be taken for skin {:?}",
+                p.bottom,
+                p.skin
+            );
             let ice = look(Status::Frozen);
             for c in [ice.skin, ice.hair, ice.top, ice.bottom, ice.shoes] {
                 assert!(c[2] > c[0], "player {id}: {c:?} is icy");
