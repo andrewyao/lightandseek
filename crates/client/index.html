@@ -173,13 +173,21 @@
         .lobby .benched:has(.start) { order: -1; }
       }
       @media (max-width: 640px) {
-        .hud { top: 50px; gap: 10px; padding: 6px 12px; }
         .meters, .potion, .watching { top: 94px; }
         .meters { padding: 6px 10px; }
         .meter .track { width: 90px; }
         .weapon { top: 150px; }
         .toasts { top: 150px; width: calc(100% - 24px); }
         .minimap { top: 160px; }
+      }
+      @media (max-width: 640px), (pointer: coarse) {
+        /* Beside the menu button and wrapping, so no line runs off a phone. */
+        .hud { top: 8px; left: 60px; right: 60px; width: fit-content; margin-inline: auto; transform: none; flex-wrap: wrap; justify-content: center; gap: 0 10px; padding: 5px 12px; line-height: 17px; text-align: center; z-index: 2; }
+        .hud .role { white-space: normal; overflow-wrap: anywhere; }
+      }
+      @media (max-width: 640px) {
+        .hud { left: 12px; }
+        .watching { left: 12px; right: 12px; width: fit-content; margin-inline: auto; transform: none; text-align: center; overflow-wrap: anywhere; }
       }
       @media (pointer: coarse) {
         .hint { left: 24px; transform: none; bottom: 160px; width: calc(50% - 24px); text-align: left; }
