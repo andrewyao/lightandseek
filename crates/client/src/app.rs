@@ -1216,20 +1216,15 @@ fn MinimapPanel(ui: Ui) -> impl IntoView {
     };
     // Most of the map, so it is replaced only when the set changes; walking
     // and turning only move its frame.
-    let walls = Memo::new(move |_| {
-        ui.minimap.with(|m| {
-            m.as_ref()
-                .map(|m| minimap::walls(&m.walls))
-                .unwrap_or_default()
-        })
-    });
+    let terrain = Memo::new(move |_| part(minimap::terrain)());
     view! {
         <Show when=move || ui.minimap.with(Option::is_some)>
             <svg class="minimap" data-testid="minimap" viewBox=minimap::VIEW_BOX>
                 <g inner_html=minimap::BACKDROP></g>
                 <g clip-path="url(#minimap-clip)">
                     <g inner_html=part(minimap::ground)></g>
-                    <g transform=part(minimap::frame) inner_html=move || walls.get()></g>
+                    <g transform=part(minimap::frame) inner_html=move || terrain.get()></g>
+                    <g inner_html=part(minimap::supplies)></g>
                     <g inner_html=part(minimap::people)></g>
                 </g>
                 <g inner_html=part(minimap::rim)></g>

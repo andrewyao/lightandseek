@@ -3,17 +3,18 @@
 
 use std::collections::BTreeMap;
 
-use crate::geom::{Aabb2, Vec2, facing, right, yaw_toward};
+use crate::geom::{Footprint, Vec2, facing, right, yaw_toward};
 use crate::hazard::Hazard;
 use crate::model::Body;
 use crate::model::{
-    AvatarState, Costume, Difficulty, Input, Mode, Phase, PlayerId, Role, SceneKind, Status, Tick,
+    AvatarState, Costume, Difficulty, Input, Mode, Phase, PlayerId, Role, Status, Tick,
 };
 use crate::physics::{GRAVITY, JUMP_APEX, RADIUS, STEP_UP};
 use crate::rng::Rng;
 use crate::rules::{
-    CATCH_HEIGHT, DT, FOOD_REACH, MAX_FOOD, MAX_RACKS, Side, TICK_HZ, Tuning, Vitals, Zone,
-    can_catch, hostile, in_sight, mobility, shot_hits, side,
+    CATCH_HEIGHT, DRINK_REACH, DT, FOOD_REACH, HUNGRY_PACE, MAX_FOOD, MAX_RACKS, Side, TICK_HZ,
+    Tuning, Vitals, WATER_SECS, Zone, can_catch, costume, hostile, in_sight, mobility, shot_hits,
+    side,
 };
 use crate::weapon::Arms;
 use crate::world::PAD_RADIUS;
@@ -407,6 +408,10 @@ impl Brain {
     }
 
     pub fn think(&mut self, s: &Senses, rng: &mut Rng) -> Input {
+        // Straight down, onto ground known to be clear.
+        if s.me.body.glide {
+            return still(s.me.body.yaw);
+        }
         let input = self.steer(s, rng);
         if self.skill.lead > 0.0 && s.arms.is_some() {
             for a in s.avatars.iter().filter(|a| hostile(s.mode, &s.me, a)) {
@@ -545,11 +550,11 @@ impl Brain {
                         // its wall or bounces on pads, so keep searching.
                     } else {
                         *chasing = Some(t.id);
-                        self.path.clear();
                         if -above >= CATCH_HEIGHT {
                             // Walking at a hider at the foot of a counter
                             // paces its lip forever; step off beside the
                             // hider instead, and once off, drop straight down.
+                            self.path.clear();
                             return match standing_on(s.world, me.body) {
                                 Some(top) => {
                                     toward(me.body.pos, top.shape.clear(t.body.pos, STEP_OFF))
@@ -557,6 +562,10 @@ impl Brain {
                                 None => still(yaw_toward(t.body.pos - me.body.pos)),
                             };
                         }
+                        if let Some(round) = self.round_water(s, t.body.pos) {
+                            return round;
+                        }
+                        self.path.clear();
                         if crosses_pad(s.world, me.body, t.body.pos)
                             && let Some(c) = s.nav.nearest_walkable(t.body.pos)
                             && let Some(mut path) = s.nav.path(me.body.pos, c)
@@ -645,7 +654,7 @@ impl Brain {
                 let water = s.vitals.map_or(1.0, |v| v.water);
                 let outside = !s.zone.contains(me.body);
                 let doomed = doomed(s);
-                let parched = water < PARCHED || famished(s) || doomed;
+                let parched = water < PARCHED || far_from_water(s, water) || famished(s) || doomed;
                 if terms.pedestals && !*opened {
                     *opened = true;
                     if !rng.chance(RUSH) {
@@ -675,12 +684,16 @@ impl Brain {
                         })
                 {
                     *errand = None;
-                    self.path.clear();
                     let range = arms.weapon.spec().range(s.tuning);
                     let face = yaw_toward(t.body.pos - pos);
                     if t.body.pos.distance(pos) > range * 0.7 {
+                        if let Some(round) = self.round_water(s, t.body.pos) {
+                            return round;
+                        }
+                        self.path.clear();
                         return toward(pos, t.body.pos);
                     }
+                    self.path.clear();
                     if !skill.strafe {
                         return still(face);
                     }
@@ -711,7 +724,7 @@ impl Brain {
                     Some(Duty::Shelter)
                 } else if scattering {
                     Some(Duty::Scatter)
-                } else if (water < THIRSTY || drinking) && errand_goal(s, Need::Drink).is_some() {
+                } else if (drinking || thirsty(s, water)) && errand_goal(s, Need::Drink).is_some() {
                     Some(Duty::Drink)
                 } else if let Some(i) = hunger(s, eating) {
                     Some(Duty::Eat(i))
@@ -729,7 +742,12 @@ impl Brain {
                 } else {
                     None
                 };
-                let lost = wanted == Some(Duty::Escape) && self.path.is_empty();
+                let lost = self.path.is_empty()
+                    && match wanted {
+                        Some(Duty::Escape) => true,
+                        Some(Duty::Drink) => !s.world.by_water(pos, me.body.y),
+                        _ => false,
+                    };
                 if wanted != *errand || lost {
                     self.path = match wanted {
                         Some(Duty::Shelter) => s
@@ -814,7 +832,11 @@ impl Brain {
                         };
                     }
                     (_, None) => match (*hide, need(s, *hide)) {
-                        (Hide::Errand(was), Some(now)) if was == now => {}
+                        (Hide::Errand(was), Some(now))
+                            if was == now
+                                && (now != Need::Drink
+                                    || !self.path.is_empty()
+                                    || s.world.by_water(me.body.pos, me.body.y)) => {}
                         (_, Some(now)) => {
                             self.path = errand_path(s, now).unwrap_or_default();
                             *hide = Hide::Errand(now);
@@ -867,6 +889,22 @@ impl Brain {
             } if skill.scan > 0.0 => glance(walk, s.now, skill.scan),
             _ => walk,
         }
+    }
+
+    /// The next step on a path to `to` when water lies straight ahead of a
+    /// bot that keeps out of it. The path under way serves while it still
+    /// ends near `to`.
+    fn round_water(&mut self, s: &Senses, to: Vec2) -> Option<Input> {
+        let me = s.me;
+        let swims = costume(s.world.kind, s.mode, me.role, me.id) == Costume::Crocodile;
+        if swims || !crosses_water(s.world, me.body.pos, to) {
+            return None;
+        }
+        if self.path.last().is_none_or(|end| end.distance(to) > STALE) {
+            let goal = s.nav.nearest_walkable(to)?;
+            self.path = s.nav.path(me.body.pos, goal)?;
+        }
+        (!self.path.is_empty()).then(|| self.follow(me.body.pos, me.body.yaw))
     }
 
     fn follow(&mut self, pos: Vec2, yaw: f32) -> Input {
@@ -1077,6 +1115,14 @@ fn crosses_pad(world: &World, body: Body, to: Vec2) -> bool {
         })
 }
 
+/// Whether the straight way from `from` to `to` goes over water.
+fn crosses_water(world: &World, from: Vec2, to: Vec2) -> bool {
+    world.pools().any(|w| {
+        w.line_span(from, to - from)
+            .is_some_and(|(enter, exit)| enter < 1.0 && exit > 0.0)
+    })
+}
+
 /// The solid whose top `body` stands on, if not the ground.
 fn standing_on(world: &World, body: Body) -> Option<&Solid> {
     world
@@ -1187,12 +1233,31 @@ fn explore(
     s.nav.path(me.body.pos, best?.1)
 }
 
+/// Whether it is time to head for water: soon enough to get there, on a
+/// winding way and an empty stomach, before the meter runs out, and well
+/// before where a flood can close every bank.
+fn thirsty(s: &Senses, water: f32) -> bool {
+    let low = if s.mode.terms().trials { WARY } else { THIRSTY };
+    water < low || far_from_water(s, water)
+}
+
+/// Whether the nearest water is so far that it is time to go: any later,
+/// on a winding way and an empty stomach, the meter could run out first.
+fn far_from_water(s: &Senses, water: f32) -> bool {
+    if water >= WALK_FOR_WATER {
+        return false;
+    }
+    let pace = s.tuning.speed(s.me.role) * HUNGRY_PACE / WINDING;
+    let left = (water - PARCHED) * WATER_SECS as f32;
+    errand_goal(s, Need::Drink).is_some_and(|p| p.distance(s.me.body.pos) > left * pace)
+}
+
 /// What a hider should fetch now, if anything. An errand under way lasts
 /// until its meter is full or its food is gone.
 fn need(s: &Senses, hide: Hide) -> Option<Need> {
     let v = s.vitals?;
     let drinking = hide == Hide::Errand(Need::Drink);
-    if !s.world.springs.is_empty() && (v.water < THIRSTY || drinking && v.water < QUENCHED) {
+    if !s.world.springs.is_empty() && (thirsty(s, v.water) || drinking && v.water < QUENCHED) {
         return Some(Need::Drink);
     }
     let eating = match hide {
@@ -1244,13 +1309,22 @@ fn ground(p: crate::geom::Vec3) -> Vec2 {
     Vec2::new(p.x, p.z)
 }
 
-/// How far into open water a bot wades to drink: past where `Brain::follow`
-/// may stop short, or it would go thirsty on the shore.
-const WADE_IN: f32 = WAYPOINT_REACHED + 0.2;
+/// How far from water a bot stops to drink: clear of the bank, and in reach
+/// even where `Brain::follow` stops short.
+const BANK: f32 = DRINK_REACH - WAYPOINT_REACHED - 0.1;
+/// Above this a bot need not think of water however far it is.
+const WALK_FOR_WATER: f32 = 0.8;
+/// A walk is this much longer than the straight way there.
+const WINDING: f32 = 1.4;
+/// Open water is drunk from only this far inside the zone, which closes
+/// more slowly than a bot comes and goes.
+const ZONE_ROOM: f32 = 12.0;
+/// A path round water that ends farther than this from its goal is stale.
+const STALE: f32 = 1.5;
 
 /// Where `need` is met: the nearest water the arena's hazard will leave
-/// alone, a spring or open water it can walk to that the zone never closes
-/// past, or the food spot.
+/// alone, on the bank of a spring or of open water it can walk to well
+/// inside the zone, or the food spot.
 fn errand_goal(s: &Senses, need: Need) -> Option<Vec2> {
     let me = s.me.body.pos;
     match need {
@@ -1260,48 +1334,36 @@ fn errand_goal(s: &Senses, need: Need) -> Option<Vec2> {
                 .world
                 .springs
                 .iter()
-                .map(|w| w.center)
+                .map(|w| {
+                    let pool = Footprint::Circle {
+                        center: w.center,
+                        radius: w.radius,
+                    };
+                    bank(&pool, me)
+                })
                 .filter(|&c| !s.perilous(c))
                 .min_by(nearer);
-            // Sydney's harbour parts its springs. Elsewhere bots have always
-            // kept to the springs, and the rounds are tuned to that.
-            let open: &[_] = match s.world.kind {
-                SceneKind::Sydney => &s.world.water,
-                _ => &[],
-            };
-            let mut shores: Vec<Vec2> = open
+            let mut shores: Vec<Vec2> = s
+                .world
+                .water
                 .iter()
-                .map(|w| wade_in(w.bounds(), me))
+                .map(|w| bank(w, me))
                 .filter(|p| spring.is_none_or(|c| p.distance(me) < c.distance(me)))
-                .filter(|&p| s.safe.covers(p, 1.0) && !s.perilous(p))
+                .filter(|&p| s.zone.covers(p, ZONE_ROOM) && !s.perilous(p))
                 .collect();
             shores.sort_by(nearer);
-            // The nearest is checked first, since each check looks through
-            // all the water.
-            shores
-                .into_iter()
-                .find(|&p| {
-                    s.nav.in_largest(p)
-                        && (0..8).all(|k| {
-                            let round = facing(k as f32 * std::f32::consts::FRAC_PI_4);
-                            s.world.in_water(p + round * WAYPOINT_REACHED, 0.0)
-                        })
-                })
-                .or(spring)
+            shores.into_iter().find(|&p| s.nav.in_largest(p)).or(spring)
         }
         Need::Eat(i) => Some(ground(s.world.food.get(i)?.at)),
     }
 }
 
-/// The nearest point to `p` that lies `WADE_IN` inside `r`, or as far in as
-/// it goes.
-fn wade_in(r: Aabb2, p: Vec2) -> Vec2 {
-    let half = (r.max - r.min) * 0.5;
-    let inset = Vec2::new(half.x.min(WADE_IN), half.y.min(WADE_IN));
-    p.clamp(r.min + inset, r.max - inset)
+/// Where on the bank of `pool` to drink: the spot nearest `p`.
+fn bank(pool: &Footprint, p: Vec2) -> Vec2 {
+    pool.clear(p.lerp(pool.closest(p), 0.999), BANK)
 }
 
-/// A path into the nearest water, or onto the food spot.
+/// A path to the nearest bank, or onto the food spot.
 fn errand_path(s: &Senses, need: Need) -> Option<Vec<Vec2>> {
     let goal = errand_goal(s, need)?;
     let mut path = s.nav.path(s.me.body.pos, s.nav.nearest_walkable(goal)?)?;
@@ -1435,6 +1497,7 @@ fn flee(s: &Senses, seeker: Body, sly: bool, rng: &mut Rng) -> Option<Vec<Vec2>>
 mod tests {
     use super::*;
     use crate::model::District;
+    use crate::model::SceneKind;
     use crate::physics;
     use crate::rules::SEEKER_SPEED;
     use crate::weapon::Weapon;
@@ -1452,6 +1515,7 @@ mod tests {
             status: Status::Active,
             armed: None,
             district: None,
+            busy: None,
         }
     }
 
@@ -1916,6 +1980,7 @@ mod tests {
         let nav = NavGrid::new(&world);
         let tribute = |id, district: Option<u8>, pos| AvatarState {
             district: district.map(District),
+            busy: None,
             ..avatar(id, Role::Hider, pos)
         };
         let extreme = || Brain::new(Role::Hider, Mode::Hunger, Difficulty::Extreme);
@@ -2569,7 +2634,10 @@ mod tests {
     #[test]
     fn a_thirsty_bot_drinks_from_the_nearest_open_water_it_can_walk_to() {
         let lake = |x: f32| {
-            crate::geom::Footprint::Aabb(Aabb2::centered(Vec2::new(x, 0.0), Vec2::new(3.0, 3.0)))
+            crate::geom::Footprint::Aabb(crate::geom::Aabb2::centered(
+                Vec2::new(x, 0.0),
+                Vec2::new(3.0, 3.0),
+            ))
         };
         let mut world = World::open(SceneKind::Sydney);
         world.springs.push(crate::world::Spring {
@@ -2585,7 +2653,7 @@ mod tests {
             (Vec2::new(-5.0, 4.0), Vec2::new(4.5, 0.5)),
         ] {
             world.solids.push(crate::world::Solid::ground(
-                crate::geom::Footprint::Aabb(Aabb2::centered(c, half)),
+                crate::geom::Footprint::Aabb(crate::geom::Aabb2::centered(c, half)),
                 3.0,
             ));
         }
@@ -2616,20 +2684,65 @@ mod tests {
             intel: NO_INTEL,
         };
         let goal = errand_goal(&senses, Need::Drink).expect("water");
-        assert!(goal.distance(Vec2::new(5.5, 0.0)) < 0.1, "{goal:?}");
-        // `Brain::follow` may stop this far short, still in the water.
+        assert!(goal.distance(Vec2::new(5.0 - BANK, 0.0)) < 0.1, "{goal:?}");
+        // `Brain::follow` may stop this far short, still in reach.
         let short = goal - Vec2::new(WAYPOINT_REACHED, 0.0);
-        assert!(world.in_water(short, 0.0));
+        assert!(world.by_water(short, 0.0) && !world.in_water(goal, 0.0));
 
         let small = Senses {
-            safe: Zone {
+            zone: Zone {
                 center: Vec2::new(20.0, 0.0),
-                half: Vec2::new(8.0, 8.0),
+                half: Vec2::new(15.0, 15.0),
                 ceiling: 10.0,
             },
             ..senses
         };
         let goal = errand_goal(&small, Need::Drink).expect("water");
-        assert_eq!(goal, Vec2::new(18.0, 0.0), "the lake is past the zone");
+        let spring = Vec2::new(17.0 - BANK, 0.0);
+        assert!(goal.distance(spring) < 0.1, "the lake is past the zone");
+    }
+
+    #[test]
+    fn a_warrior_chases_a_hider_across_the_river_by_a_bridge() {
+        let mut world = World::open(SceneKind::River);
+        let strip = crate::geom::Aabb2::centered(Vec2::ZERO, Vec2::new(20.0, 2.0));
+        world.water.push(Footprint::Aabb(strip));
+        let deck = crate::geom::Aabb2::centered(Vec2::new(9.0, 0.0), Vec2::new(1.3, 3.2));
+        world.solids.push(Solid::ground(Footprint::Aabb(deck), 0.2));
+        let nav = NavGrid::new(&world);
+        let hider = avatar(2, Role::Hider, Vec2::new(0.0, 5.0));
+        let mut me = avatar(1, Role::Seeker, Vec2::new(0.0, -5.0));
+        let mut brain = Brain::new(Role::Seeker, Mode::Classic, Difficulty::Extreme);
+        let mut rng = Rng::new(3);
+        for t in 0..400 {
+            let avatars = [me, hider];
+            let senses = Senses {
+                me,
+                now: Tick(t),
+                phase: Phase::Seeking {
+                    until: Tick(10_000),
+                },
+                avatars: &avatars,
+                world: &world,
+                nav: &nav,
+                zone: Zone::EVERYWHERE,
+                safe: Zone::EVERYWHERE,
+                peril: None,
+                racks: 0,
+                mode: Mode::Classic,
+                vitals: None,
+                food: 0,
+                tuning: Tuning::default(),
+                arms: None,
+                intel: NO_INTEL,
+            };
+            let input = brain.think(&senses, &mut rng);
+            me.body = physics::step(me.body, &input, physics::Stride::walk(SEEKER_SPEED), &world);
+            assert!(!world.in_water(me.body.pos, me.body.y), "dry at tick {t}");
+            if me.body.pos.distance(hider.body.pos) < 1.0 {
+                return;
+            }
+        }
+        panic!("stuck at {:?}", me.body.pos);
     }
 }

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geom::{Aabb2, Footprint, Vec2, Vec3, clip, finite};
 use crate::model::SceneKind;
-use crate::physics::{GRAVITY, launch_speed};
+use crate::physics::{GRAVITY, RADIUS, STEP_UP, launch_speed};
 use crate::rng::Rng;
 use crate::rules::{MAX_FLASKS, MAX_FOOD, MAX_RACKS, Zone};
 use crate::weapon::Weapon;
@@ -50,8 +50,11 @@ const SPRING_SPREAD: f32 = 0.6;
 pub const FOOD_SPOTS: usize = 20;
 /// Of `FOOD_SPOTS`, this many lie well inside the final zone.
 pub const CENTRAL_FOOD: usize = 4;
-/// The zone's starting ceiling clears the highest standing place by this.
-const HEADROOM: f32 = 1.0;
+/// The zone's ceiling clears the highest place feet can reach by this.
+const HEADROOM: f32 = 40.0;
+/// Spawns lie within this share of the world's half width, unless it has
+/// camps.
+const SPAWN_SPREAD: f32 = 0.5;
 const WATER: Paint = paint([70, 150, 210], Material::Water);
 /// No coordinate or size in a world reaches farther than this: the drawn
 /// ground's edge. Scenery far outside the play area still fits.
@@ -292,7 +295,7 @@ const RACKS: [Weapon; MAX_RACKS] = [
     Weapon::MachineGun,
 ];
 
-/// A shallow pool on the ground. A hider standing in it drinks.
+/// A pool on the ground. A player who stops beside it drinks.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spring {
     pub center: Vec2,
@@ -310,7 +313,7 @@ pub struct World {
     /// Walkable, mutually reachable, and spread apart. Index 0 is the seeker's.
     pub spawns: Vec<Vec2>,
     pub pads: Vec<Pad>,
-    /// The only water. All lie well inside the final zone.
+    /// Pools to drink at. All lie well inside the final zone.
     pub springs: Vec<Spring>,
     /// Where food grows, at most `MAX_FOOD`. The first `CENTRAL_FOOD` lie
     /// inside the final zone. Which are ripe is round state, not world.
@@ -324,8 +327,8 @@ pub struct World {
     /// Where weapons lie, at most `MAX_RACKS`. Which are stocked is round
     /// state.
     pub racks: Vec<Rack>,
-    /// Open water at ground level, such as a river: walkers wade through
-    /// it slowly and may drink from it. At most `MAX_WATER`.
+    /// Open water at ground level, such as a river: walkers keep out of
+    /// it and drink from its bank. At most `MAX_WATER`.
     pub water: Vec<Footprint>,
     /// Where a round that holds its players through a countdown stands
     /// them, at most `MAX_SPAWNS`. Empty in a world built without any,
@@ -547,17 +550,48 @@ impl World {
             && self.racks.iter().all(|r| near3(r.at))
     }
 
-    /// Whether feet at `p`, `y` up, stand in open water.
-    pub fn in_water(&self, p: Vec2, y: f32) -> bool {
-        y <= crate::physics::STEP_UP && self.water.iter().any(|w| w.distance(p) <= 0.0)
+    /// All water, open or a spring.
+    pub fn pools(&self) -> impl Iterator<Item = Footprint> + '_ {
+        let springs = self.springs.iter().map(|s| Footprint::Circle {
+            center: s.center,
+            radius: s.radius,
+        });
+        self.water.iter().copied().chain(springs)
     }
 
-    /// Whether feet at `p`, `y` up, stand in water to drink: open water,
-    /// or a spring.
-    pub fn wet(&self, p: Vec2, y: f32) -> bool {
-        self.in_water(p, y)
-            || y <= crate::physics::STEP_UP
-                && self.springs.iter().any(|w| w.center.distance(p) < w.radius)
+    /// Whether feet at `p`, `y` up, are in water, not on a deck over it.
+    pub fn in_water(&self, p: Vec2, y: f32) -> bool {
+        y <= STEP_UP && self.water_near(p, y, 0.0).is_some()
+    }
+
+    /// Whether feet at `p`, `y` up, are close enough to water to drink.
+    pub fn by_water(&self, p: Vec2, y: f32) -> bool {
+        y <= STEP_UP
+            && self
+                .pools()
+                .any(|w| w.distance(p) <= crate::rules::DRINK_REACH)
+    }
+
+    /// Water under or within `by` of feet at `p`, unless something they
+    /// could stand on, `y` up, lies between.
+    pub(crate) fn water_near(&self, p: Vec2, y: f32, by: f32) -> Option<Footprint> {
+        let w = self.pools().find(|w| w.distance(p) <= by)?;
+        let decked = self
+            .solids_near(p)
+            .any(|s| s.height > 0.0 && s.height <= y + STEP_UP && s.shape.distance(p) < RADIUS);
+        (!decked).then_some(w)
+    }
+
+    /// Whether `p` on the ground is on a deck low enough to step onto.
+    pub(crate) fn decked(&self, p: Vec2) -> bool {
+        self.solids_near(p)
+            .any(|s| s.height > 0.0 && s.height <= STEP_UP && s.shape.distance(p) <= 0.0)
+    }
+
+    /// Whether nothing stands or hangs over `p`.
+    fn open_sky(&self, p: Vec2) -> bool {
+        self.solids_near(p)
+            .all(|s| s.height <= 0.0 || s.shape.distance(p) > RADIUS)
     }
 
     /// Whether a level ray at height `y` from `a` reaches `b`. Solids no
@@ -629,13 +663,21 @@ pub(crate) fn generate_counted(kind: SceneKind, seed: u64) -> (World, u64) {
         world.ceiling = ceiling(&world);
         let grid = NavGrid::new(&world);
         let connected = grid.connectivity();
-        world.spawns = grid.spawns(&mut rng, spawns_for(kind), &camps);
+        let middle = Aabb2::centered(
+            bounds.center(),
+            (bounds.max - bounds.min) * (0.5 * SPAWN_SPREAD),
+        );
+        world.spawns = grid.spawns(&mut rng, spawns_for(kind), &camps, |p| {
+            world.open_sky(p) && (!camps.is_empty() || middle.contains(p))
+        });
         world.pedestals = whole_ring(pedestals, |p| grid.in_largest(p));
         match kind {
             SceneKind::Cornucopia => cornucopia::stock(&mut world, &grid, &mut rng),
             _ => supplies(&mut world, &grid, &mut rng),
         }
         let central = world.food.iter().take(CENTRAL_FOOD).count();
+        // Once more with the springs in, which no one walks through.
+        let connected = connected.min(NavGrid::new(&world).connectivity());
         if connected >= MIN_CONNECTED
             && world.spawns.len() == spawns_for(kind)
             && world.pedestals.len() == rung
@@ -686,10 +728,7 @@ fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
         half: safe.half * SPRING_SPREAD,
         ..safe
     };
-    // Other worlds with open water have always let things lie in it.
-    let dry = |p: Vec2, r: f32| {
-        world.kind != SceneKind::Sydney || world.water.iter().all(|w| w.distance(p) > r)
-    };
+    let dry = |p: Vec2, r: f32| world.water.iter().all(|w| w.distance(p) > r);
     let clear_of = |p: Vec2, r: f32| {
         dry(p, r)
             && world.spawns.iter().all(|s| s.distance(p) > r + 0.5)
@@ -700,7 +739,8 @@ fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
     };
     let open: Vec<Vec2> = grid
         .reachable()
-        .filter(|&i| grid.cover(i, 2) == 0)
+        // Room to walk all the way round.
+        .filter(|&i| grid.cover(i, 4) == 0)
         .map(|i| grid.center(i))
         .filter(|&p| near_middle.covers(p, 0.0) && clear_of(p, SPRING_RADIUS))
         .collect();
@@ -773,6 +813,25 @@ fn supplies(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
         .collect();
 }
 
+/// Half a bridge's width, how far it runs onto each bank, and how high its
+/// deck is: low enough to step onto.
+const SPAN: f32 = 1.3;
+const LANDING: f32 = 1.2;
+const PLANKS: f32 = 0.2;
+
+/// The near and far edge, along y, of water made of circles, across a
+/// bridge about `x`: wide enough that the ground beside a landing is dry.
+fn banks(water: &[(Vec2, f32)], x: f32) -> Option<(f32, f32)> {
+    water
+        .iter()
+        .filter_map(|&(c, r)| {
+            let off = ((c.x - x).abs() - SPAN - LANDING).max(0.0);
+            (off < r).then(|| (c.y, (r * r - off * off).sqrt()))
+        })
+        .map(|(y, half)| (y - half, y + half))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
 /// Accumulates matching props and solids, and keeps placements apart.
 struct Builder<'a> {
     rng: &'a mut Rng,
@@ -808,6 +867,39 @@ impl<'a> Builder<'a> {
             camps: Vec::new(),
             pedestals: Vec::new(),
         }
+    }
+
+    /// A low plank bridge the long way of `deck`, with a post-and-rail
+    /// fence down both sides, drawn only: the water already stops anyone
+    /// stepping off. Keeps other things off it and its landings.
+    fn bridge(&mut self, deck: Aabb2, planks: Paint, posts: Paint) {
+        self.platform(Shape::Box, deck, PLANKS / 2.0, PLANKS, planks);
+        let (c, half) = (deck.center(), (deck.max - deck.min) * 0.5);
+        let along_x = half.x > half.y;
+        // From along and across the bridge to the ground.
+        let turn = |along: f32, across: f32| {
+            if along_x {
+                Vec2::new(along, across)
+            } else {
+                Vec2::new(across, along)
+            }
+        };
+        let long = half.x.max(half.y) - 0.08;
+        let n = long.ceil().max(1.0) as usize;
+        for side in [-1.0, 1.0] {
+            let edge = side * (half.x.min(half.y) - 0.08);
+            for i in 0..=n {
+                let at = c + turn(long * (2.0 * i as f32 / n as f32 - 1.0), edge);
+                let size = Vec3::new(0.12, 0.9, 0.12);
+                self.deco(Shape::Box, Vec3::new(at.x, 0.65, at.y), size, posts);
+            }
+            let (at, rail) = (c + turn(0.0, edge), turn(2.0 * long, 0.07));
+            for y in [0.6, 1.0] {
+                let size = Vec3::new(rail.x, 0.07, rail.y);
+                self.deco(Shape::Box, Vec3::new(at.x, y, at.y), size, planks);
+            }
+        }
+        self.keep_out.push(deck.grow(1.5));
     }
 
     /// Marks every solid so far as a wall.
@@ -1026,7 +1118,7 @@ mod tests {
         if spawns_for(kind) > SPAWNS { n / 10 } else { n }
     }
     use super::*;
-    use crate::physics::{RADIUS, blocks};
+    use crate::physics::blocks;
 
     #[test]
     fn solids_near_finds_every_solid_within_reach_in_order_and_notices_new_ones() {
@@ -1143,7 +1235,7 @@ mod tests {
         let goal = grid.cell(east).expect("east is on the grid");
         let path = grid.path(west, goal).expect("end to end");
         assert!(path.last().is_some_and(|p| p.distance(east) < 0.5));
-        let spawns = grid.spawns(&mut Rng::new(1), SPAWNS, &[]);
+        let spawns = grid.spawns(&mut Rng::new(1), SPAWNS, &[], |_| true);
         assert_eq!(spawns.len(), SPAWNS);
         let xs = spawns.iter().map(|p| p.x);
         let (lo, hi) = xs.fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
@@ -1225,7 +1317,7 @@ mod tests {
                         "{kind:?} {seed}: pad at {:?} is clear",
                         d.center
                     );
-                    let apex = d.y + d.boost * d.boost / (2.0 * crate::physics::GRAVITY);
+                    let apex = d.y + d.boost * d.boost / (2.0 * GRAVITY);
                     let beside = w
                         .solids
                         .iter()
@@ -1266,10 +1358,14 @@ mod tests {
                         safe.covers(s.center, s.radius),
                         "{kind:?} {seed}: spring {s:?} in the final zone"
                     );
-                    assert!(
-                        grid.in_largest(s.center),
-                        "{kind:?} {seed}: spring reachable"
-                    );
+                    for k in 0..8 {
+                        let way = crate::geom::facing(k as f32 * std::f32::consts::FRAC_PI_4);
+                        let bank = s.center + way * (s.radius + 0.7);
+                        assert!(
+                            grid.in_largest(bank),
+                            "{kind:?} {seed}: spring reached from every side"
+                        );
+                    }
                     assert!(
                         w.solids
                             .iter()
@@ -1358,6 +1454,44 @@ mod tests {
             let w = World::generate(kind, 3);
             assert!(w.solids.len() > 10, "{kind:?} has obstacles");
             assert!(w.props.len() >= w.solids.len(), "every solid is drawn");
+        }
+    }
+
+    #[test]
+    fn no_jump_pad_or_potion_ever_reaches_the_zones_ceiling() {
+        use crate::physics::JUMP_APEX;
+        use crate::rules::{DROP_HEIGHT, LEAP_HEIGHT};
+        for kind in SceneKind::ALL {
+            let w = World::generate(kind, 5);
+            let last = crate::rules::zone(&w, 1.0).ceiling;
+            let inside = |s: &&Solid| w.bounds.contains(s.shape.bounds().center());
+            let tops = w.solids.iter().filter(inside).map(|s| s.height);
+            let highest = tops.fold(DROP_HEIGHT, f32::max) + JUMP_APEX * LEAP_HEIGHT;
+            let thrown = w
+                .pads
+                .iter()
+                .map(|d| d.y + d.boost * d.boost / (2.0 * GRAVITY))
+                .fold(0.0, f32::max);
+            let room = last - highest.max(thrown);
+            assert!(room > 20.0, "{kind:?}: {room} to spare under {last}");
+            assert!(w.within_limits(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn spawns_lie_in_the_middle_under_open_sky_and_off_the_water() {
+        for kind in SceneKind::ALL {
+            let w = World::generate(kind, 5);
+            let half = (w.bounds.max - w.bounds.min) * 0.5;
+            for s in &w.spawns {
+                assert!(w.open_sky(*s), "{kind:?}: {s:?}");
+                assert!(w.pools().all(|p| p.distance(*s) > 0.0), "{kind:?}");
+                let off = (*s - w.bounds.center()).abs();
+                assert!(
+                    kind == SceneKind::Warfront || off.x <= half.x * 0.5 && off.y <= half.y * 0.5,
+                    "{kind:?}: {s:?}"
+                );
+            }
         }
     }
 }

@@ -1050,6 +1050,27 @@ fn standing_on_food_eats_it_in_its_time_and_an_empty_stomach_only_slows() {
 }
 
 #[test]
+fn everyone_is_told_who_is_drinking_and_who_is_eating_what() {
+    let (mut net, hider) = survival(3);
+    let spring = round(&mut net).world.springs[0].center;
+    let spot = round(&mut net).world.food[0];
+    put(&mut net, hider, spring);
+    hider_mut(&mut net, hider).vitals.water = 0.5;
+    net.tick();
+    assert_eq!(hider_mut(&mut net, hider).state.busy, Some(Busy::Drinking));
+    net.ticks(secs(DRINK_SECS));
+    assert_eq!(hider_mut(&mut net, hider).state.busy, None, "full");
+
+    put(&mut net, hider, Vec2::new(spot.at.x, spot.at.z));
+    hider_mut(&mut net, hider).vitals.food = 0.2;
+    net.tick();
+    let eating = Some(Busy::Eating { spot: 0 });
+    assert_eq!(hider_mut(&mut net, hider).state.busy, eating);
+    net.ticks(spot.dish.eat_ticks());
+    assert_eq!(hider_mut(&mut net, hider).state.busy, None, "eaten");
+}
+
+#[test]
 fn stepping_off_food_starts_it_over() {
     let (mut net, hider) = survival(4);
     let spot = round(&mut net).world.food[0];
@@ -2694,7 +2715,7 @@ fn thirty_two_bots_play_a_river_round_against_several_crocodiles_and_warriors() 
 }
 
 #[test]
-fn a_walker_wades_slowly_a_crocodile_swims_fast_and_the_river_quenches() {
+fn a_walker_keeps_out_of_the_river_and_drinks_from_its_bank_while_a_crocodile_swims_fast() {
     let mut net = big_river(4);
     net.tick_until(20 * 12, |p| matches!(p, Phase::Seeking { .. }));
     let water = round(&mut net).world.water.clone();
@@ -2733,27 +2754,103 @@ fn a_walker_wades_slowly_a_crocodile_swims_fast_and_the_river_quenches() {
             !world.in_water(p, 0.0) && world.solids.iter().all(|s| s.shape.distance(p) > 2.0)
         })
         .expect("dry open ground");
-    assert!((moved(walker, center) - moved(walker, dry) * physics::WADE).abs() < 1e-3);
     assert!(
         moved(croc, center) > moved(walker, dry),
         "a crocodile outswims a runner"
     );
     assert!(moved(croc, dry) < moved(walker, dry), "and lumbers on land");
 
-    let hider = net
-        .room
-        .avatars()
-        .iter()
-        .find(|a| a.role == Role::Hider && a.id != PlayerId(1))
-        .expect("a hider")
-        .id;
-    put(&mut net, hider, center);
-    hider_mut(&mut net, hider).vitals.water = 0.2;
+    let bank = (0..400)
+        .map(|k| center + Vec2::new(0.0, k as f32 * 0.1))
+        .find(|&p| water.iter().all(|w| w.distance(p) > 0.5))
+        .expect("a bank");
+    let river_only = |net: &mut Net| {
+        round(net).world.springs.clear();
+        round(net).world.solids.clear();
+    };
+    river_only(&mut net);
+    let mut body = Body {
+        pos: bank,
+        ..Body::default()
+    };
+    let world = round(&mut net).world.clone();
+    let to_water = Input {
+        yaw: crate::geom::yaw_toward(center - bank),
+        jump: true,
+        ..ahead
+    };
+    for _ in 0..200 {
+        body = physics::step(body, &to_water, walker, &world);
+        assert!(water.iter().all(|w| w.distance(body.pos) > 0.0), "{body:?}");
+    }
+    let (me, conn) = (PlayerId(1), 1);
+    put(&mut net, me, bank);
+    hider_mut(&mut net, me).vitals.water = 0.5;
     net.ticks(secs(2));
-    assert!(
-        hider_mut(&mut net, hider).vitals.water > 0.2,
-        "drinks from the river"
-    );
+    let v = hider_mut(&mut net, me);
+    assert!(v.vitals.water > 0.95, "drinks from the bank");
+    // Passing by without a stop is no drink.
+    put(&mut net, me, bank);
+    hider_mut(&mut net, me).vitals.water = 0.5;
+    let now = net.room.now().0;
+    for t in 1..=6 {
+        let input = Input {
+            tick: Tick(now + t),
+            yaw: if t % 2 == 0 {
+                0.0
+            } else {
+                std::f32::consts::PI
+            },
+            ..ahead
+        };
+        net.send(conn, &ClientMsg::Input(input));
+        // Whatever the bots about it have done.
+        hider_mut(&mut net, me).state.status = Status::Active;
+        net.tick();
+        assert_eq!(hider_mut(&mut net, me).state.busy, None, "on the move");
+    }
+    let v = hider_mut(&mut net, me);
+    assert!(v.vitals.water < 0.55, "{:?} {:?}", v.state, v.vitals);
+}
+
+#[test]
+fn a_player_who_walks_up_to_a_park_pond_is_stopped_at_its_edge_and_drinks() {
+    let (mut net, me, conn) = survival_conn(5);
+    let world = round(&mut net).world.clone();
+    let clear = |p: Vec2| world.solids.iter().all(|s| s.shape.distance(p) > 0.6);
+    let (center, start) = world
+        .water
+        .iter()
+        .find_map(|w| {
+            let Footprint::Circle { center, radius } = *w else {
+                return None;
+            };
+            let out = Vec2::new(1.0, 0.0);
+            let line = (0..=20).all(|i| clear(center + out * (radius + i as f32 * 0.1)));
+            line.then_some((center, center + out * (radius + 2.0)))
+        })
+        .expect("a pond open to the east");
+    put(&mut net, me, start);
+    hider_mut(&mut net, me).vitals.water = 0.3;
+    let mut input = Input {
+        mv: Vec2::new(1.0, 0.0),
+        yaw: crate::geom::yaw_toward(center - start),
+        ..Input::default()
+    };
+    let now = net.room.now().0;
+    for t in 1..=20 {
+        input.tick = Tick(now + t);
+        input.mv.x = if t <= 15 { 1.0 } else { 0.0 };
+        net.send(conn, &ClientMsg::Input(input));
+        net.tick();
+        let body = hider_mut(&mut net, me).state.body;
+        assert!(!world.in_water(body.pos, body.y), "{body:?}");
+    }
+    let v = hider_mut(&mut net, me);
+    assert!(v.state.body.pos.distance(start) > 1.0, "walked up to it");
+    assert_eq!(v.state.busy, Some(Busy::Drinking));
+    net.ticks(secs(3));
+    assert!(hider_mut(&mut net, me).vitals.water > 0.9, "and filled up");
 }
 
 #[test]
@@ -2773,6 +2870,7 @@ fn a_crocodile_in_the_water_is_hidden_from_rivals_until_they_come_close() {
         status: Status::Active,
         armed: None,
         district: None,
+        busy: None,
     };
     // Even ids are crocodiles.
     let croc = state(2, Role::Seeker, Vec2::ZERO);
@@ -3010,4 +3108,41 @@ fn sitting_out_in_the_lobby_is_refused() {
     net.join(1, None);
     net.send(1, &ClientMsg::SitOut);
     assert_eq!(refusals(&net.take(1)), [Refusal::NotInRound]);
+}
+
+#[test]
+fn a_round_drops_everyone_slowly_near_the_middle_and_a_hunger_games_does_not() {
+    let mut net = Net::new(3);
+    net.join(1, None);
+    net.configure(
+        1,
+        LobbyConfig {
+            hide_secs: 15,
+            ..config(1, 7)
+        },
+    );
+    net.send(1, &ClientMsg::Start);
+    let half = round(&mut net).world.bounds.max;
+    for a in net.room.avatars() {
+        assert_eq!(a.body, physics::dropped(a.body.pos));
+        assert!(a.body.pos.x.abs() <= half.x * 0.5 && a.body.pos.y.abs() <= half.y * 0.5);
+    }
+    net.ticks(secs(3));
+    assert!(net.room.avatars().iter().all(|a| a.body.glide), "slowly");
+    net.ticks(secs(2));
+    for a in net.room.avatars() {
+        assert!(!a.body.glide && a.body.y < 1.5, "down: {:?}", a.body);
+    }
+
+    let mut net = Net::new(3);
+    net.join(1, None);
+    net.configure(
+        1,
+        LobbyConfig {
+            mode: Mode::Hunger,
+            ..config(1, 3)
+        },
+    );
+    net.send(1, &ClientMsg::Start);
+    assert!(net.room.avatars().iter().all(|a| a.body.y == 0.0));
 }

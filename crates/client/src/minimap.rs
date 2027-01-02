@@ -1,5 +1,5 @@
-//! The HUD's minimap: who can hurt you nearby, and the walls and safe zone
-//! around you, turned with the camera.
+//! The HUD's minimap: who can hurt you nearby, and the walls, safe zone,
+//! water, and ripe food around you, turned with the camera.
 //!
 //! Most of it is in local metres: you stand at the origin, the camera looks
 //! up the screen (-y), and strafe-right is +x. Values are rounded to 0.1 m so
@@ -44,8 +44,12 @@ pub struct Minimap {
     /// How far the map reaches, in metres.
     pub range: f32,
     pub blips: Vec<Blip>,
+    /// Springs and ripe food in reach, while you have meters to fill.
+    pub supplies: Vec<Supply>,
     /// The walls near you, in world metres.
-    pub walls: Vec<Wall>,
+    pub walls: Vec<Patch>,
+    /// The open water near you, in world metres.
+    pub water: Vec<Patch>,
     /// World metres to the disc's units, as SVG's `matrix(a b c d e f)`:
     /// it follows you and turns with the camera.
     pub frame: [f32; 6],
@@ -74,7 +78,21 @@ pub enum BlipKind {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Serialize)]
-pub enum Wall {
+pub struct Supply {
+    pub x: f32,
+    pub y: f32,
+    pub kind: SupplyKind,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum SupplyKind {
+    Water,
+    Food,
+}
+
+/// Ground covered by a wall or by water.
+#[derive(Copy, Clone, Debug, PartialEq, Serialize)]
+pub enum Patch {
     Rect([[f32; 2]; 4]),
     Disc { x: f32, y: f32, r: f32 },
 }
@@ -167,14 +185,11 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
     // cell's centre, which is never more than CELL / sqrt(2) away.
     let cell = cell_of(me.body.pos);
     let world_m = |p: Vec2| [round(p.x), round(p.y)];
-    let walls = world
-        .solids
-        .iter()
-        .filter(|s| s.shape.distance(cell) <= reach + CELL)
-        .map(|s| match s.shape {
+    let patch = |shape: Footprint| {
+        (shape.distance(cell) <= reach + CELL).then(|| match shape {
             Footprint::Aabb(_) | Footprint::Segment { .. } => {
-                let b = s.shape.bounds();
-                Wall::Rect([
+                let b = shape.bounds();
+                Patch::Rect([
                     world_m(b.min),
                     world_m(Vec2::new(b.max.x, b.min.y)),
                     world_m(b.max),
@@ -183,12 +198,28 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
             }
             Footprint::Circle { center, radius } => {
                 let [x, y] = world_m(center);
-                Wall::Disc {
+                Patch::Disc {
                     x,
                     y,
                     r: round(radius),
                 }
             }
+        })
+    };
+    let walls = world.solids.iter().filter_map(|s| patch(s.shape)).collect();
+    let water = world.water.iter().filter_map(|&w| patch(w)).collect();
+
+    let springs = world.springs.iter().map(|s| (s.center, SupplyKind::Water));
+    let food = view
+        .food
+        .iter()
+        .map(|f| (Vec2::new(f.at.x, f.at.z), SupplyKind::Food));
+    let supplies = springs
+        .chain(food)
+        .filter(|(p, _)| view.vitals.is_some() && p.distance(me.body.pos) <= reach)
+        .map(|(p, kind)| {
+            let [x, y] = local(p);
+            Supply { x, y, kind }
         })
         .collect();
 
@@ -234,7 +265,9 @@ pub fn build(view: &ViewState<'_>, yaw: f32) -> Option<Minimap> {
     Some(Minimap {
         range: reach,
         blips,
+        supplies,
         walls,
+        water,
         frame,
         land,
         safe,
@@ -294,30 +327,57 @@ pub fn ground(map: &Minimap) -> String {
     s
 }
 
-/// The walls in world metres, for a group transformed by `frame`.
-pub fn walls(walls: &[Wall]) -> String {
+/// The water, then the walls over it, in world metres, for a group
+/// transformed by `frame`.
+pub fn terrain(map: &Minimap) -> String {
     let mut s = String::new();
-    for w in walls {
-        match w {
-            Wall::Rect(c) => {
-                let _ = write!(
+    for (patches, class, fill) in [
+        (&map.water, "water", "#2f7fc4"),
+        (&map.walls, "wall", "#5b616b"),
+    ] {
+        for p in patches {
+            let _ = match p {
+                Patch::Rect(c) => write!(
                     s,
-                    r##"<polygon class="wall" points="{}" fill="#5b616b" fill-opacity="0.85"/>"##,
+                    r#"<polygon class="{class}" points="{}" fill="{fill}" fill-opacity="0.85"/>"#,
                     points(c, 1.0)
-                );
-            }
-            Wall::Disc { x, y, r } => {
-                let _ = write!(
+                ),
+                Patch::Disc { x, y, r } => write!(
                     s,
-                    r##"<circle class="wall" cx="{x}" cy="{y}" r="{r}" fill="#5b616b" fill-opacity="0.85"/>"##
-                );
-            }
+                    r#"<circle class="{class}" cx="{x}" cy="{y}" r="{r}" fill="{fill}" fill-opacity="0.85"/>"#
+                ),
+            };
         }
     }
     s
 }
 
-/// The SVG transform that places `walls` on the disc.
+/// A blue drop at each spring and a yellow diamond at each ripe food, over
+/// the walls and under everyone. Their shapes tell them apart without
+/// colour.
+pub fn supplies(map: &Minimap) -> String {
+    let k = scale(map);
+    let mut s = String::new();
+    for p in &map.supplies {
+        let (class, shape, fill) = match p.kind {
+            SupplyKind::Water => (
+                "spring",
+                "M0 -2.6C1 -1 1.7 -0.3 1.7 0.7A1.7 1.7 0 0 1 -1.7 0.7C-1.7 -0.3 -1 -1 0 -2.6Z",
+                "#4db8ff",
+            ),
+            SupplyKind::Food => ("food", "M0 -1.6L1.6 0L0 1.6L-1.6 0Z", "#ffd23f"),
+        };
+        let _ = write!(
+            s,
+            r##"<path class="{class}" d="{shape}" transform="translate({} {})" fill="{fill}" stroke="#10151c" stroke-width="0.4"/>"##,
+            round(p.x * k),
+            round(p.y * k)
+        );
+    }
+    s
+}
+
+/// The SVG transform that places `terrain` on the disc.
 pub fn frame(map: &Minimap) -> String {
     let [a, b, c, d, e, f] = map.frame;
     format!("matrix({a} {b} {c} {d} {e} {f})")
@@ -412,6 +472,7 @@ mod tests {
             armed: None,
             costume: Costume::Person,
             district: None,
+            busy: None,
         }
     }
 
@@ -474,10 +535,11 @@ mod tests {
     /// The whole map as the HUD stacks it.
     fn svg(map: &Minimap) -> String {
         format!(
-            r#"{BACKDROP}<g clip-path="url(#minimap-clip)">{}<g transform="{}">{}</g>{}</g>{}"#,
+            r#"{BACKDROP}<g clip-path="url(#minimap-clip)">{}<g transform="{}">{}</g>{}{}</g>{}"#,
             ground(map),
             frame(map),
-            walls(&map.walls),
+            terrain(map),
+            supplies(map),
             people(map),
             rim(map)
         )
@@ -611,6 +673,7 @@ mod tests {
         let world = World::open(SceneKind::Park);
         let tribute = |id, district: Option<u8>, pos| AvatarView {
             district: district.map(District),
+            busy: None,
             ..avatar(id, Role::Hider, Status::Active, pos)
         };
         let kinds = |mine| {
@@ -663,7 +726,7 @@ mod tests {
         let mut v = view(&world, Mode::Royale, hider(), vec![]);
         let map = build(&v, YAW).unwrap();
         assert_eq!(map.walls.len(), 1, "the far pillar is off the map");
-        let Wall::Disc { x, y, r } = map.walls[0] else {
+        let Patch::Disc { x, y, r } = map.walls[0] else {
             panic!("a disc");
         };
         let [x, y] = local(&map, [x, y]);
@@ -709,6 +772,52 @@ mod tests {
             Safe::Beyond(0.0),
             "straight ahead"
         );
+    }
+
+    #[test]
+    fn springs_open_water_and_ripe_food_in_reach_are_on_the_map() {
+        let mut world = World::open(SceneKind::Park);
+        let far = range(SceneKind::Park) + 2.0 * CELL;
+        let spring = |d| game::Spring {
+            center: at(facing(YAW), d),
+            radius: 1.0,
+        };
+        let pond = |d| Footprint::Circle {
+            center: at(right(YAW), d),
+            radius: 2.0,
+        };
+        let food = |d| game::Food {
+            at: game::Vec3::new(at(right(YAW), d).x, 0.0, at(right(YAW), d).y),
+            dish: game::Dish::Apple,
+        };
+        world.springs = vec![spring(10.0), spring(far)];
+        world.water = vec![pond(6.0), pond(far)];
+        // One spot is eaten bare: only the ripe ones are in the view.
+        world.food = vec![food(4.0), food(8.0), food(far)];
+        let mut v = view(&world, Mode::Classic, hider(), vec![]);
+        v.food = vec![food(8.0), food(far)];
+        v.vitals = Some(game::Vitals::FULL);
+        let map = build(&v, YAW).unwrap();
+        let [drop, apple] = map.supplies[..] else {
+            panic!("one of each: {:?}", map.supplies);
+        };
+        assert_eq!(
+            (drop.kind, apple.kind),
+            (SupplyKind::Water, SupplyKind::Food)
+        );
+        assert!(near(drop.x, 0.0) && near(drop.y, -10.0), "{drop:?}");
+        assert!(near(apple.x, 8.0) && near(apple.y, 0.0), "{apple:?}");
+        let [Patch::Disc { x, y, r }] = map.water[..] else {
+            panic!("the near pond: {:?}", map.water);
+        };
+        let [x, y] = local(&map, [x, y]);
+        assert!(
+            (x - 6.0).abs() < 0.1 && y.abs() < 0.1 && r == 2.0,
+            "{x} {y}"
+        );
+
+        v.vitals = None;
+        assert_eq!(build(&v, YAW).unwrap().supplies, [], "nothing to fill");
     }
 
     #[test]
@@ -853,10 +962,27 @@ mod tests {
                     close: false,
                 },
             ],
+            supplies: vec![
+                Supply {
+                    x: 4.0,
+                    y: 6.0,
+                    kind: SupplyKind::Water,
+                },
+                Supply {
+                    x: -8.0,
+                    y: 2.0,
+                    kind: SupplyKind::Food,
+                },
+            ],
+            water: vec![Patch::Disc {
+                x: 9.0,
+                y: 9.0,
+                r: 3.0,
+            }],
             frame: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             walls: vec![
-                Wall::Rect([[1.0, 1.0], [3.0, 1.0], [3.0, 2.0], [1.0, 2.0]]),
-                Wall::Disc {
+                Patch::Rect([[1.0, 1.0], [3.0, 1.0], [3.0, 2.0], [1.0, 2.0]]),
+                Patch::Disc {
                     x: -6.0,
                     y: -6.0,
                     r: 1.5,
@@ -875,6 +1001,11 @@ mod tests {
         );
         assert_eq!(s.matches(r#"class="ally""#).count(), 1);
         assert_eq!(s.matches(r#"class="wall""#).count(), 2);
+        assert_eq!(s.matches(r#"class="water""#).count(), 1);
+        for (class, at) in [("spring", "4 6"), ("food", "-8 2")] {
+            assert_eq!(s.matches(&format!(r#"class="{class}""#)).count(), 1);
+            assert!(s.contains(&format!("translate({at})")), "{class}: {s}");
+        }
         assert!(s.contains("stroke-dasharray"), "the zone edge is dashed");
         assert!(
             s.contains(r#"x="31" y="0""#),

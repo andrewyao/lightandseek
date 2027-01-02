@@ -1,8 +1,8 @@
 //! Trees with canopies you can climb into from a launch pad, bushes,
-//! hedges, benches, and ponds you cannot wade, as many of each as the
+//! hedges, benches, and ponds to drink from, as many of each as the
 //! park's size holds.
 
-use super::{Aabb2, Builder, Material, Paint, Shape, Vec2, Vec3, paint};
+use super::{Aabb2, Builder, Material, Paint, Shape, Vec2, paint};
 
 const TRUNK: Paint = paint([110, 78, 52], Material::Wood);
 const LEAVES: [Paint; 3] = [
@@ -16,7 +16,6 @@ const BUSH: [Paint; 2] = [
 ];
 const HEDGE: Paint = paint([52, 104, 52], Material::Foliage);
 const BENCH: Paint = paint([150, 104, 64], Material::Wood);
-const WATER: Paint = paint([70, 130, 190], Material::Water);
 
 pub(super) fn build(b: &mut Builder) {
     b.perimeter(1.4, HEDGE);
@@ -26,21 +25,12 @@ pub(super) fn build(b: &mut Builder) {
         let Some(pond) = b.place(area, Vec2::new(r, r), 3.0) else {
             continue;
         };
-        // Drawn at the surface but solid a little higher, so a step cannot
-        // wade in.
-        b.solid(
-            super::Footprint::Circle {
-                center: pond,
-                radius: r,
-            },
-            crate::physics::STEP_UP + 0.05,
-        );
-        b.deco(
-            Shape::Cylinder,
-            Vec3::new(pond.x, 0.025, pond.y),
-            Vec3::new(r * 2.0, 0.05, r * 2.0),
-            WATER,
-        );
+        b.water.push(super::Footprint::Circle {
+            center: pond,
+            radius: r,
+        });
+        b.keep_out
+            .push(Aabb2::centered(pond, Vec2::new(r, r)).grow(1.0));
     }
 
     for _ in 0..b.dense(4, 6) {

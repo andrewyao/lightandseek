@@ -1,20 +1,20 @@
 //! A frame of the game as the engine draws it: props and avatars as lit
-//! shapes, the seeker's catch wedge, water toys on racks and in hand, a
+//! shapes, the seeker's torch and lettered shirt, water toys on racks and in hand, a
 //! shooter's aim cone and shots in flight, and each scene's sky and ground.
 //!
 //! `game::Vec2(x, y)` is world `(x, 0, y)`; both crates put yaw 0 on +Z.
 
-use game::rules::{CATCH_DIST, CATCH_HALF_ANGLE, PEDESTAL_RADIUS, Tuning};
+use game::rules::{PEDESTAL_RADIUS, Tuning};
 use game::{
-    AvatarView, Beast, Body, Costume, Flask, Food, Hazard, Mode, Phase, PlayerId, Projectile, Rack,
-    Role, SceneKind, Status, Vec2, ViewState, Weapon, World, Zone,
+    AvatarView, Beast, Body, Busy, Costume, Flask, Food, Hazard, Mode, Phase, PlayerId, Projectile,
+    Rack, Role, SceneKind, Status, Vec2, ViewState, Weapon, World, Zone,
 };
 use glam::{Mat3, Mat4, Quat, Vec3};
 use lightrender::figure::{self, Character, Cut, Figure, Joint, Outfit, Paint, Pose};
 use lightrender::scene::{aimed, along, placed, rod};
 use lightrender::{
     Environment, FollowCamera, Grade, Instance, Material, Placed, PointLight, SceneDraw, Shape,
-    View, Wedge, facing,
+    Veil, View, Wedge, facing,
 };
 
 use crate::gait::{self, Gaits};
@@ -24,7 +24,6 @@ use crate::scenery;
 pub const SEEKER: [f32; 3] = [0.9, 0.16, 0.12];
 /// A frozen hider's colour, whoever it is.
 pub const ICE: [f32; 3] = [0.15, 0.55, 0.95];
-const WEDGE: [f32; 4] = [0.95, 0.05, 0.05, 0.8];
 const AIM: [f32; 4] = [1.0, 0.85, 0.2, 0.22];
 /// Shots fly at chest height; they are drawn this much higher, where the
 /// toy is held as it is aimed.
@@ -66,6 +65,15 @@ const MAX_PEDESTALS: usize = 256;
 const DANGER: [f32; 3] = [1.0, 0.12, 0.1];
 /// The zone's edge is drawn as glowing strips this wide.
 const EDGE_WIDTH: f32 = 0.15;
+/// Its sides and ceiling are filled with this much of the same red.
+const EDGE_FILL: f32 = 0.35;
+/// The fill hangs this far inside the edge. Until the zone starts to close
+/// its edge is the world's own walls, and a fill level with them flickers.
+const EDGE_INSET: f32 = 0.05;
+/// A dish wider than this across is held this wide, to see its eater past.
+const HANDFUL: f32 = 0.26;
+/// How far down a dish is eaten by its last bite.
+const LEFTOVER: f32 = 0.5;
 /// Rings rise off each pad, this many at once, each over this long.
 const PAD_RINGS: usize = 3;
 const RING_MS: f64 = 1200.0;
@@ -157,10 +165,10 @@ fn joint_at(figure: &Figure, joint: Joint) -> Vec3 {
     figure::joint(figure, joint).map_or(figure.feet, |j| j.translation.into())
 }
 
-/// What `figure` holds in its right hand, pointing ahead, and as it aims,
-/// along the line from there to its outstretched left. A body without hands
-/// holds nothing.
-fn held(figure: &Figure, weapon: Weapon) -> Vec<Instance> {
+/// `toy` in `figure`'s right hand, pointing ahead, and as it aims, along
+/// the line from there to its outstretched left. A body without hands holds
+/// nothing.
+fn held(figure: &Figure, toy: Vec<Instance>) -> Vec<Instance> {
     if !figure.character.has_hands() {
         return Vec::new();
     }
@@ -169,7 +177,7 @@ fn held(figure: &Figure, weapon: Weapon) -> Vec<Instance> {
     let ahead = facing(figure.yaw);
     let aim = gait::aim(&figure.pose).clamp(0.0, 1.0);
     let dir = ahead.lerp((reach - hand).normalize_or(ahead), aim);
-    placed(aimed(hand, dir), models::arm(weapon)).collect()
+    placed(aimed(hand, dir), toy).collect()
 }
 
 /// A player's colour for this round: red when seeking, else fixed by id.
@@ -235,6 +243,11 @@ fn dressed(id: PlayerId, top: [f32; 3]) -> Paint {
         hairdo: (n / 2 % 2) as u8,
         ..Paint::default()
     }
+}
+
+/// `a`'s clothes, its top dimmed while it is out of action.
+fn dim(a: &AvatarView) -> Paint {
+    dressed(a.id, color(a.id, a.role).map(|c| c * DOWN_SHADE))
 }
 
 /// What `id` wears while frozen: the same clothes, each iced its own shade
@@ -349,6 +362,23 @@ fn gear(figure: &Figure, costume: Costume) -> Vec<Instance> {
         }
         _ => Vec::new(),
     }
+}
+
+/// "SEEKER" across the chest of `figure`'s shirt, and across its back
+/// unless a hunter's pack covers it. An animal wears no shirt.
+fn lettered(figure: &Figure, costume: Costume) -> Vec<Instance> {
+    let Some(chest) = figure::joint(figure, Joint::Chest) else {
+        return Vec::new();
+    };
+    let sides = [
+        (models::CHEST, true),
+        (models::BACK, costume != Costume::Hunter),
+    ];
+    sides
+        .into_iter()
+        .filter(|&(_, bare)| bare)
+        .flat_map(|(side, _)| placed(Mat4::from(chest), models::seeker(side)))
+        .collect()
 }
 
 const SCALES: [f32; 3] = [0.27, 0.34, 0.17];
@@ -482,6 +512,8 @@ pub fn feet(body: Body) -> Vec3 {
     Vec3::new(body.pos.x, body.y, body.pos.y)
 }
 
+/// How long a person's leg is, from hip to ankle.
+const LEG: f32 = 0.45;
 /// How deep a crocodile lies in water.
 const SUNK: f32 = 0.22;
 /// A dead crocodile rolls belly-up about its middle, this high off its
@@ -758,6 +790,9 @@ pub struct Scene {
     pub models: Vec<Placed>,
     pub figures: Vec<Figure>,
     pub wedges: Vec<Wedge>,
+    pub veils: Vec<Veil>,
+    /// Food in someone's hand, so no longer on the ground.
+    pub carried: Vec<Food>,
     pub lights: Vec<PointLight>,
     pub env: Environment,
     /// The clock water ripples by, in seconds.
@@ -766,8 +801,8 @@ pub struct Scene {
 
 impl Scene {
     /// Adds ripe `food`, full `flasks`, stocked `racks`, and the edge of
-    /// `zone`: red strips on the ground along its sides and a red frame at
-    /// its ceiling.
+    /// `zone`: its sides and ceiling filled with translucent red, framed by
+    /// red strips on the ground and round the ceiling.
     pub fn with_supplies(
         mut self,
         zone: Option<Zone>,
@@ -785,12 +820,9 @@ impl Scene {
             self.instances
                 .extend(placed(Mat4::from_translation(at), bottle(f.potion)));
         }
-        for f in food {
-            let at = Vec3::new(f.at.x, f.at.y, f.at.z);
-            // Each spot turned its own way, fixed by where it lies.
-            let yaw = (at.x * 12.9898 + at.z * 78.233).sin() * std::f32::consts::PI;
-            let place = Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), at);
-            self.instances.extend(placed(place, dish(f.dish)));
+        for f in food.iter().filter(|f| !self.carried.contains(f)) {
+            self.instances
+                .extend(served(f, Vec3::new(f.at.x, f.at.y, f.at.z), 1.0));
         }
         let Some(z) = zone.filter(|z| !z.is_whole()) else {
             return self;
@@ -809,6 +841,28 @@ impl Scene {
                         .with_material(Material::Glow),
                 );
             }
+        }
+        let inside = |d: f32| (d - EDGE_INSET).max(0.0);
+        let (wx, wz, top) = (inside(hx), inside(hz), inside(z.ceiling));
+        let corner = |x: f32, y: f32, z: f32| Vec3::new(cx + x * wx, y, cz + z * wz);
+        let around = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let side = |i: usize| {
+            let ([ax, az], [bx, bz]) = (around[i], around[(i + 1) % 4]);
+            [
+                corner(ax, 0.0, az),
+                corner(bx, 0.0, bz),
+                corner(bx, top, bz),
+                corner(ax, top, az),
+            ]
+        };
+        let lid = around.map(|[x, z]| corner(x, top, z));
+        let [r, g, b] = DANGER;
+        for [p, q, s, t] in (0..4).map(side).chain([lid]) {
+            self.veils
+                .extend([[p, q, s], [p, s, t]].map(|corners| Veil {
+                    corners,
+                    color: [r, g, b, EDGE_FILL],
+                }));
         }
         self
     }
@@ -928,22 +982,9 @@ impl Scene {
         self
     }
 
-    /// Stretches every seeker's catch wedge to `catch_dist`, the round's
-    /// real reach under the lobby's balance.
-    pub fn with_reach(mut self, catch_dist: f32) -> Scene {
-        for w in self.wedges.iter_mut().filter(|w| w.color == WEDGE) {
-            w.radius = catch_dist;
-        }
-        self
-    }
-
-    /// Fits the scene to `mode`. Nobody catches by hand in a combat mode,
-    /// so no catch wedges. In a war every hider wears its side's blue
+    /// Fits the scene to `mode`. In a war every hider wears its side's blue
     /// against the seekers' red.
     pub fn with_mode(mut self, mode: Mode) -> Scene {
-        if mode.combat() {
-            self.wedges.retain(|w| w.color != WEDGE);
-        }
         if mode == Mode::Warfront {
             let red = [SEEKER, SEEKER.map(|c| c * DOWN_SHADE)];
             for f in self
@@ -1026,12 +1067,59 @@ impl Scene {
             models: &self.models,
             figures: &self.figures,
             wedges: &self.wedges,
-            veils: &[],
+            veils: &self.veils,
             lights: &self.lights,
             env: self.env,
             seconds: self.seconds,
         }
     }
+}
+
+/// `food` standing at `at`, `size` times as big as it grows. Each
+/// spot's is turned its own way, fixed by where it lies.
+fn served(food: &Food, at: Vec3, size: f32) -> impl Iterator<Item = Instance> {
+    let yaw = (food.at.x * 12.9898 + food.at.z * 78.233).sin() * std::f32::consts::PI;
+    let turn = Quat::from_rotation_y(yaw);
+    placed(
+        Mat4::from_scale_rotation_translation(Vec3::splat(size), turn, at),
+        dish(food.dish),
+    )
+}
+
+/// How far across `food` is on the ground.
+fn across(food: &Food) -> f32 {
+    let reach = |i: &Instance| {
+        let half = i.model.transform_vector3(Vec3::splat(0.5)).abs();
+        let at = i.model.w_axis.truncate().abs() + half;
+        at.x.max(at.z)
+    };
+    2.0 * dish(food.dish).iter().map(reach).fold(0.0, f32::max)
+}
+
+/// What `a` is eating as `figure`, once `gaits` has it in hand: the food,
+/// where it is on its way from the ground to the mouth, and how much is left.
+fn morsel(
+    world: &World,
+    a: &AvatarView,
+    figure: &Figure,
+    gaits: &Gaits,
+) -> Option<(Food, Vec3, f32)> {
+    let Some(Busy::Eating { spot }) = a.busy else {
+        return None;
+    };
+    let food = *world.food.get(usize::from(spot))?;
+    let (seconds, lift) = gaits.meal(a.id)?;
+    let hand = figure::joint(figure, Joint::LeftHand)?;
+    let ground = Vec3::new(food.at.x, food.at.y, food.at.z);
+    let meal = food.dish.eat_ticks() as f32 * game::rules::DT;
+    let held = (HANDFUL / across(&food)).min(1.0);
+    let size = 1.0 + (held - 1.0) * lift;
+    let eaten = (seconds / meal).clamp(0.0, 1.0);
+    Some((
+        food,
+        ground.lerp(hand.translation.into(), lift),
+        size * (1.0 - (1.0 - LEFTOVER) * eaten),
+    ))
 }
 
 /// Every avatar in `view`: yours, predicted, then everyone else.
@@ -1040,10 +1128,11 @@ pub fn avatars(view: &ViewState<'_>) -> Vec<AvatarView> {
 }
 
 /// `world` with `avatars` standing in it, each mid-stride as `gaits` has
-/// it. The downed and dead lie where they fell; the caught who left are not
-/// drawn, and neither is `hidden`'s figure, though a seeker's wedge still
-/// is. Frozen hiders stand in ice, and only seekers on the hunt carry a
-/// wedge.
+/// it. The downed and dead lie where they fell, and the caught sit where
+/// they were caught; those out that `gaits` does not follow are not drawn,
+/// and neither is `hidden`'s figure. Frozen hiders stand in ice. A seeker's
+/// shirt says so, and one on the hunt with nothing else in hand carries a
+/// torch.
 pub fn scene(
     world: &World,
     avatars: &[AvatarView],
@@ -1073,9 +1162,10 @@ pub fn scene(
         wedges.extend(pad_rings(at, d.radius, gaits.at_ms()));
     }
     let mut figures = Vec::new();
+    let mut carried = Vec::new();
     for a in avatars {
         let pose = gaits.pose(a.id);
-        if a.status.is_out() && pose.fallen == 0.0 {
+        if a.status.is_out() && !gaits.follows(a.id) {
             continue;
         }
         let feet = feet(a.body);
@@ -1092,13 +1182,12 @@ pub fn scene(
         } else if hidden != Some(a.id) {
             let figure = Figure {
                 character: character(a.id, a.costume),
-                feet,
+                feet: feet - Vec3::Y * gaits.seat(a.id) * LEG,
                 yaw: a.body.yaw,
                 paint: match a.status {
                     Status::Frozen => iced(a.id),
-                    Status::Down { .. } => {
-                        dressed(a.id, color(a.id, a.role).map(|c| c * DOWN_SHADE))
-                    }
+                    Status::Down { .. } => dim(a),
+                    Status::Caught if pose.fallen == 0.0 => dim(a),
                     _ => dressed(a.id, color(a.id, a.role)),
                 },
                 pose,
@@ -1116,19 +1205,25 @@ pub fn scene(
             let fall = Mat4::from(figure::toppled(&figure));
             if let Some(weapon) = a.armed {
                 let drop = dropped(&upright, pose.fallen);
-                instances.extend(placed(drop, held(&upright, weapon)));
+                instances.extend(placed(drop, held(&upright, models::arm(weapon))));
+            } else if a.role == Role::Seeker && a.status == Status::Active {
+                instances.extend(held(&upright, models::torch()));
+            }
+            if a.body.glide {
+                let hand = joint_at(&figure, Joint::RightHand);
+                instances.extend(umbrella(hand, color(a.id, a.role)));
+            }
+            if a.role == Role::Seeker {
+                instances.extend(placed(fall, lettered(&upright, a.costume)));
             }
             instances.extend(placed(fall, gear(&upright, a.costume)));
+            if let Some((food, at, size)) = morsel(world, a, &figure, gaits)
+                && !carried.contains(&food)
+            {
+                instances.extend(served(&food, at, size));
+                carried.push(food);
+            }
             figures.push(figure);
-        }
-        if a.role == Role::Seeker && a.status == Status::Active {
-            wedges.push(Wedge {
-                center: feet + Vec3::Y * 0.02,
-                yaw: a.body.yaw,
-                half_angle: CATCH_HALF_ANGLE,
-                radius: CATCH_DIST,
-                color: WEDGE,
-            });
         }
     }
     Scene {
@@ -1136,12 +1231,29 @@ pub fn scene(
         models,
         figures,
         wedges,
+        veils: Vec::new(),
+        carried,
         lights: scenery::lights(world),
         env: environment(world.kind),
         // Wrapped, so f32 keeps sub-frame precision in a long session.
         seconds: (gaits.at_ms() / 1000.0 % 3600.0) as f32,
     }
 }
+
+/// The open umbrella a player drifts down under, its handle in `hand`.
+fn umbrella(hand: Vec3, color: [f32; 3]) -> Vec<Instance> {
+    let part =
+        |shape, up: f32, size, color| Instance::new(shape, hand + Vec3::Y * up, size, 0.0, color);
+    let pale = color.map(|c| c + (1.0 - c) * 0.6);
+    vec![
+        part(Shape::Cylinder, 0.4, Vec3::new(0.03, 0.95, 0.03), WOODEN),
+        part(Shape::Cone, 0.88, Vec3::new(1.5, 0.4, 1.5), color),
+        part(Shape::Cone, 0.99, Vec3::new(0.75, 0.2, 0.75), pale),
+        part(Shape::Sphere, 1.1, Vec3::splat(0.07), WOODEN),
+    ]
+}
+
+const WOODEN: [f32; 3] = [0.45, 0.3, 0.18];
 
 /// Translucent rings rising off a pad at `at` and fading as they go.
 fn pad_rings(at: Vec3, radius: f32, now_ms: f64) -> impl Iterator<Item = Wedge> {
@@ -1257,6 +1369,7 @@ mod tests {
             armed: None,
             costume: Costume::Person,
             district: None,
+            busy: None,
         }
     }
 
@@ -1345,16 +1458,15 @@ mod tests {
     }
 
     #[test]
-    fn the_seeker_is_red_with_a_catch_wedge_and_the_caught_are_not_drawn() {
+    fn the_seeker_is_red_with_nothing_drawn_on_the_ground_ahead() {
         art::installed();
         art::installed();
         let world = World::open(SceneKind::City);
         let seeker = avatar(1, Role::Seeker, Status::Active, Vec2::new(2.0, -1.0));
         let hider = avatar(2, Role::Hider, Status::Active, Vec2::new(5.0, 5.0));
-        let caught = avatar(3, Role::Hider, Status::Caught, Vec2::new(-5.0, 0.0));
-        let s = scene(&world, &[seeker, hider, caught], None, &Gaits::default());
+        let s = scene(&world, &[seeker, hider], None, &Gaits::default());
 
-        assert_eq!(s.figures.len(), 2, "no caught figure");
+        assert_eq!(s.figures.len(), 2);
         assert_eq!(s.figures[0].paint.top, SEEKER);
         assert_eq!(s.figures[0].feet, Vec3::new(2.0, 0.0, -1.0));
         assert_eq!(s.figures[0].yaw, 0.5);
@@ -1364,18 +1476,120 @@ mod tests {
             "neighbouring ids wear different bodies"
         );
 
-        assert_eq!(s.wedges.len(), 1);
-        let w = s.wedges[0];
-        assert_eq!(
-            (w.radius, w.half_angle, w.yaw),
-            (CATCH_DIST, CATCH_HALF_ANGLE, 0.5)
-        );
-        assert!(w.center.x == 2.0 && w.center.z == -1.0);
-        assert!(w.color[0] > 0.9 && w.color[1] < 0.1);
+        assert!(s.wedges.is_empty());
     }
 
     #[test]
-    fn frozen_hiders_stand_in_ice_and_turning_seekers_carry_no_wedge_yet() {
+    fn the_caught_sit_on_the_ground_dimmed_and_caught_animals_are_not_drawn() {
+        art::installed();
+        let world = World::open(SceneKind::City);
+        let caught = avatar(3, Role::Hider, Status::Caught, Vec2::new(-5.0, 0.0));
+        let mut deer = avatar(4, Role::Hider, Status::Caught, Vec2::ZERO);
+        deer.costume = Costume::Beast(Beast::Deer);
+        let mut gaits = Gaits::default();
+        gaits.update(&[caught, deer], Mode::Classic, 0.0);
+        let s = scene(&world, &[caught, deer], None, &gaits);
+        assert_eq!(s.figures.len(), 1, "the kid, not the deer");
+        let f = &s.figures[0];
+        let up = color(caught.id, Role::Hider);
+        assert_eq!(f.paint.top, up.map(|c| c * DOWN_SHADE));
+        let hips = joint_at(f, Joint::Hips).y;
+        assert!((0.03..0.15).contains(&hips), "hips at {hips}");
+        for foot in [Joint::LeftFoot, Joint::RightFoot] {
+            let y = joint_at(f, foot).y;
+            assert!((0.0..0.12).contains(&y), "{foot:?} at {y}");
+        }
+    }
+
+    #[test]
+    fn food_being_eaten_leaves_the_ground_for_the_hand() {
+        art::installed();
+        let mut world = World::open(SceneKind::Park);
+        let food = |x| Food {
+            at: game::Vec3::new(x, 0.0, 0.3),
+            dish: Dish::Cookie,
+        };
+        world.food = vec![food(0.0), food(9.0)];
+        let start = avatar(1, Role::Hider, Status::Active, Vec2::ZERO);
+        let drawn = |busy: Option<Busy>| {
+            let a = AvatarView { busy, ..start };
+            let mut gaits = Gaits::default();
+            gaits.update(&[start], Mode::Classic, 0.0);
+            for f in 1..=60 {
+                gaits.update(&[a], Mode::Classic, f64::from(f) * 1000.0 / 60.0);
+            }
+            scene(&world, &[a], None, &gaits).with_supplies(None, &world.food, &[], &[])
+        };
+        let parts = dish(Dish::Cookie).len();
+        let near = |s: &Scene| -> Vec<f32> {
+            let here = s.instances.iter().map(centre).filter(|c| c.x < 5.0);
+            here.map(|c| c.y).collect()
+        };
+        let left = near(&drawn(None));
+        assert_eq!(left.len(), parts);
+        assert!(left.iter().all(|&y| y < 0.2), "on the ground: {left:?}");
+        let held = near(&drawn(Some(Busy::Eating { spot: 0 })));
+        assert_eq!(held.len(), parts, "in one place, not two");
+        assert!(held.iter().all(|&y| y > 0.25), "in hand: {held:?}");
+        let nowhere = near(&drawn(Some(Busy::Eating { spot: 200 })));
+        assert_eq!(nowhere, left, "a spot that does not exist");
+    }
+
+    #[test]
+    fn the_zone_is_filled_on_every_side_and_across_the_top() {
+        let world = World::open(SceneKind::Park);
+        let zone = Zone {
+            center: game::Vec2::new(10.0, -4.0),
+            half: game::Vec2::new(30.0, 6.0),
+            ceiling: 5.0,
+        };
+        let base = scene(&world, &[], None, &Gaits::default());
+        let s = base.clone().with_supplies(Some(zone), &[], &[], &[]);
+        let area = |on: &dyn Fn(Vec3) -> bool| -> f32 {
+            let face = s.veils.iter().filter(|v| v.corners.iter().all(|&c| on(c)));
+            face.map(|v| {
+                let [a, b, c] = v.corners;
+                (b - a).cross(c - a).length() / 2.0
+            })
+            .sum()
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+        for (name, got, want) in [
+            ("west", area(&|c| near(c.x, -20.0)), 60.0),
+            ("east", area(&|c| near(c.x, 40.0)), 60.0),
+            ("south", area(&|c| near(c.z, -10.0)), 300.0),
+            ("north", area(&|c| near(c.z, 2.0)), 300.0),
+            ("top", area(&|c| near(c.y, 5.0)), 720.0),
+            ("ground", area(&|c| near(c.y, 0.0)), 0.0),
+        ] {
+            assert!((got - want).abs() <= 0.03 * want, "{name}: {got} of {want}");
+        }
+        assert!(s.veils.iter().all(|v| (0.2..0.6).contains(&v.color[3])));
+        let lobby = base.with_supplies(Some(Zone::EVERYWHERE), &[], &[], &[]);
+        assert!(lobby.veils.is_empty(), "nowhere is dangerous");
+    }
+
+    #[test]
+    fn the_zone_fill_hangs_clear_of_the_worlds_own_walls() {
+        for kind in SceneKind::ALL {
+            let world = World::open(kind);
+            let zone = game::rules::zone(&world, 0.0);
+            let s = scene(&world, &[], None, &Gaits::default());
+            let s = s.with_supplies(Some(zone), &[], &[], &[]);
+            assert!(!s.veils.is_empty());
+            for c in s.veils.iter().flat_map(|v| v.corners) {
+                let gap = (world.bounds.max.x - c.x)
+                    .min(c.x - world.bounds.min.x)
+                    .min(world.bounds.max.y - c.z)
+                    .min(c.z - world.bounds.min.y)
+                    .min(world.ceiling - c.y);
+                assert!(gap > 0.02, "{kind:?}: {c} is {gap} from a wall");
+            }
+        }
+    }
+
+    #[test]
+    fn frozen_hiders_stand_in_ice_and_turning_seekers_carry_no_torch_yet() {
         art::installed();
         art::installed();
         let world = World::open(SceneKind::City);
@@ -1392,20 +1606,61 @@ mod tests {
         assert_eq!(s.figures.len(), 2);
         assert_eq!(s.figures[0].paint.top, ICE);
         assert_eq!(s.figures[1].paint.top, SEEKER);
-        assert!(s.wedges.is_empty());
+        assert!(!s.instances.iter().any(is_lens));
+    }
+
+    fn is_lens(i: &Instance) -> bool {
+        i.color == models::LENS && i.material == Material::Glow
     }
 
     #[test]
-    fn the_catch_wedge_reaches_as_far_as_the_balance_lets_seekers_catch() {
-        art::installed();
+    fn a_seeker_on_the_hunt_carries_a_torch_in_an_empty_hand() {
         art::installed();
         let world = World::open(SceneKind::Park);
-        let seeker = avatar(1, Role::Seeker, Status::Active, Vec2::ZERO);
-        let s = scene(&world, &[seeker], None, &Gaits::default()).with_reach(2.4);
-        let radii: Vec<f32> = s.wedges.iter().map(|w| w.radius).collect();
-        let rings = s.wedges.iter().filter(|w| w.color != WEDGE).count();
-        assert_eq!(radii.iter().filter(|&&r| r == 2.4).count(), 1, "{radii:?}");
-        assert_eq!(rings + 1, s.wedges.len(), "pad rings keep their size");
+        let lenses = |role, armed, costume| {
+            let a = AvatarView {
+                armed,
+                costume,
+                ..avatar(1, role, Status::Active, Vec2::ZERO)
+            };
+            let s = scene(&world, &[a], None, &Gaits::default());
+            let lit = s.instances.iter().filter(|i| is_lens(i));
+            lit.map(centre).collect::<Vec<_>>()
+        };
+        let person = Costume::Person;
+        let torch = lenses(Role::Seeker, None, person);
+        assert_eq!(torch.len(), 1);
+        assert!(torch[0].dot(facing(0.5)) > 0.0, "ahead: {torch:?}");
+        assert!((0.2..0.8).contains(&torch[0].y), "in hand: {torch:?}");
+        assert!(lenses(Role::Seeker, Some(Weapon::Pistol), person).is_empty());
+        assert!(lenses(Role::Hider, None, person).is_empty());
+        let wolf = Costume::Beast(Beast::Wolf);
+        assert!(lenses(Role::Seeker, None, wolf).is_empty());
+    }
+
+    #[test]
+    fn a_seekers_shirt_is_lettered_front_and_back_and_no_one_elses_is() {
+        art::installed();
+        let world = World::open(SceneKind::Park);
+        // How far ahead of the body's middle each stroke lies.
+        let strokes = |role, costume| -> Vec<f32> {
+            let a = AvatarView {
+                costume,
+                ..avatar(1, role, Status::Active, Vec2::ZERO)
+            };
+            let s = scene(&world, &[a], None, &Gaits::default());
+            let ink = s.instances.iter().filter(|i| i.color == models::INK);
+            ink.map(|i| centre(i).dot(facing(0.5))).collect()
+        };
+        let person = strokes(Role::Seeker, Costume::Person);
+        let front = person.iter().filter(|&&d| d > 0.0).count();
+        assert!(front > 0);
+        assert_eq!(person.len(), 2 * front, "the same word on the back");
+        let hunter = strokes(Role::Seeker, Costume::Hunter);
+        assert_eq!(hunter.len(), front, "a pack covers the back");
+        assert!(hunter.iter().all(|&d| d > 0.0));
+        assert!(strokes(Role::Hider, Costume::Person).is_empty());
+        assert!(strokes(Role::Seeker, Costume::Beast(Beast::Wolf)).is_empty());
     }
 
     #[test]
@@ -1473,7 +1728,7 @@ mod tests {
         art::installed();
         let world = World::open(SceneKind::Park);
         let seeker = avatar(1, Role::Seeker, Status::Active, Vec2::ZERO);
-        let base = scene(&world, &[seeker], None, &Gaits::default()).with_reach(2.0);
+        let base = scene(&world, &[seeker], None, &Gaits::default());
         let tuning = Tuning::default();
         let cone = |weapon| {
             let aimed = base.clone().with_aim(seeker.body, weapon, tuning);
@@ -1603,7 +1858,7 @@ mod tests {
         art::installed();
         art::installed();
         let world = World::open(SceneKind::Park);
-        let mut player = avatar(1, Role::Seeker, Status::Active, Vec2::new(3.0, 1.0));
+        let mut player = avatar(1, Role::Hider, Status::Active, Vec2::new(3.0, 1.0));
         let bare = scene(&world, &[player], None, &Gaits::default());
         player.armed = Some(Weapon::Bow);
         let aiming: Gaits = [(
@@ -1680,7 +1935,7 @@ mod tests {
         );
         let s = scene(&world, &[down], None, &Gaits::default());
         assert_eq!(s.figures[0].paint.top, SEEKER.map(|c| c * DOWN_SHADE));
-        assert!(s.wedges.is_empty(), "a downed seeker catches no one");
+        assert!(!s.instances.iter().any(is_lens), "it drops its torch");
     }
 
     #[test]
@@ -1798,7 +2053,6 @@ mod tests {
         a.body.y = 2.0;
         let s = scene(&world, &[a], None, &Gaits::default());
         assert_eq!(s.figures[0].feet.y, 2.0, "figure stands at y = 2");
-        assert!((s.wedges[0].center.y - 2.02).abs() < 1e-5, "wedge too");
         let cam = follow(a.body, 0.0);
         assert_eq!(cam.target.y, 2.0);
     }
@@ -1881,7 +2135,6 @@ mod tests {
                 &Gaits::default(),
             );
             assert!(view.eye.z > -gap, "gap {gap}: eye {} in the wall", view.eye);
-            assert_eq!(scene.wedges.len(), 1, "gap {gap}: your wedge still shows");
             if let Some(size) = head_size(&view, &scene) {
                 assert!(size < 0.1, "gap {gap}: head is {size} of the screen");
                 drawn_at.push(gap);

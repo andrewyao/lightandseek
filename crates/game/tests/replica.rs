@@ -118,7 +118,8 @@ fn seeking_at(latency: u32, balance: i8) -> (Link, PlayerId) {
         };
         link.send(Replica::configure(config).as_bytes().to_vec());
         link.send(Replica::start().as_bytes().to_vec());
-        for _ in 0..60 {
+        // The hide, and the drop to the ground.
+        for _ in 0..100 {
             link.tick();
         }
         let me = link.client().you();
@@ -271,10 +272,10 @@ fn a_hider_sees_its_meters_the_food_and_the_danger_zone_closing_in() {
         let now = at(&link);
         let view = link.client().view(now);
         let spawn = view.me.map(|m| m.body.pos);
-        let edge = spawn.is_some_and(|p| p.x.abs().max(p.y.abs()) > 17.0);
-        if view.seeker == Some(me) || !edge {
+        if view.seeker == Some(me) {
             continue;
         }
+        let outward = game::geom::yaw_toward(spawn.expect("a hider"));
         assert!(matches!(view.phase, Phase::Seeking { .. }));
         assert!(view.threat.is_none(), "the zone starts whole");
         let world = view.world.expect("a round");
@@ -288,7 +289,8 @@ fn a_hider_sees_its_meters_the_food_and_the_danger_zone_closing_in() {
             if !matches!(link.client().view(now).phase, Phase::Seeking { .. }) {
                 break;
             }
-            let frame = link.client().input(Vec2::ZERO, 0.0, false, false);
+            let ahead = Vec2::new(1.0, 0.0);
+            let frame = link.client().input(ahead, outward, false, false);
             if let Some(frame) = frame {
                 link.send(frame.as_bytes().to_vec());
             }
@@ -301,11 +303,14 @@ fn a_hider_sees_its_meters_the_food_and_the_danger_zone_closing_in() {
                 if view.me.is_none_or(|m| m.status != game::Status::Active) {
                     break;
                 }
-                assert!(view.zone.unwrap().half.x < start.x, "shrunk");
-                assert!(
-                    view.threat.is_some(),
-                    "seed {seed}: an edge hider is in danger"
-                );
+                let zone = view.zone.expect("a zone");
+                assert!(zone.half.x < start.x, "shrunk");
+                let body = view.me.expect("checked above").body;
+                assert_eq!(view.threat.is_some(), !zone.contains(body), "seed {seed}");
+                if view.threat.is_none() {
+                    // Something stood in its way out.
+                    break;
+                }
                 assert!(view.vitals.unwrap().danger > 0, "the server counts it");
                 return;
             }

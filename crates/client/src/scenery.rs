@@ -511,13 +511,15 @@ fn pool(
             for i in 0..n {
                 let a = i as f32 / n as f32 * TAU;
                 let ring = r + 0.08;
-                let at = Vec3::new(c.x + a.sin() * ring, 0.11, c.z + a.cos() * ring);
+                // Stagger the tops slightly where adjacent stones overlap.
+                let top = 0.22 + 0.002 * (i % 3) as f32;
+                let at = Vec3::new(c.x + a.sin() * ring, top / 2.0, c.z + a.cos() * ring);
                 let span = TAU * ring / n as f32 + 0.03;
                 out.push(shape(
                     Shape::Box,
                     at,
-                    Vec3::new(span, 0.22, 0.18),
-                    a + std::f32::consts::FRAC_PI_2,
+                    Vec3::new(span, top, 0.18),
+                    a,
                     scale(CURB, d.range(0.94, 1.04)),
                     Material::Stone,
                 ));
@@ -1778,6 +1780,22 @@ mod tests {
         let drawn = dressed(SceneKind::Sydney, &plank);
         let end = drawn[0].model.transform_point3(Vec3::new(0.0, 0.0, 0.5));
         assert!((end.x.abs() - 3.0).abs() < 1e-4, "{end}");
+    }
+
+    #[test]
+    fn curb_stones_run_along_the_pool_edge() {
+        let pool = prop(
+            game::Shape::Cylinder,
+            [0.0, 0.02, 0.0],
+            [2.0, 0.04, 2.0],
+            game::Material::Water,
+        );
+        let parts = dressed(SceneKind::City, &pool);
+        assert!(parts.len() > 1);
+        for stone in parts.iter().filter(|i| i.material == Material::Stone) {
+            let radial = centre(stone) * Vec3::new(1.0, 0.0, 1.0);
+            assert!(stone.model.x_axis.truncate().dot(radial).abs() < 1e-5);
+        }
     }
 
     #[test]

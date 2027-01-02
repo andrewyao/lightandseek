@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LightAndSeek · City follow camera</title>
+<style>
+body { margin: 3vw auto; padding: 0 1rem; max-width: 960px; background: #141920; color: #fafafa; font: 1rem system-ui }
+h1 { font-size: 1.4rem }
+img { display: block; width: 100%; margin: 1rem 0 }
+label { display: inline-block; margin: .3rem 1rem .3rem 0; cursor: pointer }
+input { accent-color: #51dadb }
+</style>
+<h1>City · Follow camera</h1>
+<label><input type="radio" name="step" value="base"> Before</label>
+<label><input type="radio" name="step" value="after" checked> After</label>
+<img src="city-after.png" width="960" alt="City street with a stone-edged pool on the left">
+<p>Compare the stone rim at lower left. Use the arrow keys while a choice is focused to switch views.</p>
+<script>
+const picture = document.querySelector('img')
+function update() {
+  picture.src = 'city-' + document.querySelector('input:checked').value + '.png'
+}
+window.addEventListener('pageshow', update)
+document.addEventListener('change', update)
+</script>
+</html>

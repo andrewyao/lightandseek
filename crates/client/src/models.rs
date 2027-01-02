@@ -11,6 +11,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use game::{Dish, Potion, Weapon};
 use glam::{Mat4, Quat, Vec3};
+use lightrender::scene::along;
 use lightrender::{Instance, Material, Shape};
 
 const NOZZLE: [f32; 3] = [1.0, 0.45, 0.05];
@@ -21,6 +22,12 @@ const SUNNY: [f32; 3] = [1.0, 0.82, 0.1];
 const TEAL: [f32; 3] = [0.05, 0.75, 0.7];
 /// Water, in a tank, in a stream, or in a splash.
 pub const WATER: [f32; 3] = [0.35, 0.75, 1.0];
+
+const CASING: [f32; 3] = [0.16, 0.17, 0.2];
+/// A torch's lit lens.
+pub const LENS: [f32; 3] = [1.0, 0.95, 0.7];
+/// The lettering on a seeker's shirt.
+pub const INK: [f32; 3] = [0.98, 0.98, 0.95];
 
 /// Each toy's glow: on its rack's rim, and on the toy.
 pub fn accent(weapon: Weapon) -> [f32; 3] {
@@ -86,6 +93,99 @@ fn collar(x: f32, y: f32, d: f32, thick: f32, color: [f32; 3], m: Material) -> I
         color,
         m,
     )
+}
+
+/// A small electric torch, in a toy's frame. It throws no beam.
+pub fn torch() -> Vec<Instance> {
+    use Material::{Glow, Plain};
+    use Shape::Cylinder;
+    vec![
+        bar(Cylinder, -0.05, 0.08, 0.0, 0.034, SUNNY, Plain),
+        bar(Cylinder, 0.08, 0.12, 0.0, 0.056, CASING, Plain),
+        bar(Cylinder, 0.12, 0.124, 0.0, 0.046, LENS, Glow),
+    ]
+}
+
+/// A side of a shirt in its wearer's chest frame, +Z ahead: an upright
+/// curve round the body.
+#[derive(Copy, Clone, Debug)]
+pub struct Side {
+    /// 1 on the chest, -1 on the back.
+    ahead: f32,
+    /// The middle of the word, up from the chest joint.
+    y: f32,
+    /// How far out the cloth is at the middle.
+    out: f32,
+    /// How fast it falls away to the sides.
+    curve: f32,
+}
+
+pub const CHEST: Side = Side {
+    ahead: 1.0,
+    y: 0.0,
+    out: 0.058,
+    curve: 3.0,
+};
+pub const BACK: Side = Side {
+    ahead: -1.0,
+    y: 0.0,
+    out: 0.057,
+    curve: 3.0,
+};
+
+type Stroke = [[f32; 2]; 2];
+/// Letters as strokes on a grid 2 wide and 4 tall, from the bottom left.
+const S: &[Stroke] = &[
+    [[0.0, 4.0], [2.0, 4.0]],
+    [[0.0, 4.0], [0.0, 2.0]],
+    [[0.0, 2.0], [2.0, 2.0]],
+    [[2.0, 2.0], [2.0, 0.0]],
+    [[2.0, 0.0], [0.0, 0.0]],
+];
+const E: &[Stroke] = &[
+    [[0.0, 0.0], [0.0, 4.0]],
+    [[0.0, 4.0], [2.0, 4.0]],
+    [[0.0, 2.0], [1.7, 2.0]],
+    [[0.0, 0.0], [2.0, 0.0]],
+];
+const K: &[Stroke] = &[
+    [[0.0, 0.0], [0.0, 4.0]],
+    [[0.0, 1.7], [2.0, 4.0]],
+    [[0.6, 2.4], [2.0, 0.0]],
+];
+const R: &[Stroke] = &[
+    [[0.0, 0.0], [0.0, 4.0]],
+    [[0.0, 4.0], [2.0, 4.0]],
+    [[2.0, 4.0], [2.0, 2.0]],
+    [[2.0, 2.0], [0.0, 2.0]],
+    [[0.8, 2.0], [2.0, 0.0]],
+];
+const WORD: [&[Stroke]; 6] = [S, E, E, K, E, R];
+/// From one letter to the next, in grid squares, and a square's size.
+const PITCH: f32 = 3.2;
+const SQUARE: [f32; 2] = [0.005, 0.009];
+const PEN: f32 = 0.0042;
+
+/// "SEEKER" printed on `side` of a shirt.
+pub fn seeker(side: Side) -> Vec<Instance> {
+    let wide = PITCH * (WORD.len() - 1) as f32 + 2.0;
+    let spot = |[x, y]: [f32; 2]| {
+        let x = (x - wide / 2.0) * SQUARE[0];
+        let z = side.out - side.curve * x * x;
+        Vec3::new(
+            x * side.ahead,
+            side.y + (y - 2.0) * SQUARE[1],
+            z * side.ahead,
+        )
+    };
+    WORD.iter()
+        .enumerate()
+        .flat_map(|(i, letter)| {
+            let at = move |[x, y]: [f32; 2]| [x + PITCH * i as f32, y];
+            letter.iter().map(move |&[a, b]| (at(a), at(b)))
+        })
+        .map(|(a, b)| along(Shape::Box, spot(a), spot(b), PEN, INK, Material::Fabric))
+        .collect()
 }
 
 /// A toy at an avatar's scale. A balloon has every part on the X axis's

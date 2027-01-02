@@ -24,7 +24,7 @@ use crate::world::World;
 /// sends more. A hello with the longest name is far below it.
 pub const MAX_CLIENT_FRAME: usize = 64 * 1024;
 
-pub(crate) const VERSION: u8 = 20;
+pub(crate) const VERSION: u8 = 22;
 
 /// One WebSocket binary message. Opaque to shells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -252,7 +252,7 @@ pub(crate) fn decode_server(bytes: &[u8]) -> Result<ServerMsg, WireError> {
 mod tests {
     use super::*;
     use crate::geom::{Vec2, Vec3};
-    use crate::model::{SceneKind, Status};
+    use crate::model::{Busy, SceneKind, Status};
     use crate::weapon::Weapon;
     use crate::world::{Material, Prop, Shape};
 
@@ -425,6 +425,7 @@ mod tests {
                 status: crate::model::Status::Active,
                 armed: Some(Weapon::Pistol),
                 district: Some(crate::model::District(3)),
+                busy: Some(Busy::Eating { spot: 9 }),
             }],
             zone: Zone {
                 center: Vec2::new(1.0, -2.0),
@@ -485,6 +486,7 @@ mod tests {
             Some(Weapon::Pistol),
             "everyone sees what is in hand"
         );
+        assert_eq!(avatars[0].busy, Some(Busy::Eating { spot: 9 }));
         assert_eq!(flights.len(), 1);
         assert_eq!(
             (flights[0].id, flights[0].weapon, flights[0].at.z),
@@ -600,6 +602,7 @@ mod tests {
             status: down,
             armed: None,
             district: None,
+            busy: None,
         });
         assert_eq!(decode::<AvatarState>(&bytes).map(|a| a.status), Ok(down));
     }
@@ -616,6 +619,7 @@ mod tests {
                 status: Status::Died(Cause::Fire),
                 armed: None,
                 district: Some(crate::model::District(2)),
+                busy: None,
             }],
             zone: Zone::EVERYWHERE,
             food: 0,

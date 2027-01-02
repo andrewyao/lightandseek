@@ -1553,7 +1553,7 @@ dependencies = [
 [[package]]
 name = "lightrender"
 version = "0.0.0"
-source = "git+https://github.com/andrewyao/lightrender?rev=fd8b13ce7e9e8059d5c64305084294bd317ca244#fd8b13ce7e9e8059d5c64305084294bd317ca244"
+source = "git+https://github.com/andrewyao/lightrender?rev=645e6d8a2f1c89ecdc039c700bbb1316c2bbf2bf#645e6d8a2f1c89ecdc039c700bbb1316c2bbf2bf"
 dependencies = [
  "bytemuck",
  "glam",

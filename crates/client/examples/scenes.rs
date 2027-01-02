@@ -88,6 +88,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             write_png(&path, SIZE, &off.render(&view, &scene.draw()))?;
             println!("wrote {}", path.display());
         }
+        // A bridge, from up the bank.
+        let deck = world
+            .solids
+            .iter()
+            .find(|s| kind == SceneKind::River && s.height == 0.2)
+            .map(|s| s.shape.bounds().center());
+        if let Some(c) = deck {
+            let mut cam = OrbitCamera::new(Vec3::new(c.x, 0.5, c.y));
+            (cam.yaw, cam.pitch, cam.distance) = (0.9, 0.4, 16.0);
+            let path = dir.join("scene-river-bridge.png");
+            let png = off.render(&cam.view(off.aspect()), &scene.draw());
+            write_png(&path, SIZE, &png)?;
+            println!("wrote {}", path.display());
+        }
         if kind == SceneKind::Sydney {
             // Across the harbour to the Opera House and the quay, then the
             // bridge from over the quay.
@@ -182,6 +196,7 @@ fn costumes(off: &mut Offscreen, yaw: f32, at: f32, distance: f32, fallen: f32) 
             armed,
             costume,
             district: None,
+            busy: None,
         })
         .collect();
     let gaits: Gaits = avatars
@@ -232,6 +247,7 @@ fn archers(off: &mut Offscreen, yaw: f32) -> Vec<u8> {
             armed: Some(weapon),
             costume: game::Costume::Person,
             district: None,
+            busy: None,
         })
         .collect();
     let full = Pose {
@@ -641,6 +657,7 @@ fn scenery(off: &mut Offscreen, kind: SceneKind) -> Vec<u8> {
         armed: Some(Weapon::Rifle),
         costume: game::Costume::Person,
         district: None,
+        busy: None,
     };
     let scene = draw::scene(&world, &[hider], None, &Gaits::default());
     let mut cam = OrbitCamera::new(Vec3::new(-0.5, 0.8, 0.0));
@@ -699,6 +716,7 @@ fn dishes(off: &mut Offscreen, target: Vec3, distance: f32) -> Vec<u8> {
         armed: None,
         costume: game::Costume::Person,
         district: None,
+        busy: None,
     };
     let racks: Vec<Rack> = Weapon::ALL
         .iter()
@@ -737,6 +755,7 @@ fn place(world: &World) -> Vec<AvatarView> {
             PlayerId(i as u32 + 1),
         ),
         district: None,
+        busy: None,
     };
     let seeker = world.spawns[0];
     let near = world.spawns[1..4]

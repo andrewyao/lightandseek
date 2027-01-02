@@ -504,7 +504,10 @@ mod tests {
                 .chain(w.springs.iter().map(|s| s.center))
                 .chain(w.pads.iter().map(|d| d.center));
             for p in things {
-                assert!(!w.in_water(p, 0.0), "{p:?} is in the harbour");
+                assert!(
+                    w.water.iter().all(|h| h.distance(p) > 0.0),
+                    "{p:?} is in the harbour"
+                );
             }
         }
     }

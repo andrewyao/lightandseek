@@ -45,9 +45,9 @@ pub use authority::{Room, Step, To};
 pub use geom::{Aabb2, Footprint, Vec2, Vec3};
 pub use hazard::Hazard;
 pub use model::{
-    AvatarState, Beast, Body, Cause, ConnId, Control, Costume, Difficulty, District, Edge, Input,
-    Link, LobbyConfig, Member, Mode, Notice, Phase, PlayerId, Projectile, Refusal, Role, SceneKind,
-    Seat, Sides, Status, Tick,
+    AvatarState, Beast, Body, Busy, Cause, ConnId, Control, Costume, Difficulty, District, Edge,
+    Input, Link, LobbyConfig, Member, Mode, Notice, Phase, PlayerId, Projectile, Refusal, Role,
+    SceneKind, Seat, Sides, Status, Tick,
 };
 pub use replica::{AvatarView, Event, Replica, ViewState};
 pub use rules::{Allegiance, Terms, Threat, Vitals, Zone};

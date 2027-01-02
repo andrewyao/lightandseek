@@ -9,7 +9,7 @@
 
 use crate::geom::{Footprint, Vec2, facing, right};
 use crate::model::{Body, Input};
-use crate::rules::DT;
+use crate::rules::{DROP_HEIGHT, DT};
 use crate::world::{Solid, World};
 
 /// Avatars are circles of this radius on the ground plane.
@@ -27,6 +27,10 @@ pub const STEP_UP: f32 = 0.25;
 /// How far past contact a push-out lands, so float error cannot leave the
 /// circle a hair inside.
 const SKIN: f32 = 1e-3;
+/// A walker keeps this far from water.
+const SHORE: f32 = 0.1;
+/// How fast an avatar dropped into a round sinks, in u/s.
+pub const GLIDE_SPEED: f32 = 3.0;
 /// Feet within this of the floor are standing on it.
 const STANDING: f32 = 1e-3;
 const SUBSTEPS: usize = 2;
@@ -38,20 +42,20 @@ const PUSH_ROUNDS: usize = 4;
 pub struct Stride {
     pub speed: f32,
     pub jump: f32,
-    /// Speed is multiplied by this with the feet in open water.
-    pub swim: f32,
+    /// Speed is multiplied by this in water. `None` keeps out of it.
+    pub swim: Option<f32>,
+    /// Whether a jump without steering carries ahead.
+    pub leaps: bool,
 }
 
-/// A walker in water moves at this share of its speed.
-pub const WADE: f32 = 0.55;
-
 impl Stride {
-    /// At `speed`, with an ordinary jump, wading slowly through water.
+    /// At `speed`, with an ordinary jump, keeping out of water.
     pub const fn walk(speed: f32) -> Stride {
         Stride {
             speed,
             jump: JUMP_APEX,
-            swim: WADE,
+            swim: None,
+            leaps: true,
         }
     }
 }
@@ -68,24 +72,58 @@ pub(crate) fn blocks(s: &Solid, y: f32) -> bool {
 
 /// Turns to `input.yaw`, moves `stride.speed * DT` along `input.mv`
 /// (already clamped) sliding along whatever blocks at the avatar's height,
-/// then falls, lands, or jumps `stride.jump` high. Never ends inside a
-/// solid: a substep whose push-out cannot settle keeps the previous
-/// position.
+/// then falls, lands, or jumps `stride.jump` high. A jump begun with `mv`
+/// at rest is a leap: it moves straight ahead whenever `mv` is at rest,
+/// until it lands. Never ends inside a solid, nor over water unless it
+/// swims or has a deck underfoot, at any height: a substep whose push-out
+/// cannot settle slides along one axis, else keeps the previous position.
+/// One that is in water already may walk out.
 pub fn step(body: Body, input: &Input, stride: Stride, world: &World) -> Body {
     let yaw = input.yaw;
-    let dir = facing(yaw) * input.mv.x + right(yaw) * input.mv.y;
+    let unsteered = input.mv == Vec2::ZERO;
+    let mv = if body.leap && unsteered {
+        Vec2::new(1.0, 0.0)
+    } else {
+        input.mv
+    };
+    let dir = facing(yaw) * mv.x + right(yaw) * mv.y;
     let wet = world.in_water(body.pos, body.y);
-    let speed = stride.speed * if wet { stride.swim } else { 1.0 };
+    let pace = stride.swim.filter(|_| wet).unwrap_or(1.0);
+    let speed = stride.speed * pace;
+    let dry = stride.swim.is_none() && !wet;
     let delta = dir * (speed * DT / SUBSTEPS as f32);
     let mut pos = body.pos;
     for _ in 0..SUBSTEPS {
-        if let Some(next) = settle(pos + delta, body.y, world) {
+        let ways = [delta, Vec2::new(delta.x, 0.0), Vec2::new(0.0, delta.y)];
+        if let Some(next) = ways
+            .into_iter()
+            .find_map(|way| settle(pos + way, body.y, dry, world))
+        {
             pos = next;
         }
     }
     let jump = input.jump.then_some(stride.jump);
-    let (y, vy) = vertical(pos, body.y, body.vy, jump, world);
-    Body { pos, yaw, y, vy }
+    let (y, vy, jumped) = vertical(pos, &body, jump, world);
+    let leap = vy != 0.0 && (body.leap || jumped && unsteered && stride.leaps);
+    Body {
+        pos,
+        yaw,
+        y,
+        vy,
+        leap,
+        glide: body.glide && vy != 0.0,
+    }
+}
+
+/// An avatar high over `pos`, about to drift down to it.
+pub fn dropped(pos: Vec2) -> Body {
+    Body {
+        pos,
+        y: DROP_HEIGHT,
+        vy: -GLIDE_SPEED,
+        glide: true,
+        ..Body::default()
+    }
 }
 
 /// One step for an avatar that may not move: it keeps its yaw and only
@@ -95,7 +133,11 @@ pub fn fall(body: Body, world: &World) -> Body {
         yaw: body.yaw,
         ..Input::default()
     };
-    step(body, &input, Stride::walk(0.0), world)
+    let held = Stride {
+        swim: Some(1.0),
+        ..Stride::walk(0.0)
+    };
+    step(body, &input, held, world)
 }
 
 /// The circle at `p` overlaps `s`'s footprint.
@@ -103,8 +145,10 @@ fn over(s: &Solid, p: Vec2) -> bool {
     s.shape.distance(p) < RADIUS
 }
 
-/// `jump` is the apex of a jump asked for this step, if one is.
-fn vertical(p: Vec2, y: f32, vy: f32, jump: Option<f32>, world: &World) -> (f32, f32) {
+/// `jump` is the apex of a jump asked for this step, if one is. Returns the
+/// height, the vertical speed, and whether that jump took off.
+fn vertical(p: Vec2, body: &Body, jump: Option<f32>, world: &World) -> (f32, f32, bool) {
+    let Body { y, vy, glide, .. } = *body;
     let under = world.solids_near(p).filter(|s| over(s, p));
     let floor = under
         .clone()
@@ -116,6 +160,7 @@ fn vertical(p: Vec2, y: f32, vy: f32, jump: Option<f32>, world: &World) -> (f32,
         .map(|s| s.base - HEIGHT)
         .fold(f32::INFINITY, f32::min);
     let mut vy = vy;
+    let mut jumped = false;
     if y <= floor + STANDING && vy <= 0.0 {
         let pad = world
             .pads
@@ -124,24 +169,36 @@ fn vertical(p: Vec2, y: f32, vy: f32, jump: Option<f32>, world: &World) -> (f32,
         vy = match pad {
             Some(d) => d.boost,
             None => match jump {
-                Some(apex) => launch_speed(apex),
-                None => return (floor, 0.0),
+                Some(apex) => {
+                    jumped = true;
+                    launch_speed(apex)
+                }
+                None => return (floor, 0.0, false),
             },
         };
     }
-    // Exact for constant gravity, so the apex is the same at any tick rate.
-    let mut y = y + vy * DT - 0.5 * GRAVITY * DT * DT;
-    vy = (vy - GRAVITY * DT).max(-MAX_FALL);
+    let mut y = y;
+    if glide {
+        vy = -GLIDE_SPEED;
+        y += vy * DT;
+    } else {
+        // Exact for constant gravity, so the apex is the same at any tick
+        // rate.
+        y += vy * DT - 0.5 * GRAVITY * DT * DT;
+        vy = (vy - GRAVITY * DT).max(-MAX_FALL);
+    }
     if y > ceiling {
         (y, vy) = (ceiling.max(floor), vy.min(0.0));
     }
     if y <= floor {
         (y, vy) = (floor, 0.0);
     }
-    (y, vy)
+    (y, vy, jumped)
 }
 
-fn settle(mut p: Vec2, y: f32, world: &World) -> Option<Vec2> {
+/// Where a circle meant for `p` comes to rest clear of solids and, when
+/// `dry`, of water.
+fn settle(mut p: Vec2, y: f32, dry: bool, world: &World) -> Option<Vec2> {
     let r = Vec2::new(RADIUS, RADIUS);
     let (lo, hi) = (world.bounds.min + r, world.bounds.max - r);
     let solids = |p: Vec2| world.solids_near(p).filter(|s| blocks(s, y));
@@ -154,13 +211,22 @@ fn settle(mut p: Vec2, y: f32, world: &World) -> Option<Vec2> {
                 pushed = true;
             }
         }
+        if dry && let Some(shore) = world.water_near(p, y, SHORE) {
+            let out = shore.clear(p, SHORE + SKIN);
+            // Off the side of a deck the bank is far away: no way to go.
+            if out.distance(p) > RADIUS {
+                return None;
+            }
+            p = out.clamp(lo, hi);
+            pushed = true;
+        }
         if !pushed {
             return Some(p);
         }
     }
-    solids(p)
-        .all(|s| s.shape.distance(p) >= RADIUS)
-        .then_some(p)
+    let clear = solids(p).all(|s| s.shape.distance(p) >= RADIUS)
+        && !(dry && world.water_near(p, y, SHORE).is_some());
+    clear.then_some(p)
 }
 
 /// The shortest move that takes a circle at `p` out of `shape`.
@@ -266,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_from_rest_rises_its_apex_and_lands_where_it_left() {
+    fn a_jump_from_rest_rises_its_apex_and_lands_at_the_height_it_left() {
         let world = World::open(SceneKind::Park);
         let path = heights(Body::default(), &jump(), 1, &world);
         let rest = heights(path[0], &Input::default(), 40, &world);
@@ -274,6 +340,68 @@ mod tests {
         assert!((apex - JUMP_APEX).abs() < 0.05, "apex {apex}");
         let last = rest[39];
         assert_eq!((last.y, last.vy), (0.0, 0.0), "landed");
+    }
+
+    #[test]
+    fn a_jump_without_steering_carries_ahead_and_a_steered_one_goes_where_it_is_steered() {
+        let world = World::open(SceneKind::Park);
+        let stride = Stride::walk(HIDER_SPEED);
+        let fly = |mv: Vec2, stride: Stride| {
+            let mut body = step(
+                Body::default(),
+                &Input {
+                    jump: true,
+                    ..walk(mv, 0.0)
+                },
+                stride,
+                &world,
+            );
+            while body.vy != 0.0 {
+                body = step(body, &walk(mv, 0.0), stride, &world);
+            }
+            let landed = body;
+            assert!(!landed.leap, "the leap ends on landing");
+            assert_eq!(
+                step(landed, &Input::default(), stride, &world),
+                landed,
+                "and stops there"
+            );
+            landed.pos
+        };
+        let ahead = fly(Vec2::ZERO, stride);
+        assert!(ahead.x.abs() < 1e-4 && ahead.y > 1.5, "ahead: {ahead:?}");
+        let back = fly(Vec2::new(-1.0, 0.0), stride);
+        assert!(back.y < -1.5, "steered back: {back:?}");
+        let held = Stride {
+            leaps: false,
+            ..stride
+        };
+        assert_eq!(
+            fly(Vec2::ZERO, held),
+            Vec2::ZERO,
+            "straight up where leaps are held"
+        );
+    }
+
+    #[test]
+    fn only_a_jump_leaps_not_a_pad_or_a_fall() {
+        let mut world = World::open(SceneKind::Park);
+        world.pads.push(crate::world::Pad {
+            center: Vec2::ZERO,
+            radius: 0.7,
+            y: 0.0,
+            boost: 10.0,
+        });
+        let high = Body {
+            pos: Vec2::new(5.0, 0.0),
+            y: 3.0,
+            ..Body::default()
+        };
+        for (from, input) in [(Body::default(), jump()), (high, Input::default())] {
+            for b in heights(from, &input, 10, &world) {
+                assert_eq!(b.pos, from.pos, "straight up and down");
+            }
+        }
     }
 
     #[test]
@@ -472,5 +600,94 @@ mod tests {
             &world,
         );
         assert!((a.pos.length() - b.pos.length()).abs() < 1e-5);
+    }
+
+    /// A strip of water across the way north, with a low deck over it at
+    /// the origin.
+    fn stream() -> World {
+        let mut world = World::open(SceneKind::River);
+        let strip = Aabb2::centered(Vec2::new(0.0, 5.0), Vec2::new(18.0, 2.0));
+        world.water.push(Footprint::Aabb(strip));
+        let deck = Aabb2::centered(Vec2::new(0.0, 5.0), Vec2::new(1.3, 3.2));
+        world.solids.push(Solid::ground(Footprint::Aabb(deck), 0.2));
+        world
+    }
+
+    #[test]
+    fn a_walker_never_gets_over_water_but_by_the_deck_and_a_swimmer_does() {
+        let world = stream();
+        let stride = Stride::walk(HIDER_SPEED);
+        let mut rng = Rng::new(4);
+        for from in [Body::default(), dropped(Vec2::new(8.0, 0.0))] {
+            let mut body = from;
+            for t in 0..6000 {
+                let input = Input {
+                    jump: rng.chance(0.2),
+                    ..walk(
+                        Vec2::new(rng.range(-0.2, 1.0), rng.range(-1.0, 1.0)),
+                        if (t / 200) % 2 == 0 {
+                            0.0
+                        } else {
+                            std::f32::consts::PI
+                        },
+                    )
+                };
+                body = step(body, &input, stride, &world);
+                assert!(!world.in_water(body.pos, 0.0), "tick {t}: {body:?}");
+            }
+        }
+        let go = |x: f32, stride: Stride| {
+            let mut body = Body {
+                pos: Vec2::new(x, 0.0),
+                ..Body::default()
+            };
+            for _ in 0..80 {
+                body = step(body, &walk(Vec2::new(1.0, 0.0), 0.0), stride, &world);
+            }
+            body.pos.y
+        };
+        assert!(go(0.0, stride) > 8.0, "over the deck");
+        assert!((2.5..3.0).contains(&go(8.0, stride)), "stopped at the bank");
+        let swimmer = Stride {
+            swim: Some(1.0),
+            ..stride
+        };
+        assert!(go(8.0, swimmer) > 8.0, "swims");
+    }
+
+    #[test]
+    fn a_deck_side_is_slid_along_not_stuck_to() {
+        let world = stream();
+        let mut body = Body {
+            pos: Vec2::new(0.0, 4.0),
+            y: 0.2,
+            ..Body::default()
+        };
+        for _ in 0..80 {
+            let input = walk(Vec2::new(0.7, 0.7), 0.0);
+            body = step(body, &input, Stride::walk(HIDER_SPEED), &world);
+        }
+        assert!(body.pos.y > 8.0, "{body:?}");
+    }
+
+    #[test]
+    fn a_dropped_avatar_sinks_at_an_even_pace_steers_and_then_walks_and_jumps() {
+        let world = World::open(SceneKind::Park);
+        let stride = Stride::walk(HIDER_SPEED);
+        let ahead = walk(Vec2::new(1.0, 0.0), 0.0);
+        let mut body = dropped(Vec2::ZERO);
+        let mut ticks = 0;
+        while body.glide {
+            let next = step(body, &ahead, stride, &world);
+            assert!(body.y - next.y <= GLIDE_SPEED * DT + 1e-4);
+            body = next;
+            ticks += 1;
+        }
+        let secs = ticks as f32 * DT;
+        assert!((3.5..4.5).contains(&secs), "{secs} s");
+        assert_eq!((body.y, body.vy), (0.0, 0.0));
+        assert!(body.pos.y > 10.0, "steered: {body:?}");
+        let up = step(body, &jump(), stride, &world);
+        assert!(up.y > 0.0 && !up.glide, "an ordinary jump again");
     }
 }

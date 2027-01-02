@@ -9,10 +9,12 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 # The shared renderer, geometry, and audio, at v0.7.0. `just link` builds against a sibling
-# checkout instead, for working on both at once.
-lightrender = { git = "https://github.com/andrewyao/lightrender", rev = "fd8b13ce7e9e8059d5c64305084294bd317ca244" }
-# Copied from lightrender at the same rev, plus `Summary::capacity`.
+# checkout instead, for working on both at once. The renderer itself is a little newer, for
+# `Hands::Reach`.
+lightrender = { git = "https://github.com/andrewyao/lightrender", rev = "645e6d8a2f1c89ecdc039c700bbb1316c2bbf2bf" }
+# Copied from lightrender at v0.7.0, plus `Summary::capacity`.
 lightrooms = { path = "crates/lightrooms" }
+# At the rev lightcity pins, so that its `Vec2` is ours.
 lightmath = { git = "https://github.com/andrewyao/lightrender", rev = "fd8b13ce7e9e8059d5c64305084294bd317ca244" }
 lightaudio = { git = "https://github.com/andrewyao/lightrender", rev = "fd8b13ce7e9e8059d5c64305084294bd317ca244" }
 # The real cities and Sydney's baked model, shared by every game.

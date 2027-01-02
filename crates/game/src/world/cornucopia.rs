@@ -8,10 +8,11 @@
 use super::nav::{self, NavGrid};
 use super::royale::woods;
 use super::{
-    Aabb2, Builder, Dish, Flask, Food, Footprint, MAX_FLASKS, MAX_RACKS, Material, PAD_CLEARANCE,
-    Paint, Potion, Prop, RACKS, Rack, Rng, Shape, Spring, Vec2, Vec3, WATER, World, paint,
-    spawns_for,
+    Aabb2, Builder, Dish, Flask, Food, Footprint, LANDING, MAX_FLASKS, MAX_RACKS, Material,
+    PAD_CLEARANCE, Paint, Potion, Prop, RACKS, Rack, Rng, SPAN, Shape, Spring, Vec2, Vec3, WATER,
+    World, paint, spawns_for,
 };
+use crate::geom::facing;
 use crate::model::SceneKind;
 
 /// Half the arena's side.
@@ -30,6 +31,9 @@ pub(super) const WILDS: f32 = 32.0;
 /// Ponds out in the wilds, besides the plaza's one spring.
 pub(super) const PONDS: usize = 4;
 const POND_RADIUS: f32 = 2.5;
+const PLAZA_SPRING: f32 = 1.2;
+/// How far down the stream its bridges stand.
+const BRIDGED: [f32; 2] = [0.25, 0.6];
 /// The horn's roof, which its walls hold up.
 const HORN_HIGH: f32 = 2.4;
 const WALL: f32 = 0.35;
@@ -42,6 +46,7 @@ const GOLD: Paint = paint([214, 176, 62], Material::Metal);
 const EARTH: Paint = paint([152, 134, 100], Material::Concrete);
 const PEDESTAL: Paint = paint([196, 194, 186], Material::Concrete);
 const CRATE: Paint = paint([150, 112, 70], Material::Wood);
+const POST: Paint = paint([92, 70, 52], Material::Wood);
 const BUSH: [Paint; 2] = [
     paint([70, 118, 50], Material::Foliage),
     paint([92, 132, 56], Material::Foliage),
@@ -165,7 +170,7 @@ fn horn(b: &mut Builder) {
 }
 
 /// A lake east of the plaza and a stream winding from it to the south
-/// wall. Nothing is built on either.
+/// wall, with bridges over it. Nothing else is built on either.
 fn lake(b: &mut Builder) {
     let c = Vec2::new(50.0 + b.rng.range(-3.0, 3.0), 12.0 + b.rng.range(-5.0, 5.0));
     for (off, radius) in [
@@ -181,15 +186,29 @@ fn lake(b: &mut Builder) {
     b.keep_out.push(Aabb2::centered(c, Vec2::new(19.0, 20.0)));
     let mut at = c + Vec2::new(-4.0, -15.0);
     let mut drift = b.rng.range(-0.5, 0.5);
+    let top = at.y;
+    let mut stream = Vec::new();
     while at.y > -HALF {
         b.water.push(Footprint::Circle {
             center: at,
             radius: 2.2,
         });
+        // Its course southward, for a bridge running east.
+        stream.push((Vec2::new(at.y, at.x), 2.2));
         b.keep_out.push(Aabb2::centered(at, Vec2::new(2.6, 2.6)));
         drift = (drift + b.rng.range(-0.35, 0.35)).clamp(-0.8, 0.8);
         at = at + Vec2::new(drift - 0.35, -1.0) * 3.2;
         at.x = at.x.clamp(PLAZA + 4.0, HALF - 6.0);
+    }
+    for share in BRIDGED {
+        let z = top + (-HALF - top) * share;
+        if let Some((west, east)) = super::banks(&stream, z) {
+            let deck = Aabb2 {
+                min: Vec2::new(west - LANDING, z - SPAN),
+                max: Vec2::new(east + LANDING, z + SPAN),
+            };
+            b.bridge(deck, CRATE, POST);
+        }
     }
 }
 
@@ -237,14 +256,19 @@ pub(super) fn stock(world: &mut World, grid: &NavGrid, rng: &mut Rng) {
     let dry = |p: Vec2, r: f32| water.iter().all(|w| w.distance(p) > r);
     let banks: Vec<Vec2> = grid
         .reachable()
-        .filter(|&i| grid.cover(i, 6) == 0)
+        .filter(|&i| grid.cover(i, 8) == 0)
         .map(|i| grid.center(i))
         .filter(|&p| (WILDS + 8.0..HALF - 12.0).contains(&from_middle(p)))
         .filter(|&p| dry(p, POND_RADIUS + 4.0) && clear_of(p, POND_RADIUS))
         .collect();
+    // On the plaza, off anyone's spawn and with room to walk all round.
+    let on_plaza = |k: u8| facing(f32::from(k) * std::f32::consts::TAU / 24.0) * 9.0;
+    let free = |p: &Vec2| {
+        clear_of(*p, PLAZA_SPRING) && grid.cell(*p).is_some_and(|i| grid.cover(i, 4) == 0)
+    };
     let spring = Spring {
-        center: Vec2::new(0.0, 9.0),
-        radius: 1.2,
+        center: (0..24).map(on_plaza).find(free).unwrap_or(on_plaza(0)),
+        radius: PLAZA_SPRING,
     };
     let ponds = nav::spread(rng, &banks, PONDS, &[]);
     world.springs = std::iter::once(spring)
@@ -423,7 +447,7 @@ mod tests {
                             x0 + (x1 - x0) * i as f32 / 39.0,
                             z0 + (z1 - z0) * k as f32 / 39.0,
                         );
-                        n += usize::from(w.in_water(p, 0.0));
+                        n += usize::from(w.water.iter().any(|f| f.distance(p) <= 0.0));
                     }
                 }
                 n
@@ -432,6 +456,8 @@ mod tests {
             assert!(wet(24.0, 78.0, -78.0, -20.0) > 10, "seed {seed}: a stream");
             assert_eq!(wet(-78.0, -26.0, -78.0, 78.0), 0, "seed {seed}: dry woods");
             assert!(!w.in_water(Vec2::ZERO, 0.0));
+            let decks = w.solids.iter().filter(|s| s.height == super::super::PLANKS);
+            assert_eq!(decks.count(), BRIDGED.len(), "seed {seed}: bridged");
             let canopy = |s: &&crate::world::Solid| s.base > 1.0 && s.base < HORN_HIGH;
             let trees = |west: bool| {
                 w.solids

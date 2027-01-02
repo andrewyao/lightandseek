@@ -8,7 +8,7 @@ use crate::model::{
     AvatarState, Beast, Body, Cause, Costume, District, Mode, Phase, PlayerId, Role, SceneKind,
     Sides, Status, Tick,
 };
-use crate::physics::{JUMP_APEX, Stride, WADE};
+use crate::physics::{JUMP_APEX, Stride};
 use crate::rng::Rng;
 use crate::weapon::Weapon;
 use crate::world::{Dish, Flask, Food, Potion, World};
@@ -132,13 +132,16 @@ pub fn mobility(
     }
     let pace = vitals.map_or(1.0, |v| pace(v.food));
     let potion = vitals.and_then(|v| v.effect).map(|e| e.potion);
-    // A crocodile lumbers on land and races through water.
+    // A crocodile lumbers on land and races through water. No one else
+    // sets foot in it.
     let (land, swim) = match costume {
-        Costume::Crocodile => (CROC_LAND, CROC_SWIM),
-        _ => (1.0, WADE),
+        Costume::Crocodile => (CROC_LAND, Some(CROC_SWIM)),
+        _ => (1.0, None),
     };
     Some(Stride {
         swim,
+        // A leap off a pedestal would be the end of it.
+        leaps: !mode.held(phase),
         speed: tuning.speed(role)
             * land
             * pace
@@ -287,8 +290,12 @@ pub fn on_pedestal(world: &World, body: Body) -> bool {
 /// Seconds a full meter lasts.
 pub const WATER_SECS: u32 = 75;
 pub const FOOD_SECS: u32 = 100;
-/// Seconds standing in a spring takes to fill an empty water meter.
+/// Seconds kneeling by water takes to fill an empty water meter.
 pub const DRINK_SECS: u32 = 2;
+/// Feet at rest this close to water drink from it.
+pub const DRINK_REACH: f32 = 1.0;
+/// How high above the ground a player starts a round, to drift down.
+pub const DROP_HEIGHT: f32 = 12.0;
 /// Below this food level a player slows to `HUNGRY_PACE`, and at 0 to
 /// `STARVING_PACE`. Tiers rather than a slope, so prediction only drifts
 /// from the server on the tick a hider crosses one.
@@ -305,13 +312,12 @@ pub const MAX_FOOD: usize = 64;
 pub const FOOD_REACH: f32 = 0.7;
 /// And this close up or down.
 pub const FOOD_HEIGHT: f32 = 0.5;
-/// The zone's half width and ceiling end at these shares of the start, so
-/// its final volume is 0.8² × 0.625 = 40% of the whole play space.
+/// The zone's half width ends at this share of the start, so its final
+/// volume is 0.8² = 64% of the whole play space. Its ceiling stays put: no
+/// jump ever reaches it.
 pub const ZONE_FINAL_HALF: f32 = 0.8;
-pub const ZONE_FINAL_CEILING: f32 = 0.625;
-/// On the 120 m square maps the zone closes further, to 0.5² × 0.625 =
-/// 16% of the play space, so a seeker or two can still find hiders there
-/// in a round.
+/// On the 120 m square maps the zone closes further, to 0.5² = 25% of the
+/// play space, so a seeker or two can still find hiders there in a round.
 pub const ZONE_FINAL_HALF_SQUARE: f32 = 0.5;
 /// Sydney's ends just past the tip of the Opera House, so the way round it
 /// stays safe.
@@ -520,7 +526,7 @@ impl Closing {
             to: Zone {
                 center,
                 half: whole * zone_final_half(world.kind),
-                ceiling: world.ceiling * ZONE_FINAL_CEILING,
+                ceiling: world.ceiling,
             },
         }
     }
@@ -564,7 +570,7 @@ impl Closing {
         Zone {
             center: a.center + (b.center - a.center) * p,
             half: a.half + (b.half - a.half) * p,
-            ceiling: a.ceiling + (b.ceiling - a.ceiling) * p,
+            ceiling: a.ceiling,
         }
     }
 }
@@ -881,17 +887,18 @@ mod tests {
     use crate::world::HALF_EXTENT;
 
     #[test]
-    fn the_zone_shrinks_slowly_then_fast_to_a_sixth_on_a_square_map() {
+    fn the_zone_shrinks_slowly_then_fast_to_a_quarter_on_a_square_map() {
         let river = World::generate(SceneKind::River, 1);
         let share = zone(&river, 1.0).volume() / zone(&river, 0.0).volume();
-        assert!((share - 0.4).abs() < 1e-3, "river's final share {share}");
+        assert!((share - 0.64).abs() < 1e-3, "river's final share {share}");
         let world = World::generate(SceneKind::Kitchen, 1);
         let whole = zone(&world, 0.0);
         assert_eq!(whole.half, Vec2::new(HALF_EXTENT, HALF_EXTENT));
         assert_eq!(whole.ceiling, world.ceiling);
         let end = zone(&world, 1.0);
+        assert_eq!(end.ceiling, whole.ceiling, "the lid never comes down");
         let share = end.volume() / whole.volume();
-        assert!((share - 0.15625).abs() < 1e-3, "final share {share}");
+        assert!((share - 0.25).abs() < 1e-3, "final share {share}");
         let lost = |a: f32, b: f32| zone(&world, a).volume() - zone(&world, b).volume();
         assert!(lost(0.0, 0.5) < lost(0.5, 1.0), "faster toward the end");
         let mut last = whole.volume();

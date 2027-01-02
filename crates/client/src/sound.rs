@@ -357,6 +357,7 @@ pub(crate) mod tests {
             armed: None,
             costume: Costume::Person,
             district: None,
+            busy: None,
         }
     }
 

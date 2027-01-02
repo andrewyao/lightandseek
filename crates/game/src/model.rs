@@ -67,8 +67,18 @@ impl Status {
         matches!(self, Status::Active | Status::Down { .. })
     }
 
+    /// Sitting on the ground in `mode`: caught by hand, and out of the
+    /// round or waiting to seek.
+    pub fn seated(self, mode: Mode) -> bool {
+        match self {
+            Status::Caught => !mode.combat(),
+            Status::Turning { .. } => true,
+            Status::Active | Status::Frozen | Status::Died(_) | Status::Down { .. } => false,
+        }
+    }
+
     /// Lying on the ground in `mode`: down for a while, or dead. A combat
-    /// mode's catch is a kill; elsewhere the caught just leave.
+    /// mode's catch is a kill; elsewhere the caught are `seated`.
     pub fn fallen(self, mode: Mode) -> bool {
         match self {
             Status::Down { .. } | Status::Died(_) => true,
@@ -214,7 +224,9 @@ pub enum Control {
 
 /// Where an avatar stands and which way it faces. `yaw` is radians about +Y,
 /// see `geom::facing`. `pos` is on the ground plane and `y` is the height of
-/// the feet above it; `vy` is vertical speed, 0 while standing.
+/// the feet above it; `vy` is vertical speed, 0 while standing. `leap` is
+/// set from a jump begun without steering until it lands: unsteered, it
+/// carries ahead.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Body {
     pub pos: Vec2,
@@ -224,6 +236,10 @@ pub struct Body {
     pub y: f32,
     #[serde(deserialize_with = "finite")]
     pub vy: f32,
+    pub leap: bool,
+    /// Drifting down into the round: it sinks at `physics::GLIDE_SPEED`
+    /// until it lands.
+    pub glide: bool,
 }
 
 /// One client tick of intent. The client sends exactly one per 50 ms.
@@ -235,7 +251,7 @@ pub struct Input {
     pub mv: Vec2,
     #[serde(deserialize_with = "finite")]
     pub yaw: f32,
-    /// Jump if standing. Holding it hops again on landing.
+    /// Jump if standing, ahead when `mv` steers nowhere else. Holding it hops again on landing.
     pub jump: bool,
     /// Shoot held. A single-shot weapon fires once each time this goes from
     /// up to down, however long it is held; an automatic one keeps firing
@@ -452,6 +468,15 @@ pub struct Member {
     pub link: Link,
 }
 
+/// What an active player is busy with where it stands.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Busy {
+    /// In water, with room for more.
+    Drinking,
+    /// Eating `World::food[spot]`.
+    Eating { spot: u8 },
+}
+
 /// One avatar in a snapshot.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AvatarState {
@@ -463,6 +488,7 @@ pub struct AvatarState {
     pub armed: Option<Weapon>,
     /// Its district while a pact holds, in `Mode::Hunger`.
     pub district: Option<District>,
+    pub busy: Option<Busy>,
 }
 
 /// A shot in a snapshot: in flight, or where it landed this tick.

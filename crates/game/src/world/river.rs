@@ -1,10 +1,10 @@
-//! A wide jungle river winding the length of a long valley: wadeable water
-//! with a sunken boat in it, banks of palms, giant trees whose crowns pads
+//! A wide jungle river winding the length of a long valley: plank bridges
+//! over it and a sunken boat in it, banks of palms, giant trees whose crowns pads
 //! reach, undergrowth and fallen logs, stilt huts, and a stepped temple
 //! ruin, all walled in by jungle. Four times the ground of the other
 //! scenes, for big rooms.
 
-use super::{Aabb2, Builder, Footprint, Material, Paint, Shape, Vec2, Vec3, paint};
+use super::{Aabb2, Builder, Footprint, LANDING, Material, Paint, SPAN, Shape, Vec2, Vec3, paint};
 use crate::physics::JUMP_APEX;
 
 /// Half the valley's length and width.
@@ -17,6 +17,8 @@ const WIDE: f32 = 6.0;
 /// A tier of the temple, or a step up to a hut, is this much higher than
 /// the last: a jump clears it.
 const RISE: f32 = JUMP_APEX * 0.85;
+/// Bridges, one in each equal length of the valley.
+const BRIDGES: usize = 5;
 
 const JUNGLE: Paint = paint([34, 78, 40], Material::Foliage);
 const TRUNK: Paint = paint([92, 70, 52], Material::Wood);
@@ -47,8 +49,9 @@ pub(super) fn build(b: &mut Builder) {
     b.perimeter(5.0, JUNGLE);
     let area = b.bounds;
     let course = river(b, area);
-    boat(b, &course);
-    // Nothing but the boat stands in the water.
+    let bridges = bridges(b, area, &course);
+    boat(b, &course, &bridges);
+    // Nothing but these stands in the water.
     let banks: Vec<Aabb2> = course
         .iter()
         .map(|&(c, r)| Aabb2::centered(c, Vec2::new(r + 0.8, r + 0.8)))
@@ -143,15 +146,45 @@ fn river(b: &mut Builder, area: Aabb2) -> Vec<(Vec2, f32)> {
     course
 }
 
-/// A wrecked boat half sunk mid-river: a low hull to climb onto and a
-/// leaning mast.
-fn boat(b: &mut Builder, course: &[(Vec2, f32)]) {
+/// Low plank bridges from bank to bank, each where its stretch of the river
+/// is quickest to cross. Returns their decks.
+fn bridges(b: &mut Builder, area: Aabb2, course: &[(Vec2, f32)]) -> Vec<Aabb2> {
+    let stretch = (area.max.x - area.min.x) / BRIDGES as f32;
+    let mut decks = Vec::new();
+    for k in 0..BRIDGES {
+        let from = area.min.x + stretch * k as f32;
+        // Neighbours keep clear of each other and of the valley's ends.
+        let shortest = (4..stretch as usize - 3)
+            .filter_map(|i| {
+                let x = from + i as f32;
+                super::banks(course, x).map(|(lo, hi)| (x, lo, hi))
+            })
+            .min_by(|a, b| (a.2 - a.1).total_cmp(&(b.2 - b.1)));
+        let Some((x, lo, hi)) = shortest else {
+            continue;
+        };
+        let deck = Aabb2 {
+            min: Vec2::new(x - SPAN, lo - LANDING),
+            max: Vec2::new(x + SPAN, hi + LANDING),
+        };
+        b.bridge(deck, DECK, STILT);
+        decks.push(deck);
+    }
+    decks
+}
+
+/// A wrecked boat half sunk mid-river, clear of the `bridges`: a low hull
+/// and a leaning mast.
+fn boat(b: &mut Builder, course: &[(Vec2, f32)], bridges: &[Aabb2]) {
     let pick = b.rng.range(0.3, 0.7);
-    let i = ((course.len() as f32 * pick) as usize).min(course.len().saturating_sub(1));
-    let Some(&(c, _)) = course.get(i) else {
+    let half = Vec2::new(1.9, 0.75);
+    let first = (course.len() as f32 * pick) as usize;
+    let Some(&(c, _)) = course.iter().skip(first).find(|(c, _)| {
+        let hull = Aabb2::centered(*c, half).grow(1.0);
+        !bridges.iter().any(|d| d.overlaps(&hull))
+    }) else {
         return;
     };
-    let half = Vec2::new(1.9, 0.75);
     b.block(Aabb2::centered(c, half), 0.5, HULL);
     b.deco(
         Shape::Cylinder,
@@ -240,7 +273,8 @@ mod tests {
             let w = World::generate(SceneKind::River, seed);
             assert_eq!(w.bounds, Aabb2::centered(Vec2::ZERO, HALF));
             assert_eq!(w.spawns.len(), spawns_for(SceneKind::River));
-            let wet = |x: f32| (-40..=40).any(|z| w.in_water(Vec2::new(x, z as f32), 0.0));
+            let river = |p: Vec2| w.water.iter().any(|f| f.distance(p) <= 0.0);
+            let wet = |x: f32| (-40..=40).any(|z| river(Vec2::new(x, z as f32)));
             for x in [-78.0, -40.0, 0.0, 40.0, 78.0] {
                 assert!(wet(x), "seed {seed}: no river at x {x}");
             }
@@ -254,6 +288,52 @@ mod tests {
             assert!(temple >= 1, "seed {seed}: no temple top");
             let size = crate::wire::encode(&w).len();
             assert!(size < 64 * 1024, "seed {seed}: {size} bytes");
+        }
+    }
+
+    #[test]
+    fn bridges_join_the_banks_and_can_be_walked_from_end_to_end() {
+        use crate::model::{Body, Input};
+        use crate::physics::{Stride, step};
+        use crate::world::nav::NavGrid;
+        for seed in 0..12 {
+            let w = World::generate(SceneKind::River, seed);
+            let safe = crate::rules::zone(&w, 1.0);
+            let grid = NavGrid::new(&w);
+            let decks: Vec<Aabb2> = w
+                .solids
+                .iter()
+                .filter(|s| s.height == super::super::PLANKS)
+                .map(|s| s.shape.bounds())
+                .collect();
+            assert_eq!(decks.len(), BRIDGES, "seed {seed}");
+            assert!(
+                decks
+                    .iter()
+                    .filter(|d| safe.covers(d.center(), 0.0))
+                    .count()
+                    >= 3
+            );
+            for d in decks {
+                let x = d.center().x;
+                let (south, north) = (Vec2::new(x, d.min.y - 0.5), Vec2::new(x, d.max.y + 0.5));
+                assert!(grid.in_largest(south) && grid.in_largest(north), "{seed}");
+                let mut body = Body {
+                    pos: south,
+                    ..Body::default()
+                };
+                let ahead = Input {
+                    mv: Vec2::new(1.0, 0.0),
+                    ..Input::default()
+                };
+                for _ in 0..400 {
+                    body = step(body, &ahead, Stride::walk(4.0), &w);
+                    if body.pos.y > d.max.y {
+                        break;
+                    }
+                }
+                assert!(body.pos.y > d.max.y, "seed {seed}: over {d:?}, at {body:?}");
+            }
         }
     }
 }

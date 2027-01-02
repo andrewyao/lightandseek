@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 use crate::geom::{Vec2, Vec3};
 use crate::hazard::Hazard;
 use crate::model::{
-    AvatarState, Body, Cause, Control, Costume, District, Input, LobbyConfig, Member, Notice,
+    AvatarState, Body, Busy, Cause, Control, Costume, District, Input, LobbyConfig, Member, Notice,
     Phase, PlayerId, Projectile, Refusal, Role, Status, Tick,
 };
 use crate::physics;
@@ -98,6 +98,7 @@ pub struct AvatarView {
     pub costume: Costume,
     /// Its district while a pact holds.
     pub district: Option<District>,
+    pub busy: Option<Busy>,
 }
 
 impl AvatarView {
@@ -465,6 +466,7 @@ impl Replica {
             armed: s.armed,
             costume: dress(s.id, s.role),
             district: s.district,
+            busy: s.busy,
         });
         let at = self.server_ticks(now_ms) - INTERP_MS / TICK_MS;
         let others = match self.snapshots.back() {
@@ -482,6 +484,7 @@ impl Replica {
                     armed: a.armed,
                     costume: dress(a.id, a.role),
                     district: a.district,
+                    busy: a.busy,
                 })
                 .collect(),
         };
@@ -650,6 +653,8 @@ fn lerp(a: Body, b: Body, t: f32) -> Body {
         yaw: a.yaw + turn * t,
         y: a.y + (b.y - a.y) * t,
         vy: b.vy,
+        leap: b.leap,
+        glide: b.glide,
     }
 }
 

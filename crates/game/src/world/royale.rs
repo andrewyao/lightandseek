@@ -104,7 +104,7 @@ pub(super) fn build(b: &mut Builder) {
     }
 }
 
-/// The sea all round, wadeable, with coves biting into a sandy beach,
+/// The sea all round, with coves biting into a sandy beach,
 /// open ocean drawn beyond the edge, a pier, and rocks on the sand. Then
 /// nothing more is built on the shore.
 fn shore(b: &mut Builder) {

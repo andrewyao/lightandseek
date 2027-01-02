@@ -16,8 +16,9 @@ use crate::bots::{Brain, INTEL_TICKS, Intel, Senses};
 use crate::geom::Vec2;
 use crate::hazard::{self, Hazard, Plan, Trial};
 use crate::model::{
-    AvatarState, Body, Cause, ConnId, Control, Costume, District, Input, Link, LobbyConfig, Member,
-    Mode, Notice, Phase, PlayerId, Projectile, Refusal, Role, SceneKind, Seat, Sides, Status, Tick,
+    AvatarState, Body, Busy, Cause, ConnId, Control, Costume, District, Input, Link, LobbyConfig,
+    Member, Mode, Notice, Phase, PlayerId, Projectile, Refusal, Role, SceneKind, Seat, Sides,
+    Status, Tick,
 };
 use crate::physics;
 use crate::rng::Rng;
@@ -161,6 +162,8 @@ struct Avatar {
     driver: Driver,
     vitals: Vitals,
     meal: Option<Meal>,
+    /// Whether it stood in one place through its last step.
+    rested: bool,
     arms: Option<Arms>,
     /// Whether the latest input holds Shoot.
     drew: bool,
@@ -653,6 +656,7 @@ impl Room {
             .iter()
             .find(|p| p.role == Role::Seeker)
             .map_or(ids[0], |p| p.id);
+        let until = self.now.plus(secs(self.config.hide_secs.into()));
         let mut avatars = BTreeMap::new();
         for &Place {
             id,
@@ -668,14 +672,19 @@ impl Room {
             };
             let state = AvatarState {
                 id,
-                body: Body {
-                    pos,
-                    ..Body::default()
+                body: if mode.held(Phase::Hiding { until }) {
+                    Body {
+                        pos,
+                        ..Body::default()
+                    }
+                } else {
+                    physics::dropped(pos)
                 },
                 role,
                 status: Status::Active,
                 armed: None,
                 district,
+                busy: None,
             };
             avatars.insert(
                 id,
@@ -684,6 +693,7 @@ impl Room {
                     driver,
                     vitals: Vitals::FULL,
                     meal: None,
+                    rested: false,
                     arms: None,
                     drew: false,
                     pressed: false,
@@ -692,7 +702,6 @@ impl Room {
                 },
             );
         }
-        let until = self.now.plus(secs(self.config.hide_secs.into()));
         let food = all_ripe(world.food.len());
         let flasks = (1u8 << world.flasks.len().min(MAX_FLASKS)).wrapping_sub(1);
         let racks = (1u8 << world.racks.len().min(MAX_RACKS)).wrapping_sub(1);
@@ -1409,6 +1418,7 @@ impl Round {
         let per_tick = |s: u32| 1.0 / secs(s) as f32;
         for a in avatars.values_mut() {
             let (s, v) = (&mut a.state, &mut a.vitals);
+            s.busy = None;
             if !s.status.in_play() {
                 continue;
             }
@@ -1416,8 +1426,11 @@ impl Round {
             let body = s.body;
             v.food = (v.food - per_tick(FOOD_SECS)).max(0.0);
             v.water = (v.water - per_tick(WATER_SECS)).max(0.0);
-            if world.wet(body.pos, body.y) {
+            if a.rested && world.by_water(body.pos, body.y) {
                 v.water = (v.water + per_tick(DRINK_SECS)).min(1.0);
+                if free && v.water < 1.0 {
+                    s.busy = Some(Busy::Drinking);
+                }
             }
             let underfoot = world
                 .food
@@ -1441,6 +1454,9 @@ impl Round {
                 }
                 Some(_) | None => None,
             };
+            if let Some(spot) = a.meal.and_then(|m| u8::try_from(m.spot).ok()) {
+                s.busy = Some(Busy::Eating { spot });
+            }
             v.chew = match (a.meal, underfoot) {
                 (Some(m), Some((_, f))) => m.ticks as f32 / f.dish.eat_ticks() as f32,
                 _ => 0.0,
@@ -1552,6 +1568,7 @@ impl Round {
             a.drew = input.shoot;
             let s = &mut a.state;
             let vitals = Some(a.vitals);
+            let was = s.body;
             s.body = match mobility(
                 mode,
                 self.clock.phase(),
@@ -1564,6 +1581,7 @@ impl Round {
                 Some(speed) => physics::step(s.body, &input, speed, &self.world),
                 None => physics::fall(s.body, &self.world),
             };
+            a.rested = s.body.pos == was.pos && s.body.vy == 0.0;
         }
         self.intel.extend(told);
         self.intel.retain(|_, (_, at)| at.plus(INTEL_TICKS) > now);

@@ -380,7 +380,6 @@ impl Play {
             .with_supplies(view.zone, &view.food, &view.flasks, &view.racks)
             .with_hazard(view.hazard, world)
             .with_pedestals(world, view.config.mode, view.phase)
-            .with_reach(view.tuning.catch_dist)
             .with_mode(view.config.mode)
             .with_flights(&view.flights);
         if let Some(arms) = view.arms

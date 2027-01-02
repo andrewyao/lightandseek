@@ -770,6 +770,7 @@ mod tests {
             armed: None,
             costume: game::Costume::Person,
             district: None,
+            busy: None,
         }
     }
 

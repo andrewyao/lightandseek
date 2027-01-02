@@ -57,6 +57,20 @@ impl NavGrid {
                 }
             }
         }
+        let cols = w;
+        for w in world.pools() {
+            let b = w.bounds().grow(CLEAR);
+            let lo = |v: f32, o: f32, n: usize| (((v - o) / CELL).floor().max(0.0) as usize).min(n);
+            for y in lo(b.min.y, min.y, h)..(lo(b.max.y, min.y, h) + 1).min(h) {
+                for x in lo(b.min.x, min.x, cols)..(lo(b.max.x, min.x, cols) + 1).min(cols) {
+                    let i = y * cols + x;
+                    let c = center_of(min, cols, i);
+                    if walk[i] && w.distance(c) < CLEAR && !world.decked(c) {
+                        walk[i] = false;
+                    }
+                }
+            }
+        }
         // Bots keep off ground pads, and nobody spawns on one.
         for d in world.pads.iter().filter(|d| d.y <= STEP_UP) {
             for (i, open) in walk.iter_mut().enumerate() {
@@ -192,27 +206,30 @@ impl NavGrid {
         })
     }
 
-    /// The walkable cell nearest `p`, searching a few cells out. Lets an
-    /// avatar pressed against a solid still path.
+    /// The walkable cell nearest `p`, searching farther out while there is
+    /// none. Lets an avatar pressed against a solid, or in water, still path.
     pub fn nearest_walkable(&self, p: Vec2) -> Option<usize> {
         let x = ((p.x - self.min.x) / CELL).floor() as i32;
         let y = ((p.y - self.min.y) / CELL).floor() as i32;
         let (w, h) = (self.w as i32, self.h as i32);
-        let mut best: Option<(f32, usize)> = None;
-        for dy in -3..=3 {
-            for dx in -3..=3 {
-                let (cx, cy) = (x + dx, y + dy);
-                if cx < 0 || cy < 0 || cx >= w || cy >= h {
-                    continue;
-                }
-                let i = (cy * w + cx) as usize;
-                let d = self.center(i).distance(p);
-                if self.walkable(i) && best.is_none_or(|(bd, _)| d < bd) {
-                    best = Some((d, i));
+        // Far enough, at the last, to find the bank from mid-river.
+        [3, 6, 12, 24].into_iter().find_map(|r| {
+            let mut best: Option<(f32, usize)> = None;
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    let (cx, cy) = (x + dx, y + dy);
+                    if cx < 0 || cy < 0 || cx >= w || cy >= h {
+                        continue;
+                    }
+                    let i = (cy * w + cx) as usize;
+                    let d = self.center(i).distance(p);
+                    if self.walkable(i) && best.is_none_or(|(bd, _)| d < bd) {
+                        best = Some((d, i));
+                    }
                 }
             }
-        }
-        best.map(|(_, i)| i)
+            best.map(|(_, i)| i)
+        })
     }
 
     /// A* from the cell nearest `from` to `goal`. Returns cell centres after
@@ -269,17 +286,22 @@ impl NavGrid {
     ///
     /// With `camps`, the spawns are shared out among them in turn, each
     /// camp's drawn only from cells inside it and spread from all drawn
-    /// before.
-    pub fn spawns(&self, rng: &mut Rng, k: usize, camps: &[Aabb2]) -> Vec<Vec2> {
-        let open: Vec<usize> = self
-            .reachable()
+    /// before. Only cells whose centre is `fit` serve.
+    pub fn spawns(
+        &self,
+        rng: &mut Rng,
+        k: usize,
+        camps: &[Aabb2],
+        fit: impl Fn(Vec2) -> bool,
+    ) -> Vec<Vec2> {
+        let fitting: Vec<usize> = self.reachable().filter(|&i| fit(self.center(i))).collect();
+        let open: Vec<usize> = fitting
+            .iter()
+            .copied()
             .filter(|&i| self.cover(i, 1) == 0)
             .collect();
-        let cells: Vec<Vec2> = if open.len() >= k {
-            open.into_iter().map(|i| self.center(i)).collect()
-        } else {
-            self.reachable().map(|i| self.center(i)).collect()
-        };
+        let cells = if open.len() >= k { open } else { fitting };
+        let cells: Vec<Vec2> = cells.into_iter().map(|i| self.center(i)).collect();
         let mut out = Vec::with_capacity(k);
         if camps.is_empty() {
             sample(rng, &cells, k, &mut out);

@@ -47,7 +47,7 @@ pub const TRIAL_JITTER_SECS: u32 = 15;
 /// A hazard as it lies this tick.
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Hazard {
-    /// Everything in `band` burns, unless it stands in water.
+    /// Everything in `band` burns, unless it is by water.
     Fire { band: Aabb2 },
     /// Poison within `radius` of `center`.
     Fog {
@@ -69,16 +69,11 @@ impl Hazard {
         let p = body.pos;
         match self {
             Hazard::Fire { band } => {
-                band.contains(p) && body.y < FIRE_HEIGHT && !world.wet(p, body.y)
+                band.contains(p) && body.y < FIRE_HEIGHT && !world.by_water(p, body.y)
             }
             Hazard::Fog { center, radius } => center.distance(p) <= radius && body.y < FOG_HEIGHT,
             Hazard::Flood { rise } => {
-                body.y <= FLOOD_DEPTH
-                    && (world.water.iter().any(|w| w.distance(p) <= rise)
-                        || world
-                            .springs
-                            .iter()
-                            .any(|s| s.center.distance(p) <= s.radius + rise))
+                body.y <= FLOOD_DEPTH && world.pools().any(|w| w.distance(p) <= rise)
             }
         }
     }
@@ -350,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn fire_spares_whoever_stands_in_water_or_above_the_flames() {
+    fn fire_spares_whoever_is_by_water_or_above_the_flames() {
         let mut world = World::open(SceneKind::Park);
         world.water.push(Footprint::Circle {
             center: Vec2::new(5.0, 5.0),
@@ -364,8 +359,8 @@ mod tests {
             band: Aabb2::centered(Vec2::ZERO, Vec2::new(20.0, 20.0)),
         };
         assert!(fire.covers(&world, at(0.0, 0.0)));
-        assert!(!fire.covers(&world, at(5.0, 5.0)), "in the pond");
-        assert!(!fire.covers(&world, at(-5.0, 5.0)), "in the spring");
+        assert!(!fire.covers(&world, at(5.0, 5.0 - 2.5)), "by the pond");
+        assert!(!fire.covers(&world, at(-5.0, 5.0 - 1.5)), "by the spring");
         assert!(fire.covers(&world, up(at(0.0, 0.0), FIRE_HEIGHT - 0.1)));
         assert!(!fire.covers(&world, up(at(0.0, 0.0), FIRE_HEIGHT)));
     }
